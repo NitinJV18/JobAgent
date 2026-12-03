@@ -378,37 +378,67 @@ function syncTobyThoughtBubble() {
   sceneCtrl.setTobyState(activeState);
 }
 
-async function triggerAskToby(targetLabel = '') {
-  const promptText = targetLabel
-    ? `Hey Toby, fill out my application for ${targetLabel} from Lauren's sheet and pause before Submit.`
-    : `Hey Toby, pull the top unticked roles from Lauren's sheet and fill out my next application, pausing before Submit.`;
+async function triggerAskToby(targetLabel = '', rowNum = 0) {
+  // Try current live server first, then local Windows bridge (localhost:5173) so even Render/GitHub Pages
+  // can launch Toby's visible Chrome autofiller on your PC whenever start_loft.bat is running!
+  const endpoints = [];
+  if (localBridgeAvailable && bridgeMode === 'live_local') {
+    endpoints.push(`${bridgeBaseUrl}/api/toby/run`);
+  }
+  endpoints.push('http://127.0.0.1:5173/api/toby/run', 'http://localhost:5173/api/toby/run');
+  if (localBridgeAvailable && bridgeMode !== 'live_local') {
+    endpoints.push(`${bridgeBaseUrl}/api/toby/run`);
+  }
 
-  if (localBridgeAvailable) {
+  for (const url of endpoints) {
     try {
-      const res = await fetch(`${bridgeBaseUrl}/api/toby/run`, {
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: targetLabel }),
+        body: JSON.stringify({ target: targetLabel, row: Number(rowNum) || 0 }),
       });
       const data = await res.json();
       if (data.started) {
         setActiveCam('toby');
-        showToast('👨‍💻 Toby started an Antigravity copilot session! Watch Desk #2.', 5000);
+        tobyIdleOverride = null;
+        showToast(data.message || '👨‍💻 Toby opened Chrome and is filling your application now!', 5500);
         playSoftChime(659.25);
+        setTimeout(pollTelemetry, 700);
+        return;
+      }
+      if (data.mode === 'cloud_info') {
+        showToast('💻 Double-click start_loft.bat on your PC so Toby can open Chrome & fill forms live!', 5500);
+        playSoftChime(523.25);
         return;
       }
     } catch {
-      // Fall through to clipboard copy
+      // Try next endpoint
     }
   }
 
+  showToast('💻 Start your local loft (start_loft.bat) so Toby can open Chrome and fill forms live!', 5500);
+  playSoftChime(523.25);
+}
+
+async function markTobyApplied(rowNum, company, title, jobUrl) {
+  const base = localBridgeAvailable ? bridgeBaseUrl : 'http://127.0.0.1:5173';
   try {
-    await navigator.clipboard.writeText(promptText);
-    showToast('📋 Copied Toby prompt! Paste into Antigravity chat to fill & pause before Submit.', 5200);
+    const res = await fetch(`${base}/api/toby/mark-applied`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ row: Number(rowNum), company, title, url: jobUrl }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      showToast(`✅ Marked ${company} as Applied!`, 3500);
+      playSoftChime(783.99);
+      setTimeout(pollTelemetry, 900);
+      return;
+    }
   } catch {
-    showToast('💬 Ask Toby in Antigravity chat to fill roles from Lauren\'s sheet!', 4500);
+    // Ignore
   }
-  playSoftChime(587.33);
+  showToast('⚠️ Could not reach local loft server to mark Applied.', 3500);
 }
 
 function renderDrawer() {
@@ -508,7 +538,8 @@ function renderDrawer() {
             </div>
             <div class="job-title">${esc(job.title)}</div>
             <div class="job-actions">
-              <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
+              <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" data-row="${esc(job.row || 0)}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
+              <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:none;cursor:pointer;background:#d1fae5;color:#065f46;">✅ Applied</button>
               ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Apply ↗</a>` : ''}
               ${job.resume_url ? `<a class="mini-link pdf" href="${esc(job.resume_url)}" target="_blank" rel="noreferrer">Resume</a>` : ''}
             </div>
@@ -584,11 +615,16 @@ function renderDrawer() {
     triggerRunLaurenNow();
   });
   document.getElementById('drawer-toby-btn')?.addEventListener('click', () => {
-    triggerAskToby('');
+    triggerAskToby('', 0);
   });
   drawer.querySelectorAll('.toby-prep-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      triggerAskToby(btn.dataset.target || '');
+      triggerAskToby(btn.dataset.target || '', btn.dataset.row || 0);
+    });
+  });
+  drawer.querySelectorAll('.toby-done-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      markTobyApplied(btn.dataset.row || 0, btn.dataset.company || '', btn.dataset.title || '', btn.dataset.url || '');
     });
   });
 }

@@ -306,52 +306,101 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             return
 
         if self.path.startswith("/api/toby/run"):
-            # Parse optional target role from JSON body
+            # Parse optional target role & row from JSON body
             target_hint = ""
+            row_num = 0
             try:
                 clen = int(self.headers.get("Content-Length", "0"))
                 if clen > 0:
                     body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
-                    if isinstance(body, dict) and body.get("target"):
-                        target_hint = str(body["target"]).strip()
+                    if isinstance(body, dict):
+                        if body.get("target"):
+                            target_hint = str(body["target"]).strip()
+                        if body.get("row"):
+                            row_num = int(body["row"])
             except Exception:
                 pass
 
-            agentapi_path = find_agentapi()
-            if not agentapi_path:
+            is_render_cloud = bool(os.environ.get("RENDER", "").strip())
+            if is_render_cloud:
                 self._send_json(200, {
                     "started": False,
                     "mode": "cloud_info",
-                    "message": "Toby runs in your local Antigravity browser so he can fill forms & read Gmail codes safely. Just ask Toby in Antigravity chat!",
+                    "message": "Run start_loft.bat on your PC so Toby can open a real Chrome window on your desktop and fill the form live!",
                 })
                 return
 
-            prompt = TOBY_COPILOT_PROMPT
-            if target_hint:
-                prompt += f" Focus specifically on: {target_hint}."
-
             emit_toby_state(
                 state="filling",
-                thought_bubble=f"On it — pulling up {target_hint or 'the next role from Lauren\'s sheet'}...",
+                thought_bubble=f"Opening Chrome to fill out {target_hint or 'the next role from Lauren\'s sheet'}...",
                 progress=0.15,
                 current_job=target_hint,
-                log_entry=f"Started Toby copilot ({target_hint or 'next in queue'})",
+                log_entry=f"Launching live browser autofill ({target_hint or 'next in queue'})",
             )
 
-            def _launch_toby() -> None:
+            def _launch_toby_autofill() -> None:
+                cmd = [sys.executable, str(SCRIPT_DIR / "toby_autofill.py")]
+                if row_num:
+                    cmd.extend(["--row", str(row_num)])
+                if target_hint:
+                    cmd.extend(["--target", target_hint])
                 try:
-                    subprocess.Popen(
-                        [agentapi_path, "new-conversation", "--title=Toby Application Copilot", "--", prompt],
-                        cwd=str(ROOT_DIR),
-                    )
+                    subprocess.Popen(cmd, cwd=str(ROOT_DIR))
                 except Exception as exc:
-                    emit_toby_state("idle", f"Couldn't open Toby locally: {str(exc)[:80]}", progress=1.0)
+                    emit_toby_state("idle", f"Couldn't launch Toby autofiller: {str(exc)[:80]}", progress=1.0)
 
-            threading.Thread(target=_launch_toby, daemon=True).start()
+            threading.Thread(target=_launch_toby_autofill, daemon=True).start()
             self._send_json(202, {
                 "started": True,
-                "message": "Toby opened a live Antigravity copilot session — watch him at Desk #2 and jump in when he asks!",
+                "message": f"Toby opened Chrome and is filling out {target_hint or 'your next application'}! Review & hit Submit when ready.",
             })
+            return
+
+        if self.path.startswith("/api/toby/mark-applied"):
+            row_num = 0
+            company = ""
+            title = ""
+            url = ""
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                if clen > 0:
+                    body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
+                    if isinstance(body, dict):
+                        row_num = int(body.get("row") or 0)
+                        company = str(body.get("company") or "").strip()
+                        title = str(body.get("title") or "").strip()
+                        url = str(body.get("url") or "").strip()
+            except Exception:
+                pass
+            if not row_num:
+                self._send_json(400, {"ok": False, "error": "Missing row number"})
+                return
+
+            def _mark_done() -> None:
+                batch_file = ROOT_DIR / "toby" / "mark_applied_batch.json"
+                subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT_DIR / "toby.py"),
+                        "mark-applied",
+                        "--row",
+                        str(row_num),
+                        "--company",
+                        company,
+                        "--title",
+                        title,
+                        "--url",
+                        url,
+                        "--out-batch",
+                        str(batch_file),
+                    ],
+                    cwd=str(ROOT_DIR),
+                )
+                # Refresh queue preview in agents.json
+                subprocess.run([sys.executable, str(SCRIPT_DIR / "toby.py"), "queue", "--limit", "15"], cwd=str(ROOT_DIR))
+
+            threading.Thread(target=_mark_done, daemon=True).start()
+            self._send_json(200, {"ok": True, "message": f"Marked {company} as Applied!"})
             return
 
         self._send_json(404, {"error": "Not found"})

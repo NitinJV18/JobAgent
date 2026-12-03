@@ -442,10 +442,10 @@ def render_single_bundle(spec: dict[str, Any], out_dir: Path, candidate_bank: st
 # ---------------- Subcommands ---------------- #
 
 def cmd_fetch_live(args: argparse.Namespace) -> None:
-    emit_lauren_state("searching", "Scanning Greenhouse, Ashby, Lever, Workday, SmartRecruiters & New Grad feeds...", progress=0.2, log_entry="Started 6-source live 24h job scan")
+    emit_lauren_state("searching", "Checking today's new US and North Carolina openings...", progress=0.2, log_entry="Started 24h US and NC job scan")
     seen_urls = set(load_seen().get("seen", {}).keys())
     payload = fetch_all_live_jobs(hours=args.hours, seen_urls=seen_urls, only_new=args.only_new)
-    emit_lauren_state("searching", f"Found {payload['total_matched']} fresh US roles opened in the last {args.hours}h!", progress=0.45, log_entry=f"Discovered {payload['total_matched']} live roles")
+    emit_lauren_state("searching", f"Found {payload['total_matched']} new openings from the last {args.hours} hours.", progress=0.45, log_entry=f"Found {payload['total_matched']} live roles")
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -498,7 +498,7 @@ def cmd_render_batch(args: argparse.Namespace) -> None:
     day_dir.mkdir(parents=True, exist_ok=True)
     raw = json.loads(Path(args.specs).read_text(encoding="utf-8"))
     items = raw if isinstance(raw, list) else raw.get("items", [])
-    emit_lauren_state("tailoring", f"Crafting {len(items)} tailored 1-page resumes and witty dash-free cover letters...", progress=0.65, log_entry=f"Tailoring {len(items)} roles in parallel")
+    emit_lauren_state("tailoring", f"Drafting tailored resumes and cover letters for {len(items)} roles...", progress=0.65, log_entry=f"Tailoring {len(items)} applications")
     bank = load_candidate_bank(ROOT_DIR)
 
     def _run_one(pair: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
@@ -619,7 +619,7 @@ def _tier_badge(tier: str) -> tuple[str, str]:
     return ("#fef3c7", "#92400e")
 
 
-def cmd_package_day(args: argparse.Namespace) -> None:
+def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> None:
     date_str = args.date or dt.date.today().isoformat()
     day_dir = OUTPUT_DIR / date_str
     day_dir.mkdir(parents=True, exist_ok=True)
@@ -757,7 +757,7 @@ def cmd_package_day(args: argparse.Namespace) -> None:
         if j.get("linkedin_dm"):
             dm_html = f"""
               <div style="margin-top:8px;padding:10px 12px;background:#fefce8;border-left:3px solid #eab308;border-radius:4px;font-size:12.5px;color:#422006;line-height:1.45;">
-                <strong>Copy-Ready LinkedIn DM (Zero Dashes):</strong><br>{esc(j['linkedin_dm'])}
+                <strong>Draft LinkedIn Note:</strong><br>{esc(j['linkedin_dm'])}
               </div>
             """
 
@@ -823,7 +823,7 @@ def cmd_package_day(args: argparse.Namespace) -> None:
       <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:1px;color:#93c5fd;margin-bottom:4px;">Lauren &bull; Antigravity Daily JobAgent v2.0</div>
       <h1 style="margin:0;font-size:21px;font-weight:700;">{len(jobs)} New US Roles Opened in the Last 24 Hours ({esc(date_str)})</h1>
       <div style="font-size:13px;color:#cbd5e1;margin-top:6px;">
-        1-page ATS Resumes + Researched Dash-Free Cover Letters ({pdf_count} PDFs){drive_cta}
+        Tailored 1-Page Resumes &amp; Custom Cover Letters ({pdf_count} PDFs){drive_cta}
       </div>
     </div>
     {pulse_banner}
@@ -846,8 +846,7 @@ def cmd_package_day(args: argparse.Namespace) -> None:
       <h2 style="font-size:16px;color:#0f172a;margin:0 0 12px 0;border-bottom:1px solid #e5e7eb;padding-bottom:6px;">Role Breakdown, Drive Links &amp; LinkedIn Outreach</h2>
       {"".join(detail_cards)}
       <div style="font-size:12px;color:#6b7280;margin-top:18px;border-top:1px solid #e5e7eb;padding-top:12px;">
-        Backup ZIP attached &bull; Local folder: <code>c:/Users/nitin/OneDrive/Desktop/JobAgent/output/{esc(date_str)}/</code><br>
-        Tracker: <code>tracker/applications.csv</code> &bull; Repo: <a href="https://github.com/NitinJV18/JobAgent" style="color:#1d4ed8;">github.com/NitinJV18/JobAgent</a>
+        All tailored PDFs are permanently attached in the ZIP file above &bull; Live Tracker: <a href="{esc(TRACKER_SHEET_URL)}" style="color:#1d4ed8;">Google Sheet</a> &bull; Repo: <a href="https://github.com/NitinJV18/JobAgent" style="color:#1d4ed8;">github.com/NitinJV18/JobAgent</a>
       </div>
     </div>
   </div>
@@ -858,30 +857,31 @@ def cmd_package_day(args: argparse.Namespace) -> None:
     email_html_path.write_text(email_html, encoding="utf-8")
 
     # Emit Lauren's celebratory live telemetry snapshot for the 3D virtual workspace!
-    ats_vals = [int(j["ats_match_pct"]) for j in jobs if j.get("ats_match_pct") is not None]
-    avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 90
-    bullseye_cnt = sum(1 for j in jobs if "bullseye" in str(j.get("tier", "")).lower())
-    emit_lauren_state(
-        state="celebrating",
-        thought_bubble=f"Fresh batch ready! {len(jobs)} US roles, {pdf_count} tailored PDFs & Sheet updated.",
-        progress=1.0,
-        last_run_date=date_str,
-        metrics={
-            "jobs_today": len(jobs),
-            "pdfs_today": pdf_count,
-            "bullseye_count": bullseye_cnt,
-            "avg_ats_pct": avg_ats,
-            "total_tracked": len(tracker_rows),
-            "applied_count": st_counts.get("Applied", 0) + st_counts.get("Assessment", 0) + st_counts.get("Interview", 0) + st_counts.get("Offer", 0),
-            "interview_count": st_counts.get("Interview", 0),
-        },
-        links={
-            "tracker_sheet": TRACKER_SHEET_URL,
-            "drive_folder": day_drive_url or "https://drive.google.com/drive/folders/1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q",
-        },
-        recent_jobs=jobs,
-        log_entry=f"Packaged {len(jobs)} roles ({pdf_count} PDFs) for {date_str}",
-    )
+    if emit_telemetry:
+        ats_vals = [int(j["ats_match_pct"]) for j in jobs if j.get("ats_match_pct") is not None]
+        avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 90
+        bullseye_cnt = sum(1 for j in jobs if "bullseye" in str(j.get("tier", "")).lower())
+        emit_lauren_state(
+            state="celebrating",
+            thought_bubble=f"All set — {len(jobs)} new roles and {pdf_count} PDFs are ready and logged in your sheet.",
+            progress=1.0,
+            last_run_date=date_str,
+            metrics={
+                "jobs_today": len(jobs),
+                "pdfs_today": pdf_count,
+                "bullseye_count": bullseye_cnt,
+                "avg_ats_pct": avg_ats,
+                "total_tracked": len(tracker_rows),
+                "applied_count": st_counts.get("Applied", 0) + st_counts.get("Assessment", 0) + st_counts.get("Interview", 0) + st_counts.get("Offer", 0),
+                "interview_count": st_counts.get("Interview", 0),
+            },
+            links={
+                "tracker_sheet": TRACKER_SHEET_URL,
+                "drive_folder": day_drive_url or "https://drive.google.com/drive/folders/1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q",
+            },
+            recent_jobs=jobs,
+            log_entry=f"Packaged {len(jobs)} roles ({pdf_count} PDFs) for {date_str}",
+        )
 
     print(json.dumps({
         "date": date_str,

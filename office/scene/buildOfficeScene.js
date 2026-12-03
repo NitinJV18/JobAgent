@@ -94,7 +94,7 @@ function makeMonitorTexture(kind, jobsCount = 15) {
     ctx.fillRect(10, 10, 236, 22);
     ctx.fillStyle = '#38bdf8';
     ctx.font = 'bold 12px sans-serif';
-    ctx.fillText(`LAUREN ATS RADAR  •  ${jobsCount} NEW`, 18, 25);
+    ctx.fillText(`LAUREN JOB FEED  •  ${jobsCount} NEW`, 18, 25);
 
     const bars = [
       { lbl: 'DoorDash 9.5', col: '#34d399', w: 190 },
@@ -136,7 +136,7 @@ function makeMonitorTexture(kind, jobsCount = 15) {
     }
     ctx.fillStyle = '#10b981';
     ctx.font = 'bold 10px sans-serif';
-    ctx.fillText('0 DASHES ✓', 142, 140);
+    ctx.fillText('1 PAGE ✓', 142, 140);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;

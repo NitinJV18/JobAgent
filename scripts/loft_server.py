@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.parse
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -163,13 +164,13 @@ def _run_agentapi_worker(agentapi_path: str) -> None:
             RUN_STATE.last_error = "" if code == 0 else f"agentapi exited with code {code}"
             RUN_STATE.running = False
         if code != 0:
-            emit_lauren_state("idle", "Run exited early — check output/last_ondemand_run.log", progress=1.0)
+            emit_lauren_state("idle", "Run stopped early — check the local run log for details.", progress=1.0)
     except Exception as exc:
         with RUN_STATE.lock:
             RUN_STATE.last_exit_code = -1
             RUN_STATE.last_error = str(exc)
             RUN_STATE.running = False
-        emit_lauren_state("idle", f"Launch error: {str(exc)[:100]}", progress=1.0)
+        emit_lauren_state("idle", "Couldn't start the run — check the local log.", progress=1.0)
 
 
 class CozyLoftHandler(SimpleHTTPRequestHandler):
@@ -197,7 +198,7 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path.startswith("/pdfs/"):
-            rel_raw = self.path[len("/pdfs/"):].split("?", 1)[0].lstrip("/")
+            rel_raw = urllib.parse.unquote(self.path[len("/pdfs/"):].split("?", 1)[0]).lstrip("/")
             pdf_root = (ROOT_DIR / "output").resolve()
             target = (pdf_root / rel_raw).resolve()
             if str(target).startswith(str(pdf_root)) and target.is_file() and target.suffix.lower() in (".pdf", ".zip"):
@@ -272,9 +273,9 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
 
             emit_lauren_state(
                 state="searching",
-                thought_bubble="On it! Launching live 24h US + Raleigh/NC job hunt now...",
+                thought_bubble="On it — checking today's new US and NC openings now...",
                 progress=0.08,
-                log_entry=f"Run triggered from 3D Cozy Agent Loft ({engine})",
+                log_entry=f"Run started from Cozy Agent Loft ({engine})",
             )
 
             if engine == "gemini_cloud":

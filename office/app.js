@@ -1,19 +1,19 @@
 import { createCozyOfficeScene } from './scene/buildOfficeScene.js';
 
 const STATE_BUBBLES = {
-  idle: 'Sipping matcha and watching the 9 AM clock!',
-  searching: 'Scanning 6 ATS boards for fresh 24h US roles...',
-  tailoring: 'Crafting 1-page ATS resumes & witty dash-free letters!',
-  delivering: 'Sending your Gmail digest & syncing Google Sheet!',
-  celebrating: null,
+  idle: 'Coffee is fresh. Ready whenever you want me to check new openings.',
+  searching: 'Looking through today\'s new US and North Carolina openings...',
+  tailoring: 'Drafting your tailored resumes and cover letters...',
+  delivering: 'Updating your tracker sheet and sending your email now...',
+  celebrating: 'All set — today\'s matches are in your inbox and logged in your sheet.',
 };
 
 const FALLBACK_LAUREN = {
   id: 'lauren',
   name: 'Lauren',
   role: 'Job Search & Application Strategist',
-  state: 'celebrating',
-  thought_bubble: 'Fresh batch ready! 15 US roles, 30 tailored PDFs & Sheet updated.',
+  state: 'idle',
+  thought_bubble: 'All caught up for now. Ready whenever you want me to check new openings.',
   schedule: 'Daily at 9:00 AM ET',
   last_run_date: '2026-12-03',
   metrics: {
@@ -429,10 +429,17 @@ async function pollTelemetry() {
         const st = await sRes.json();
         const wasRunning = liveRunActive;
         liveRunActive = Boolean(st.running);
+        if (liveRunActive && previewState) {
+          previewState = null; // Always follow live run progress automatically
+        }
         updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
-        if (wasRunning && !liveRunActive && st.last_exit_code === 0) {
-          showToast('🎉 Lauren finished! Check your Gmail inbox & Live Sheet Tracker.', 6000);
-          playSoftChime(783.99);
+        if (wasRunning && !liveRunActive) {
+          if (st.last_exit_code === 0) {
+            showToast('🎉 Lauren finished! Check your inbox & Live Sheet Tracker.', 6000);
+            playSoftChime(783.99);
+          } else if (st.last_error) {
+            showToast(`⚠️ Lauren hit a snag: ${st.last_error}`, 7000);
+          }
         }
       }
     }

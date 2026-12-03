@@ -51,7 +51,7 @@ def load_agents_state() -> dict[str, Any]:
                 "accent": "#f472b6",
                 "state": "idle",
                 "animation": "sip_coffee",
-                "thought_bubble": "Ready for the 9:00 AM job hunt!",
+                "thought_bubble": "Coffee's fresh. Ready whenever you want me to check new openings.",
                 "progress": 1.0,
                 "schedule": "Daily at 9:00 AM ET",
                 "last_run_date": "",

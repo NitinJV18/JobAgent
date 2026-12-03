@@ -25,14 +25,21 @@ import os
 import re
 import smtplib
 import sys
+import time
 import traceback
 import urllib.error
+import urllib.parse
 import urllib.request
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from pathlib import Path
 from typing import Any
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
@@ -146,6 +153,7 @@ Evaluate these newly opened US jobs (last 24 hours) against Nitin's profile:
 - Target tracks: Product Management, Program & Project Management, Business Analytics & Strategy, Supply Chain & Operations Management, Adjacent Management Roles.
 - Minor preference: give North Carolina / Raleigh / Durham / RTP / Charlotte roles (`nc_local: true`) a +0.4 fit score boost (cap at 10.0), while keeping strong nationwide US/Remote roles.
 - Exclude roles requiring 8+ years of unrelated niche people management (e.g. managing 8+ mobile engineers or deep legal/medical licenses).
+- Do NOT select duplicate multi-city postings of the exact same role title at the same company — pick only the single best location (preferring North Carolina or Remote).
 
 Return ONLY valid JSON array of kept jobs (at most {MAX_JOBS_PER_RUN} best matches, sorted highest score first):
 [
@@ -168,17 +176,34 @@ Jobs to evaluate:
     )
     ranked = _extract_json_block(inter.output_text)
     selected: list[dict[str, Any]] = []
+    used_idxs: set[int] = set()
     for item in ranked:
         idx = int(item.get("idx", -1))
-        if 0 <= idx < len(jobs):
-            merged = dict(jobs[idx])
-            merged["match_score"] = round(min(10.0, float(item.get("match_score", 8.0))), 1)
-            merged["track"] = item.get("track") or "Product Management"
-            merged["h1b_note"] = item.get("h1b_note") or merged.get("sponsorship_hint") or "Not restricted in JD"
-            merged["fit_reason"] = item.get("fit_reason") or ""
-            selected.append(merged)
-    selected.sort(key=lambda x: x["match_score"], reverse=True)
-    return selected[:MAX_JOBS_PER_RUN]
+        if idx in used_idxs or not (0 <= idx < len(jobs)):
+            continue
+        used_idxs.add(idx)
+        merged = dict(jobs[idx])
+        merged["match_score"] = round(min(10.0, float(item.get("match_score", 8.0))), 1)
+        merged["track"] = item.get("track") or "Product Management"
+        merged["h1b_note"] = item.get("h1b_note") or merged.get("sponsorship_hint") or "Not restricted in JD"
+        merged["fit_reason"] = item.get("fit_reason") or ""
+        selected.append(merged)
+
+    # Sort best first (preferring NC local on ties) and deduplicate identical (company, title)
+    # multi-city postings so one role in 4 cities doesn't crowd out other companies.
+    selected.sort(key=lambda x: (x["match_score"], 1 if x.get("nc_local") else 0), reverse=True)
+    deduped: list[dict[str, Any]] = []
+    seen_role_keys: set[tuple[str, str]] = set()
+    for j in selected:
+        key = (
+            re.sub(r"\s+", " ", (j.get("company") or "").strip().lower()),
+            re.sub(r"\s+", " ", (j.get("title") or "").strip().lower()),
+        )
+        if key in seen_role_keys:
+            continue
+        seen_role_keys.add(key)
+        deduped.append(j)
+    return deduped[:MAX_JOBS_PER_RUN]
 
 
 def _research_company(client, company: str, roles: list[str]) -> str:
@@ -326,13 +351,27 @@ Return ONLY a valid JSON object matching this exact schema:
   }}
 }}
 """
-    inter = client.interactions.create(
-        model=DEFAULT_GEMINI_MODEL,
-        system_instruction=system_inst,
-        input=prompt,
-        store=False,
-    )
-    parsed = _extract_json_block(inter.output_text)
+    last_err: Exception | None = None
+    parsed: dict[str, Any] = {}
+    for attempt in range(2):
+        try:
+            inter = client.interactions.create(
+                model=DEFAULT_GEMINI_MODEL,
+                system_instruction=system_inst,
+                input=prompt,
+                store=False,
+            )
+            parsed = _extract_json_block(inter.output_text)
+            if not isinstance(parsed, dict) or "resume" not in parsed or "cover_letter" not in parsed:
+                raise ValueError("Missing 'resume' or 'cover_letter' keys in model JSON")
+            break
+        except Exception as exc:
+            last_err = exc
+            if attempt == 0:
+                time.sleep(2.0)
+    else:
+        raise RuntimeError(f"Tailoring failed for {job.get('company')} - {job.get('title')}: {last_err}")
+
     res_obj = parsed["resume"]
     res_obj["header"] = HEADER_INFO
 
@@ -359,13 +398,62 @@ Return ONLY a valid JSON object matching this exact schema:
     }
 
 
+def _fetch_sheet_seen_urls() -> set[str]:
+    """
+    Pull previously logged job URLs from the Live Google Sheet (`Applications!P2:P2000`).
+    Render's local disk resets across container restarts/redeploys, so reading the Sheet
+    keeps cloud deduplication 100% persistent!
+    """
+    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not sa_raw:
+        return set()
+    try:
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        sa_info = json.loads(sa_raw)
+        creds = service_account.Credentials.from_service_account_info(
+            sa_info,
+            scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"],
+        )
+        sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+        resp = sheets.spreadsheets().values().get(
+            spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
+            range="Applications!P2:P2000",
+        ).execute()
+        urls: set[str] = set()
+        for row in resp.get("values", []):
+            if row and str(row[0]).strip():
+                norm = normalize_url(str(row[0]).strip())
+                if norm:
+                    urls.add(norm)
+        return urls
+    except Exception as exc:
+        _log(f"Sheet seen-URL check skipped: {str(exc)[:120]}")
+        return set()
+
+
 def _sync_google_workspace_service_account(
     date_str: str,
     jobs: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Optional cloud Google Drive PDF upload + two-way Google Sheets sync using Service Account JSON."""
+    """Cloud Google Sheets sync + direct Render PDF links (with optional Shared Drive upload)."""
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    public_base = os.environ.get("PUBLIC_LOFT_URL", "https://jobagent-inj9.onrender.com").rstrip("/")
+    day_folder_url = f"https://drive.google.com/drive/folders/{DEFAULT_DRIVE_ROOT_ID}"
+
+    def _attach_render_pdf_links() -> None:
+        for j in jobs:
+            j["drive_folder_url"] = day_folder_url
+            for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
+                p = j.get(key)
+                if p and Path(p).exists():
+                    rel = Path(p).resolve().relative_to(OUTPUT_DIR.resolve()).as_posix()
+                    quoted_rel = urllib.parse.quote(rel, safe="/")
+                    j[url_key] = f"{public_base}/pdfs/{quoted_rel}"
+
     if not sa_raw:
+        _attach_render_pdf_links()
         return {"enabled": False, "reason": "GOOGLE_SERVICE_ACCOUNT_JSON not configured"}
 
     try:
@@ -373,6 +461,7 @@ def _sync_google_workspace_service_account(
         from googleapiclient.discovery import build
         from googleapiclient.http import MediaFileUpload
     except ImportError as exc:
+        _attach_render_pdf_links()
         return {"enabled": False, "reason": f"Missing google-api-python-client: {exc}"}
 
     sa_info = json.loads(sa_raw)
@@ -381,77 +470,79 @@ def _sync_google_workspace_service_account(
         "https://www.googleapis.com/auth/spreadsheets",
     ]
     creds = service_account.Credentials.from_service_account_info(sa_info, scopes=scopes)
-    drive = build("drive", "v3", credentials=creds, cache_discovery=False)
     sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
 
-    # 1. Try uploading PDFs to Google Drive; if Service Account has 0GB Drive quota
-    # (Google's standard rule for personal My Drive), fall back gracefully to direct HTTPS links
-    # served right from Render (/pdfs/...) AND still proceed to update the Live Google Sheet!
-    public_base = os.environ.get("PUBLIC_LOFT_URL", "https://jobagent-inj9.onrender.com").rstrip("/")
-    day_folder_url = f"https://drive.google.com/drive/folders/{DEFAULT_DRIVE_ROOT_ID}"
+    # 1. Google Drive PDF upload is opt-in (personal Gmail My Drive gives Service Accounts 0 GB quota).
+    # By default on Render, serve PDFs directly via Render HTTPS (/pdfs/...) + email ZIP attachment.
     uploaded = 0
-    drive_note = "ok"
+    drive_note = "serving PDFs via Render HTTPS + permanent email ZIP"
+    enable_drive_upload = os.environ.get("ENABLE_SERVICE_ACCOUNT_DRIVE_UPLOAD", "").strip().lower() == "true"
 
-    try:
-        q = (
-            f"name = '{date_str}' and mimeType = 'application/vnd.google-apps.folder' "
-            f"and '{DEFAULT_DRIVE_ROOT_ID}' in parents and trashed = false"
-        )
-        found = drive.files().list(q=q, fields="files(id,name)").execute().get("files", [])
-        if found:
-            day_folder_id = found[0]["id"]
-        else:
-            meta = {
-                "name": date_str,
-                "mimeType": "application/vnd.google-apps.folder",
-                "parents": [DEFAULT_DRIVE_ROOT_ID],
-            }
-            day_folder_id = drive.files().create(body=meta, fields="id").execute()["id"]
+    if enable_drive_upload:
+        try:
+            drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+            q = (
+                f"name = '{date_str}' and mimeType = 'application/vnd.google-apps.folder' "
+                f"and '{DEFAULT_DRIVE_ROOT_ID}' in parents and trashed = false"
+            )
+            found = drive.files().list(q=q, fields="files(id,name)").execute().get("files", [])
+            if found:
+                day_folder_id = found[0]["id"]
+            else:
+                meta = {
+                    "name": date_str,
+                    "mimeType": "application/vnd.google-apps.folder",
+                    "parents": [DEFAULT_DRIVE_ROOT_ID],
+                }
+                day_folder_id = drive.files().create(body=meta, fields="id").execute()["id"]
 
-        day_folder_url = f"https://drive.google.com/drive/folders/{day_folder_id}"
-
-        for j in jobs:
-            j["drive_folder_url"] = day_folder_url
-            for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
-                p = j.get(key)
-                if not p or not Path(p).exists():
-                    continue
-                fname = Path(p).name
-                media = MediaFileUpload(p, mimetype="application/pdf", resumable=False)
-                fobj = drive.files().create(
-                    body={"name": fname, "parents": [day_folder_id]},
-                    media_body=media,
-                    fields="id",
-                ).execute()
-                j[url_key] = f"https://drive.google.com/file/d/{fobj['id']}/view"
-                uploaded += 1
-    except Exception as drive_exc:
-        drive_note = f"Drive upload skipped ({str(drive_exc)[:120]}); serving PDFs directly from Render + ZIP attachment"
-        _log(drive_note)
-        for j in jobs:
-            j["drive_folder_url"] = day_folder_url
-            for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
-                p = j.get(key)
-                if p and Path(p).exists():
-                    rel = Path(p).resolve().relative_to(OUTPUT_DIR.resolve()).as_posix()
-                    j[url_key] = f"{public_base}/pdfs/{rel}"
+            day_folder_url = f"https://drive.google.com/drive/folders/{day_folder_id}"
+            for j in jobs:
+                j["drive_folder_url"] = day_folder_url
+                for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
+                    p = j.get(key)
+                    if not p or not Path(p).exists():
+                        continue
+                    fname = Path(p).name
+                    media = MediaFileUpload(p, mimetype="application/pdf", resumable=False)
+                    fobj = drive.files().create(
+                        body={"name": fname, "parents": [day_folder_id]},
+                        media_body=media,
+                        fields="id",
+                    ).execute()
+                    j[url_key] = f"https://drive.google.com/file/d/{fobj['id']}/view"
+                    uploaded += 1
+            drive_note = f"uploaded {uploaded} PDFs to Drive"
+        except Exception as drive_exc:
+            drive_note = f"Drive upload skipped ({str(drive_exc)[:120]}); serving PDFs via Render + ZIP"
+            _log(drive_note)
+            _attach_render_pdf_links()
+    else:
+        _attach_render_pdf_links()
 
     # 2. Always sync Live Google Sheet Tracker (Sheets API uses zero Drive storage quota!)
     sheet_appended = 0
+    total_sheet_rows = 0
     sheet_note = "ok"
     try:
         existing_resp = sheets.spreadsheets().values().get(
             spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
-            range="Applications!A2:P1000",
+            range="Applications!A2:P2000",
         ).execute()
         existing_rows = existing_resp.get("values", [])
-        existing_urls = {str(r[15]).strip() for r in existing_rows if len(r) > 15 and r[15]}
+        existing_urls = {
+            normalize_url(str(r[15]).strip())
+            for r in existing_rows
+            if len(r) > 15 and str(r[15]).strip()
+        }
         # Find the last row with an actual job (Company in Col D or URL in Col P)
         # so pre-formatted FALSE checkboxes in A17:A500 never push new rows down to row 501!
         last_filled_row = 1
+        filled_count = 0
         for idx_r, r in enumerate(existing_rows, start=2):
             if (len(r) > 3 and str(r[3]).strip()) or (len(r) > 15 and str(r[15]).strip()):
                 last_filled_row = idx_r
+                filled_count += 1
 
         def _hl(url: str, label: str) -> str:
             if not url:
@@ -461,8 +552,10 @@ def _sync_google_workspace_service_account(
         new_rows = []
         for j in sorted(jobs, key=lambda x: float(x.get("match_score", 0)), reverse=True):
             url = (j.get("url") or "").strip()
-            if not url or url in existing_urls:
+            norm_u = normalize_url(url)
+            if not norm_u or norm_u in existing_urls:
                 continue
+            existing_urls.add(norm_u)
             ats = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else ""
             new_rows.append([
                 False,
@@ -492,6 +585,7 @@ def _sync_google_workspace_service_account(
                 body={"values": new_rows},
             ).execute()
             sheet_appended = len(new_rows)
+        total_sheet_rows = filled_count + sheet_appended
     except Exception as sh_exc:
         sheet_note = f"Sheets sync warning: {str(sh_exc)[:140]}"
         _log(sheet_note)
@@ -502,6 +596,7 @@ def _sync_google_workspace_service_account(
         "uploaded_pdfs": uploaded,
         "drive_note": drive_note,
         "sheet_rows_appended": sheet_appended,
+        "total_sheet_rows": total_sheet_rows,
         "sheet_note": sheet_note,
     }
 
@@ -618,25 +713,39 @@ def _send_email_https_or_smtp(subject: str, html_body: str, zip_path: Path | Non
         return {"sent": False, "provider": "gmail_smtp", "error": f"{e}. {hint}"}
 
 
+def _now_eastern() -> dt.datetime:
+    if ZoneInfo is not None:
+        try:
+            return dt.datetime.now(ZoneInfo("America/New_York"))
+        except Exception:
+            pass
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=-5)))
+
+
 def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dict[str, Any]:
     """Execute Lauren's complete cloud pipeline and emit real-time 3D Cozy Loft animations."""
-    now_et = dt.datetime.now(dt.timezone(dt.timedelta(hours=-5)))
+    now_et = _now_eastern()
     date_str = now_et.date().isoformat()
     date_human = now_et.strftime("%B %d, %Y").replace(" 0", " ")
     day_dir = OUTPUT_DIR / date_str
     day_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        # 1. Searching
+        # 1. Searching (merge local seen_jobs.json + Live Google Sheet URLs so Render restarts never repeat roles!)
         _log(f"[1/6] Starting live cloud search (hours={hours}, date={date_str})")
         emit_lauren_state(
             "searching",
-            "Scanning Greenhouse, Ashby, Lever, Workday, SmartRecruiters & NC boards...",
+            "Checking today's new US and North Carolina openings...",
             progress=0.12,
-            log_entry="Started live cloud 24h job search",
+            log_entry="Started 24h US and NC job scan",
         )
         seen_store = load_seen()
         seen_urls = set(seen_store.get("seen", {}).keys())
+        sheet_seen = _fetch_sheet_seen_urls()
+        if sheet_seen:
+            seen_urls |= sheet_seen
+            _log(f"[1/6] Loaded {len(sheet_seen)} previously tracked URLs from Live Google Sheet")
+
         fetched = fetch_all_live_jobs(hours=hours, seen_urls=seen_urls, only_new=True)
         candidates = fetched["jobs"]
         gc.collect()
@@ -645,9 +754,9 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         if not candidates and include_seen_fallback:
             emit_lauren_state(
                 "searching",
-                "Checking last 48 hours for fresh US & North Carolina roles...",
+                "Expanding the search to the last 48 hours to see what else opened up...",
                 progress=0.22,
-                log_entry="Widened scan to 48h for fresh matches",
+                log_entry="Expanded scan window to 48h",
             )
             fetched = fetch_all_live_jobs(hours=max(hours, 48), seen_urls=seen_urls, only_new=True)
             candidates = fetched["jobs"]
@@ -655,9 +764,9 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         if not candidates:
             emit_lauren_state(
                 "idle",
-                "All caught up! No brand-new US roles since my last run.",
+                "All caught up for now. No brand new openings since my last check.",
                 progress=1.0,
-                log_entry="0 new unseen jobs found",
+                log_entry="No new unseen openings found",
             )
             return {"ok": True, "jobs_count": 0, "message": "No new unseen roles since last run."}
 
@@ -666,14 +775,14 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
 
         emit_lauren_state(
             "searching",
-            f"Found {len(candidates)} live openings! Scoring fits & checking Raleigh/NC roles...",
+            f"Found {len(candidates)} fresh openings. Shortlisting the strongest matches for you...",
             progress=0.32,
-            log_entry=f"Scoring {len(candidates)} candidate jobs with Gemini",
+            log_entry=f"Reviewing {len(candidates)} candidate roles",
         )
         selected = _score_and_select_jobs(client, candidates, ctx)
         _log(f"[2/6] Selected {len(selected)} strong matches via {DEFAULT_GEMINI_MODEL}")
         if not selected:
-            emit_lauren_state("idle", "Scanned today's roles — none cleared our fit bar yet!", progress=1.0)
+            emit_lauren_state("idle", "Checked today's listings — nothing strong enough to send over yet.", progress=1.0)
             return {"ok": True, "jobs_count": 0, "message": "No strong matches found."}
 
         # 2. Live Company Research via Gemini Google Search Grounding
@@ -684,24 +793,28 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         _log(f"[3/6] Researching {len(companies)} companies via Gemini Google Search")
         emit_lauren_state(
             "searching",
-            f"Researching {len(companies)} companies via Google Search for witty cover letters...",
+            f"Reading up on {len(companies)} hiring teams before I start drafting...",
             progress=0.45,
-            log_entry=f"Researching {len(companies)} hiring companies",
+            log_entry=f"Researching {len(companies)} companies",
         )
         research_map: dict[str, str] = {}
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             futs = {pool.submit(_research_company, client, comp, roles): comp for comp, roles in companies.items()}
             for fut in concurrent.futures.as_completed(futs):
                 comp = futs[fut]
-                research_map[comp] = fut.result()
+                try:
+                    research_map[comp] = fut.result()
+                except Exception as r_exc:
+                    _log(f"  Research warning for {comp}: {r_exc}")
+                    research_map[comp] = f"{comp} is actively hiring across {', '.join(companies[comp][:2])}."
 
         # 3. Tailoring + Low-Memory WeasyPrint 1-Page PDF Generation
         _log(f"[4/6] Tailoring & rendering {len(selected)} roles (low-memory PDF engine)")
         emit_lauren_state(
             "tailoring",
-            f"Crafting {len(selected)} 1-page ATS resumes (unique project URLs) & zero-dash cover letters...",
-            progress=0.60,
-            log_entry=f"Tailoring & rendering {len(selected)} roles",
+            f"Drafting tailored resumes and cover letters for {len(selected)} roles...",
+            progress=0.58,
+            log_entry=f"Tailoring {len(selected)} applications",
         )
         bank = load_candidate_bank(ROOT_DIR)
         daily_jobs: list[dict[str, Any]] = []
@@ -710,6 +823,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         # Step 3a: Tailor via Gemini API (2 lightweight HTTP threads), then Step 3b: render PDFs 1-by-1
         # so WeasyPrint/Pango never holds two PDF render heaps in memory at once on 512MB Render Free!
         tailored_map: dict[int, dict[str, Any]] = {}
+        failed_roles: list[str] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             futs = {
                 pool.submit(
@@ -726,56 +840,80 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             done_ai = 0
             for fut in concurrent.futures.as_completed(futs):
                 i, j = futs[fut]
-                tailored_map[i] = fut.result()
+                try:
+                    tailored_map[i] = fut.result()
+                except Exception as t_exc:
+                    msg = f"{j.get('company')} - {j.get('title')}: {t_exc}"
+                    _log(f"  Tailor skip [{i}/{len(selected)}] {msg}")
+                    failed_roles.append(msg)
                 done_ai += 1
                 emit_lauren_state(
                     "tailoring",
-                    f"Written {done_ai}/{len(selected)} tailored resumes & witty zero-dash cover letters...",
+                    f"Finished {done_ai} of {len(selected)} drafts — working through the rest...",
                     progress=0.58 + 0.14 * (done_ai / len(selected)),
                 )
         gc.collect()
 
+        rendered_count = 0
+        total_to_render = len(tailored_map)
         for idx, job in enumerate(selected, 1):
-            tailored = tailored_map[idx]
-            slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
-            job_dir = day_dir / slug
-            job_dir.mkdir(parents=True, exist_ok=True)
-            (job_dir / "spec.json").write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
+            tailored = tailored_map.get(idx)
+            if not tailored:
+                continue
+            try:
+                slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
+                job_dir = day_dir / slug
+                job_dir.mkdir(parents=True, exist_ok=True)
+                (job_dir / "spec.json").write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
 
-            rendered = render_single_bundle(tailored["spec"], job_dir, bank)
-            meta = dict(job)
-            meta["folder"] = str(job_dir.resolve())
-            meta["projects_highlighted"] = tailored["projects_highlighted"]
-            meta["linkedin_dm"] = tailored["linkedin_dm"]
-            meta["linkedin_links"] = build_linkedin_outreach_links(job["company"], job["title"])
-            meta["resume_pdf"] = rendered["resume_pdf"]
-            meta["resume_pages"] = rendered["resume_pages"]
-            meta["cover_letter_pdf"] = rendered["cover_letter_pdf"]
-            meta["cover_letter_pages"] = rendered["cover_letter_pages"]
-            if "ats_audit" in rendered:
-                meta["ats_match_pct"] = rendered["ats_audit"]["ats_match_pct"]
-            results.append((idx, meta))
-            _log(f"  Rendered [{idx}/{len(selected)}] {job['company']} - {job['title']} ({rendered['resume_pages']}p/{rendered['cover_letter_pages']}p)")
-            emit_lauren_state(
-                "tailoring",
-                f"Rendered {idx}/{len(selected)} crisp 1-page PDFs...",
-                progress=0.72 + 0.12 * (idx / len(selected)),
-            )
-            if idx % 3 == 0:
-                gc.collect()
+                rendered = render_single_bundle(tailored["spec"], job_dir, bank)
+                meta = dict(job)
+                meta["folder"] = str(job_dir.resolve())
+                meta["projects_highlighted"] = tailored["projects_highlighted"]
+                meta["linkedin_dm"] = tailored["linkedin_dm"]
+                meta["linkedin_links"] = build_linkedin_outreach_links(job["company"], job["title"])
+                meta["resume_pdf"] = rendered["resume_pdf"]
+                meta["resume_pages"] = rendered["resume_pages"]
+                meta["cover_letter_pdf"] = rendered["cover_letter_pdf"]
+                meta["cover_letter_pages"] = rendered["cover_letter_pages"]
+                if "ats_audit" in rendered:
+                    meta["ats_match_pct"] = rendered["ats_audit"]["ats_match_pct"]
+                results.append((idx, meta))
+                rendered_count += 1
+                _log(f"  Rendered [{rendered_count}/{total_to_render}] {job['company']} - {job['title']} ({rendered['resume_pages']}p/{rendered['cover_letter_pages']}p)")
+                emit_lauren_state(
+                    "tailoring",
+                    f"Formatting PDF {rendered_count} of {total_to_render} and checking page fit...",
+                    progress=0.72 + 0.12 * (rendered_count / max(1, total_to_render)),
+                )
+                if rendered_count % 3 == 0:
+                    gc.collect()
+            except Exception as r_exc:
+                msg = f"{job.get('company')} - {job.get('title')}: {r_exc}"
+                _log(f"  PDF render skip [{idx}] {msg}")
+                failed_roles.append(msg)
 
         del tailored_map
         gc.collect()
         results.sort(key=lambda x: x[0])
         daily_jobs = [m for _, m in results]
 
-        # 4. Optional Google Drive + Live Sheet Sync
-        _log("[5/6] Syncing Google Drive & Live Google Sheet")
+        if not daily_jobs:
+            emit_lauren_state(
+                "idle",
+                "Ran into a snag generating today's PDFs. I'll try again on the next run.",
+                progress=1.0,
+                log_entry=f"All {len(selected)} roles failed tailoring/rendering",
+            )
+            return {"ok": False, "error": "All selected roles failed tailoring/rendering", "failed_roles": failed_roles}
+
+        # 4. Live Google Sheet Sync + Render PDF Links
+        _log("[5/6] Syncing Live Google Sheet & attaching PDF links")
         emit_lauren_state(
             "delivering",
-            "Uploading PDFs to Google Drive & updating your Live Sheet Tracker...",
+            "Updating your tracker sheet and organizing today's PDFs...",
             progress=0.86,
-            log_entry="Syncing Google Drive & Live Tracker Sheet",
+            log_entry="Updating Live Google Sheet Tracker",
         )
         gws_result = _sync_google_workspace_service_account(date_str, daily_jobs)
         _log(f"[5/6] Google Workspace sync result: {gws_result}")
@@ -798,18 +936,18 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         save_seen(seen_store)
         upsert_tracker_jobs(TRACKER_CSV, daily_jobs, date_str)
 
-        # 5. Package HTML digest + ZIP (also emits celebrating telemetry!)
+        # 5. Package HTML digest + ZIP (suppress premature celebrating telemetry until email finishes)
         class _Args:
             date = date_str
             jobs_json = str(daily_json_path)
 
-        cmd_package_day(_Args())
+        cmd_package_day(_Args(), emit_telemetry=False)
 
         # 6. Deliver Real Email Digest via HTTPS (Resend / Webhook) or SMTP fallback
         _log("[6/6] Delivering email digest + ZIP attachment")
         emit_lauren_state(
             "delivering",
-            f"Dropping {len(daily_jobs)} roles & {len(daily_jobs)*2} PDFs into the Pneumatic Mail Chute...",
+            f"Sending over your email with {len(daily_jobs)} new roles and attached PDFs...",
             progress=0.95,
             log_entry="Sending email digest with ZIP attachment",
         )
@@ -821,23 +959,35 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         mail_result = _send_email_https_or_smtp(subject, email_html, zip_path)
         _log(f"[6/6] Email result: {mail_result}")
 
-        # Final celebratory state!
+        # Final celebratory state with complete metrics!
+        ats_vals = [int(j["ats_match_pct"]) for j in daily_jobs if j.get("ats_match_pct") is not None]
+        avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 90
+        bullseye_cnt = sum(1 for j in daily_jobs if "bullseye" in str(j.get("tier", "")).lower())
+        total_tracked = gws_result.get("total_sheet_rows") or len(seen)
+
         bubble_msg = (
-            f"All done! {len(daily_jobs)} fresh roles & {len(daily_jobs)*2} PDFs delivered to your inbox!"
+            f"Sent! {len(daily_jobs)} new roles are in your inbox and logged in your sheet."
             if mail_result.get("sent")
-            else f"Done! {len(daily_jobs)} roles saved to Drive & Sheet (add RESEND_API_KEY in Render for email!)"
+            else f"Done — {len(daily_jobs)} roles added to your tracker sheet (check email settings in Render)."
         )
         emit_lauren_state(
             "celebrating",
             bubble_msg,
             progress=1.0,
             last_run_date=date_str,
+            metrics={
+                "jobs_today": len(daily_jobs),
+                "pdfs_today": len(daily_jobs) * 2,
+                "bullseye_count": bullseye_cnt,
+                "avg_ats_pct": avg_ats,
+                "total_tracked": total_tracked,
+            },
             links={
                 "tracker_sheet": TRACKER_SHEET_URL,
                 "drive_folder": gws_result.get("drive_folder_url") or f"https://drive.google.com/drive/folders/{DEFAULT_DRIVE_ROOT_ID}",
             },
             recent_jobs=daily_jobs,
-            log_entry=f"Completed cloud run: {len(daily_jobs)} roles, email_sent={mail_result.get('sent')}",
+            log_entry=f"Completed run: {len(daily_jobs)} roles, email_sent={mail_result.get('sent')}",
         )
 
         return {
@@ -845,6 +995,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             "date": date_str,
             "jobs_count": len(daily_jobs),
             "pdf_count": len(daily_jobs) * 2,
+            "skipped_count": len(failed_roles),
             "google_workspace": gws_result,
             "email": mail_result,
         }
@@ -852,7 +1003,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         traceback.print_exc()
         emit_lauren_state(
             "idle",
-            f"Hit a snag: {str(exc)[:110]}",
+            "Ran into a quick issue on that run — check the Render logs for details.",
             progress=1.0,
             log_entry=f"Cloud run error: {exc}",
         )

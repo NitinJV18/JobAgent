@@ -8,10 +8,10 @@
       "role": "Job Search & Application Strategist",
       "desk": "desk-1",
       "accent": "#f472b6",
-      "state": "tailoring",
-      "animation": "typing_fast",
-      "thought_bubble": "Crafting 15 tailored 1-page resumes and witty dash-free cover letters...",
-      "progress": 0.65,
+      "state": "idle",
+      "animation": "sip_coffee",
+      "thought_bubble": "All caught up for now — 22 roles logged in your sheet. Ready whenever you want another scan.",
+      "progress": 1.0,
       "schedule": "Daily at 9:00 AM ET",
       "last_run_date": "2026-12-03",
       "metrics": {
@@ -19,7 +19,7 @@
         "pdfs_today": 30,
         "bullseye_count": 3,
         "avg_ats_pct": 86,
-        "total_tracked": 15,
+        "total_tracked": 22,
         "applied_count": 0,
         "interview_count": 0
       },

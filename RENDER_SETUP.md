@@ -11,7 +11,7 @@ Deploy the entire 3D Cozy Agent Loft and Lauren's live cloud runner on Render in
 In your Render service's **Environment** tab, add:
 
 1. **`GEMINI_API_KEY`** *(Required)* — Your Gemini API key from https://aistudio.google.com/apikey (powers Lauren's job scoring, Google Search company research, and resume/cover letter tailoring with `gemini-4-hydrogen`).
-2. **`GMAIL_APP_PASSWORD`** *(Required for email delivery)* — Create a 16-character Google App Password at https://myaccount.google.com/apppasswords (under Google Account → Security → 2-Step Verification → App Passwords, label it `Lauren JobAgent`).
+2. **`RESEND_API_KEY`** *(Required for email delivery on Render Free tier)* — Render Free blocks outbound SMTP ports 465/587, so Lauren sends over HTTPS Port 443 via Resend's free tier (3,000 emails/month, zero domain DNS needed when emailing your own Resend signup email `nitinjvedanand@gmail.com`!). Sign up with `nitinjvedanand@gmail.com` at https://resend.com/api-keys → **Create API Key** → paste as `RESEND_API_KEY`. *(Gmail SMTP via `GMAIL_APP_PASSWORD` still works automatically on Render Paid plans or locally.)*
 3. **`GOOGLE_SERVICE_ACCOUNT_JSON`** *(Optional — enables cloud Drive PDF uploads + Live Google Sheet auto-updates)*:
    - In Google Cloud Console → IAM & Admin → Service Accounts → Create Service Account → Keys → Create JSON Key.
    - Enable **Google Drive API** and **Google Sheets API** in that GCP project.

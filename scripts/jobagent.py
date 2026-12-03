@@ -121,19 +121,29 @@ def find_headless_browser() -> str:
 
 
 def html_to_pdf(html_content: str, pdf_path: Path) -> None:
-    browser = find_headless_browser()
     pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    # Prefer lightweight WeasyPrint when installed (e.g. Render Linux Docker — uses ~35MB RAM vs Chromium's 250MB+)
+    try:
+        import weasyprint  # type: ignore
+
+        weasyprint.HTML(string=html_content).write_pdf(str(pdf_path.resolve()))
+        if pdf_path.exists() and pdf_path.stat().st_size > 0:
+            return
+    except ImportError:
+        pass
+
+    browser = find_headless_browser()
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp_html = Path(tmpdir) / "doc.html"
         tmp_html.write_text(html_content, encoding="utf-8")
         file_url = tmp_html.resolve().as_uri()
-        # Separate user-data-dir per invocation makes parallel headless Chrome 100% conflict-free!
         profile_dir = Path(tmpdir) / "chrome_prof"
         cmd = [
             browser,
             "--headless=new",
             "--disable-gpu",
             "--no-sandbox",
+            "--disable-dev-shm-usage",
             f"--user-data-dir={str(profile_dir)}",
             "--run-all-compositor-stages-before-draw",
             "--no-pdf-header-footer",

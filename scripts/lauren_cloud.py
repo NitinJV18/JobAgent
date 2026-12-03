@@ -16,14 +16,18 @@ Runs the full Daily JobAgent v2.0 workflow without requiring a local PC or Antig
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import datetime as dt
+import gc
 import json
 import os
 import re
 import smtplib
 import sys
 import traceback
+import urllib.error
+import urllib.request
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -473,29 +477,105 @@ def _sync_google_workspace_service_account(
     }
 
 
-def _send_gmail_smtp(subject: str, html_body: str, zip_path: Path | None = None) -> dict[str, Any]:
+def _log(msg: str) -> None:
+    print(f"[LAUREN] {msg}", flush=True)
+
+
+def _send_email_https_or_smtp(subject: str, html_body: str, zip_path: Path | None = None) -> dict[str, Any]:
+    """
+    Send HTML digest + ZIP attachment.
+    Priority:
+      1. Resend HTTPS API (Port 443 — works 100% on Render Free tier where SMTP ports are blocked!)
+      2. Custom HTTPS Email Webhook (e.g., Google Apps Script Gmail relay over Port 443)
+      3. Gmail SMTP SSL (Port 465 — works locally or on Render Paid plans)
+    """
+    recipient = os.environ.get("RECIPIENT_EMAIL", DEFAULT_RECIPIENT).strip()
+
+    # 1. Resend HTTPS API (Recommended for Render Free tier)
+    resend_key = os.environ.get("RESEND_API_KEY", "").strip()
+    if resend_key:
+        from_addr = os.environ.get("RESEND_FROM", "Lauren JobAgent <onboarding@resend.dev>").strip()
+        payload: dict[str, Any] = {
+            "from": from_addr,
+            "to": [recipient],
+            "subject": subject,
+            "html": html_body,
+        }
+        if zip_path and zip_path.exists():
+            payload["attachments"] = [{
+                "filename": zip_path.name,
+                "content": base64.b64encode(zip_path.read_bytes()).decode("ascii"),
+            }]
+        req = urllib.request.Request(
+            "https://api.resend.com/emails",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {resend_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "Lauren-JobAgent/2.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                _log(f"Resend HTTPS email sent! id={body.get('id')}")
+                return {"sent": True, "provider": "resend_https", "to": recipient, "id": body.get("id")}
+        except urllib.error.HTTPError as e:
+            err_txt = e.read().decode("utf-8", errors="ignore")
+            _log(f"Resend HTTP error {e.code}: {err_txt}")
+            return {"sent": False, "provider": "resend_https", "error": f"HTTP {e.code}: {err_txt[:300]}"}
+        except Exception as e:
+            _log(f"Resend error: {e}")
+            return {"sent": False, "provider": "resend_https", "error": str(e)}
+
+    # 2. Optional HTTPS Email Webhook (e.g., Google Apps Script relay)
+    webhook_url = os.environ.get("EMAIL_WEBHOOK_URL", "").strip()
+    if webhook_url:
+        payload = {"to": recipient, "subject": subject, "html": html_body}
+        if zip_path and zip_path.exists():
+            payload["zip_name"] = zip_path.name
+            payload["zip_base64"] = base64.b64encode(zip_path.read_bytes()).decode("ascii")
+        req = urllib.request.Request(
+            webhook_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                _log(f"Webhook email sent! status={resp.status}")
+                return {"sent": True, "provider": "https_webhook", "to": recipient}
+        except Exception as e:
+            _log(f"Webhook error: {e}")
+            return {"sent": False, "provider": "https_webhook", "error": str(e)}
+
+    # 3. Gmail SMTP SSL fallback (works locally or on Render Paid; blocked on Render Free)
     gmail_user = os.environ.get("GMAIL_USER", DEFAULT_RECIPIENT).strip()
     app_pass = os.environ.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
-    recipient = os.environ.get("RECIPIENT_EMAIL", gmail_user).strip()
     if not app_pass:
-        return {"sent": False, "reason": "GMAIL_APP_PASSWORD not set"}
+        return {"sent": False, "reason": "No RESEND_API_KEY, EMAIL_WEBHOOK_URL, or GMAIL_APP_PASSWORD configured"}
 
     msg = MIMEMultipart()
     msg["From"] = f"Lauren (JobAgent) <{gmail_user}>"
     msg["To"] = recipient
     msg["Subject"] = subject
     msg.attach(MIMEText(html_body, "html", "utf-8"))
-
     if zip_path and zip_path.exists():
         part = MIMEApplication(zip_path.read_bytes(), Name=zip_path.name)
         part["Content-Disposition"] = f'attachment; filename="{zip_path.name}"'
         msg.attach(part)
 
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=45) as server:
-        server.login(gmail_user, app_pass)
-        server.sendmail(gmail_user, [recipient], msg.as_string())
-
-    return {"sent": True, "to": recipient, "attachment": zip_path.name if zip_path else None}
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15) as server:
+            server.login(gmail_user, app_pass)
+            server.sendmail(gmail_user, [recipient], msg.as_string())
+        _log("Gmail SMTP email sent!")
+        return {"sent": True, "provider": "gmail_smtp", "to": recipient}
+    except Exception as e:
+        hint = "Render Free tier blocks outbound SMTP ports 465/587 — add a free RESEND_API_KEY in Render Environment to send over HTTPS port 443!"
+        _log(f"SMTP failed ({e}). {hint}")
+        return {"sent": False, "provider": "gmail_smtp", "error": f"{e}. {hint}"}
 
 
 def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dict[str, Any]:
@@ -508,6 +588,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
 
     try:
         # 1. Searching
+        _log(f"[1/6] Starting live cloud search (hours={hours}, date={date_str})")
         emit_lauren_state(
             "searching",
             "Scanning Greenhouse, Ashby, Lever, Workday, SmartRecruiters & NC boards...",
@@ -518,6 +599,8 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         seen_urls = set(seen_store.get("seen", {}).keys())
         fetched = fetch_all_live_jobs(hours=hours, seen_urls=seen_urls, only_new=True)
         candidates = fetched["jobs"]
+        gc.collect()
+        _log(f"[1/6] Found {len(candidates)} unseen live jobs | by_source={fetched.get('by_source')}")
 
         if not candidates and include_seen_fallback:
             emit_lauren_state(
@@ -548,6 +631,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             log_entry=f"Scoring {len(candidates)} candidate jobs with Gemini",
         )
         selected = _score_and_select_jobs(client, candidates, ctx)
+        _log(f"[2/6] Selected {len(selected)} strong matches via {DEFAULT_GEMINI_MODEL}")
         if not selected:
             emit_lauren_state("idle", "Scanned today's roles — none cleared our fit bar yet!", progress=1.0)
             return {"ok": True, "jobs_count": 0, "message": "No strong matches found."}
@@ -557,6 +641,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         for j in selected:
             companies.setdefault(j["company"], []).append(j["title"])
 
+        _log(f"[3/6] Researching {len(companies)} companies via Gemini Google Search")
         emit_lauren_state(
             "searching",
             f"Researching {len(companies)} companies via Google Search for witty cover letters...",
@@ -564,13 +649,14 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             log_entry=f"Researching {len(companies)} hiring companies",
         )
         research_map: dict[str, str] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             futs = {pool.submit(_research_company, client, comp, roles): comp for comp, roles in companies.items()}
             for fut in concurrent.futures.as_completed(futs):
                 comp = futs[fut]
                 research_map[comp] = fut.result()
 
-        # 3. Tailoring + Parallel 1-Page PDF Generation
+        # 3. Tailoring + Low-Memory WeasyPrint 1-Page PDF Generation
+        _log(f"[4/6] Tailoring & rendering {len(selected)} roles (low-memory PDF engine)")
         emit_lauren_state(
             "tailoring",
             f"Crafting {len(selected)} 1-page ATS resumes (unique project URLs) & zero-dash cover letters...",
@@ -607,10 +693,12 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             meta["cover_letter_pages"] = rendered["cover_letter_pages"]
             if "ats_audit" in rendered:
                 meta["ats_match_pct"] = rendered["ats_audit"]["ats_match_pct"]
+            _log(f"  Rendered [{idx}/{len(selected)}] {job['company']} - {job['title']} ({rendered['resume_pages']}p/{rendered['cover_letter_pages']}p)")
             return idx, meta
 
         results: list[tuple[int, dict[str, Any]]] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        # Keep concurrency at 2 to stay well under Render Free tier's 512 MB RAM ceiling
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             futs = [pool.submit(_process_one, (i, j)) for i, j in enumerate(selected, 1)]
             for fut in concurrent.futures.as_completed(futs):
                 results.append(fut.result())
@@ -621,10 +709,12 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
                     progress=pct,
                 )
 
+        gc.collect()
         results.sort(key=lambda x: x[0])
         daily_jobs = [m for _, m in results]
 
         # 4. Optional Google Drive + Live Sheet Sync
+        _log("[5/6] Syncing Google Drive & Live Google Sheet")
         emit_lauren_state(
             "delivering",
             "Uploading PDFs to Google Drive & updating your Live Sheet Tracker...",
@@ -632,6 +722,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             log_entry="Syncing Google Drive & Live Tracker Sheet",
         )
         gws_result = _sync_google_workspace_service_account(date_str, daily_jobs)
+        _log(f"[5/6] Google Workspace sync result: {gws_result}")
 
         # Save daily_jobs.json & record seen history + local tracker CSV
         daily_json_path = day_dir / "daily_jobs.json"
@@ -658,24 +749,31 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
 
         cmd_package_day(_Args())
 
-        # 6. Deliver Real Gmail Digest via SMTP
+        # 6. Deliver Real Email Digest via HTTPS (Resend / Webhook) or SMTP fallback
+        _log("[6/6] Delivering email digest + ZIP attachment")
         emit_lauren_state(
             "delivering",
             f"Dropping {len(daily_jobs)} roles & {len(daily_jobs)*2} PDFs into the Pneumatic Mail Chute...",
             progress=0.95,
-            log_entry="Sending Gmail digest with ZIP attachment",
+            log_entry="Sending email digest with ZIP attachment",
         )
         email_html = (day_dir / "email_digest.html").read_text(encoding="utf-8")
         zip_path = day_dir / f"Nitin_JobAgent_{date_str}_Tailored_PDFs.zip"
         nc_count = sum(1 for j in daily_jobs if j.get("nc_local"))
         nc_tag = f" ({nc_count} NC Local)" if nc_count else ""
         subject = f"Lauren JobAgent Digest {date_str} - {len(daily_jobs)} New US Roles{nc_tag}"
-        mail_result = _send_gmail_smtp(subject, email_html, zip_path)
+        mail_result = _send_email_https_or_smtp(subject, email_html, zip_path)
+        _log(f"[6/6] Email result: {mail_result}")
 
         # Final celebratory state!
+        bubble_msg = (
+            f"All done! {len(daily_jobs)} fresh roles & {len(daily_jobs)*2} PDFs delivered to your inbox!"
+            if mail_result.get("sent")
+            else f"Done! {len(daily_jobs)} roles saved to Drive & Sheet (add RESEND_API_KEY in Render for email!)"
+        )
         emit_lauren_state(
             "celebrating",
-            f"All done! {len(daily_jobs)} fresh roles & {len(daily_jobs)*2} PDFs delivered to your inbox!",
+            bubble_msg,
             progress=1.0,
             last_run_date=date_str,
             links={

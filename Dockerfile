@@ -1,12 +1,16 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    CHROMIUM_PATH=/usr/bin/chromium
+    PYTHONUNBUFFERED=1
 
-# Install headless Chromium + clean sans-serif fonts for crisp 1-page ATS PDFs
+# Lightweight WeasyPrint + font libraries (~35 MB RAM vs Chromium's 250+ MB per process!)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    chromium \
+    libpango-1.0-0 \
+    libpangocairo-1.0-0 \
+    libcairo2 \
+    libgdk-pixbuf-2.0-0 \
+    libffi-dev \
+    shared-mime-info \
     fonts-liberation \
     fonts-dejavu-core \
     ca-certificates \

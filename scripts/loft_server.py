@@ -101,8 +101,13 @@ def detect_engine() -> tuple[str, list[str]]:
         missing = []
         if not has_gemini:
             missing.append("GEMINI_API_KEY")
-        if not os.environ.get("GMAIL_APP_PASSWORD", "").strip():
-            missing.append("GMAIL_APP_PASSWORD")
+        has_email = bool(
+            os.environ.get("RESEND_API_KEY", "").strip()
+            or os.environ.get("EMAIL_WEBHOOK_URL", "").strip()
+            or os.environ.get("GMAIL_APP_PASSWORD", "").strip()
+        )
+        if not has_email:
+            missing.append("RESEND_API_KEY")
         return ("gemini_cloud", missing)
 
     if find_agentapi():

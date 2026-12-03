@@ -294,16 +294,14 @@ def _fill_frame(frame, resume_pdf: Path | None, cl_pdf: Path | None) -> dict[str
     }
 
 
-def _bring_chrome_to_front_windows() -> None:
-    """Bring the newly opened Chrome window to the foreground on Windows so Nitin sees Toby filling live."""
+def _bring_chrome_to_front_windows(company_hint: str = "") -> None:
+    """Bring Toby's newly opened Chrome window to the foreground on Windows."""
     if sys.platform != "win32":
         return
     try:
         import ctypes
 
         user32 = ctypes.windll.user32
-        hwnd = user32.GetForegroundWindow()
-        # Allow any process to set foreground and nudge newly spawned Chrome window
         EnumWindows = user32.EnumWindows
         EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
         GetWindowTextW = user32.GetWindowTextW
@@ -315,16 +313,21 @@ def _bring_chrome_to_front_windows() -> None:
                 buf = ctypes.create_unicode_buffer(256)
                 GetWindowTextW(h, buf, 256)
                 title = buf.value or ""
-                if "Chrome" in title or "Edge" in title or "Greenhouse" in title or "Ashby" in title or "Lever" in title:
+                if title and ("Chrome" in title or "Edge" in title):
                     matches.append((h, title))
             return True
 
         EnumWindows(EnumWindowsProc(_cb), 0)
-        for h, title in matches:
-            if h != hwnd and ("Chrome" in title or "Edge" in title):
-                user32.ShowWindow(h, 3)  # SW_MAXIMIZE
-                user32.SetForegroundWindow(h)
-                break
+        hint_l = (company_hint or "").strip().lower()
+        target_h = None
+        if hint_l:
+            for h, title in matches:
+                if hint_l in title.lower():
+                    target_h = h
+                    break
+        if target_h:
+            user32.ShowWindow(target_h, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(target_h)
     except Exception:
         pass
 
@@ -406,7 +409,11 @@ def run_toby_autofill(target: str = "", row: int = 0) -> dict[str, Any]:
         browser = None
         for channel in ("chrome", "msedge", None):
             try:
-                kwargs: dict[str, Any] = {"headless": False, "args": ["--start-maximized"]}
+                kwargs: dict[str, Any] = {
+                    "headless": False,
+                    "args": ["--start-maximized", "--disable-blink-features=AutomationControlled"],
+                    "ignore_default_args": ["--enable-automation"],
+                }
                 if channel:
                     kwargs["channel"] = channel
                 browser = p.chromium.launch(**kwargs)
@@ -422,10 +429,9 @@ def run_toby_autofill(target: str = "", row: int = 0) -> dict[str, Any]:
 
         try:
             page.bring_to_front()
-            _bring_chrome_to_front_windows()
             page.goto(job["url"], wait_until="domcontentloaded", timeout=35000)
             page.bring_to_front()
-            _bring_chrome_to_front_windows()
+            _bring_chrome_to_front_windows(job["company"])
             _show_toby_overlay(page, f"👨‍💻 Toby is filling out {job['company']} — watch live...", ready=False)
             time.sleep(1.8)
 
@@ -481,7 +487,7 @@ def run_toby_autofill(target: str = "", row: int = 0) -> dict[str, Any]:
             )
             _show_toby_overlay(page, f"✅ Toby filled {total_filled} fields ({pdf_note}){attn_note}. Review below & click Submit!", ready=True)
             page.bring_to_front()
-            _bring_chrome_to_front_windows()
+            _bring_chrome_to_front_windows(job["company"])
 
             emit_toby_state(
                 state="waiting_user",
@@ -492,12 +498,12 @@ def run_toby_autofill(target: str = "", row: int = 0) -> dict[str, Any]:
                 log_entry=wait_bubble,
             )
 
-            # Keep the visible browser open until Nitin finishes reviewing/submitting and closes it!
-            while browser.is_connected() and len(context.pages) > 0:
-                try:
-                    time.sleep(0.8)
-                except KeyboardInterrupt:
-                    break
+            # Keep the visible browser 100% interactive & responsive until Nitin closes the tab/window!
+            # Using wait_for_event('close') pumps Playwright's event loop cleanly (unlike time.sleep).
+            try:
+                page.wait_for_event("close", timeout=0)
+            except Exception:
+                pass
         finally:
             try:
                 browser.close()

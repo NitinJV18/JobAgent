@@ -102,16 +102,22 @@ def save_seen(data: dict[str, Any]) -> None:
 
 
 def find_headless_browser() -> str:
+    env_bin = os.environ.get("CHROMIUM_PATH", "").strip()
     candidates = [
+        env_bin,
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     ]
     for c in candidates:
-        if os.path.exists(c):
+        if c and os.path.exists(c):
             return c
-    raise FileNotFoundError("No Chromium/Edge browser found for PDF generation.")
+    raise FileNotFoundError("No Chromium/Chrome/Edge browser found for PDF generation.")
 
 
 def html_to_pdf(html_content: str, pdf_path: Path) -> None:

@@ -1,0 +1,710 @@
+"""
+Lauren Cloud Worker — 100% self-contained cloud execution for Render (and local Python).
+
+Runs the full Daily JobAgent v2.0 workflow without requiring a local PC or Antigravity desktop:
+  1. 6-source live 24h US + Raleigh/NC ATS discovery (Greenhouse, Ashby, Lever, Workday,
+     SmartRecruiters, SimplifyJobs) with YoE & no-sponsorship auto-filtering.
+  2. Gemini API (`google-genai` Interactions API, model `gemini-4-hydrogen`) scoring &
+     live company research via Google Search Grounding (`tools=[{"type": "google_search"}]`).
+  3. Parallel tailoring of strictly truthful 1-page ATS resumes (with unique per-project
+     portfolio URLs) + human, witty, casual, zero-dash cover letters + Top-5 LinkedIn DMs.
+  4. Parallel 1-page PDF rendering via headless Chromium + ATS Keyword Match Audit.
+  5. Optional Google Drive PDF upload + two-way Google Sheets Tracker sync (via Service Account).
+  6. Real HTML digest + backup ZIP delivery via Gmail SMTP (App Password).
+  7. Real-time telemetry updates to `office/state/agents.json` so Lauren animates live in 3D!
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import datetime as dt
+import json
+import os
+import re
+import smtplib
+import sys
+import traceback
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from ats_audit import (  # noqa: E402
+    audit_ats_match,
+    build_linkedin_outreach_links,
+    load_candidate_bank,
+    sanitize_no_dashes,
+)
+from ats_sources import fetch_all_live_jobs, normalize_url  # noqa: E402
+from drive_and_tracker import upsert_tracker_jobs  # noqa: E402
+from jobagent import (  # noqa: E402
+    HISTORY_FILE,
+    OUTPUT_DIR,
+    TRACKER_CSV,
+    TRACKER_SHEET_URL,
+    cmd_package_day,
+    load_seen,
+    render_single_bundle,
+    safe_slug,
+    save_seen,
+)
+from telemetry import emit_lauren_state  # noqa: E402
+
+DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
+DEFAULT_RECIPIENT = os.environ.get("RECIPIENT_EMAIL", "nitinjvedanand@gmail.com")
+DEFAULT_DRIVE_ROOT_ID = os.environ.get("DRIVE_ROOT_FOLDER_ID", "1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q")
+DEFAULT_TRACKER_SHEET_ID = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
+MAX_JOBS_PER_RUN = int(os.environ.get("MAX_JOBS_PER_RUN", "15"))
+
+HEADER_INFO = {
+    "name": "Nitin Jeremiah Vedanand",
+    "location": "Raleigh, NC",
+    "phone": "984-382-9995",
+    "email": "nitinjvedanand@gmail.com",
+    "academic_email": "njvedana@ncsu.edu",
+    "linkedin": "https://www.linkedin.com/in/nitinjv/",
+    "portfolio": "https://nitinjv18.github.io/pm-portfolio/",
+}
+
+
+def _extract_json_block(text: str) -> Any:
+    raw = (text or "").strip()
+    if not raw:
+        raise ValueError("Empty model output")
+    try:
+        return json.loads(raw)
+    except Exception:
+        pass
+    m = re.search(r"```(?:json)?\s*([\s\S]+?)\s*```", raw)
+    if m:
+        return json.loads(m.group(1))
+    start_obj = raw.find("{")
+    start_arr = raw.find("[")
+    starts = [x for x in (start_obj, start_arr) if x >= 0]
+    if starts:
+        idx = min(starts)
+        end = raw.rfind("}" if raw[idx] == "{" else "]")
+        if end > idx:
+            return json.loads(raw[idx : end + 1])
+    raise ValueError(f"Could not parse JSON from model output: {raw[:300]}")
+
+
+def _load_profile_context() -> dict[str, str]:
+    def _read(rel: str) -> str:
+        p = ROOT_DIR / rel
+        return p.read_text(encoding="utf-8", errors="ignore") if p.exists() else ""
+
+    return {
+        "base_resume": _read("profile/base_resume.md"),
+        "portfolio_summary": _read("profile/portfolio_summary.md"),
+        "preferences": _read("profile/preferences.yaml"),
+        "project_urls": _read("profile/project_urls.json"),
+    }
+
+
+def _get_genai_client():
+    from google import genai  # Lazy import so local CLI remains zero-dep
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
+    return genai.Client(api_key=api_key)
+
+
+def _score_and_select_jobs(client, jobs: list[dict[str, Any]], ctx: dict[str, str]) -> list[dict[str, Any]]:
+    if not jobs:
+        return []
+    compact = [
+        {
+            "idx": i,
+            "company": j["company"],
+            "title": j["title"],
+            "location": j["location"],
+            "nc_local": j.get("nc_local", False),
+            "tier": j.get("tier", "Strong Fit"),
+            "min_yoe": j.get("min_yoe_detected"),
+            "snippet": (j.get("description_snippet") or "")[:650],
+        }
+        for i, j in enumerate(jobs[:40])
+    ]
+    prompt = f"""
+You are Lauren, Nitin Jeremiah Vedanand's Job Search Strategist.
+Evaluate these newly opened US jobs (last 24 hours) against Nitin's profile:
+- NC State Master of Engineering Management (3.9 GPA, May 2027), B.Tech CS & Business Systems
+- 4 years experience (Amdocs SWE/Agile OKRs, NC State Program Manager Assistant, ECBEE Intern, Dreams Clues Data Analytics)
+- CSPO, Aha! PM Cert, HRCI/SHRM Dev-to-EM Cert; 11 portfolio case studies across Product, AI, Analytics, Supply Chain, PLM, Operations.
+- Target tracks: Product Management, Program & Project Management, Business Analytics & Strategy, Supply Chain & Operations Management, Adjacent Management Roles.
+- Minor preference: give North Carolina / Raleigh / Durham / RTP / Charlotte roles (`nc_local: true`) a +0.4 fit score boost (cap at 10.0), while keeping strong nationwide US/Remote roles.
+- Exclude roles requiring 8+ years of unrelated niche people management (e.g. managing 8+ mobile engineers or deep legal/medical licenses).
+
+Return ONLY valid JSON array of kept jobs (at most {MAX_JOBS_PER_RUN} best matches, sorted highest score first):
+[
+  {{
+    "idx": 0,
+    "match_score": 9.3,
+    "track": "Product Management",
+    "h1b_note": "Short realistic H-1B note",
+    "fit_reason": "1 concise sentence explaining why Nitin fits"
+  }}
+]
+
+Jobs to evaluate:
+{json.dumps(compact, ensure_ascii=False)}
+"""
+    inter = client.interactions.create(
+        model=DEFAULT_GEMINI_MODEL,
+        input=prompt,
+        response_mime_type="application/json",
+        store=False,
+    )
+    ranked = _extract_json_block(inter.output_text)
+    selected: list[dict[str, Any]] = []
+    for item in ranked:
+        idx = int(item.get("idx", -1))
+        if 0 <= idx < len(jobs):
+            merged = dict(jobs[idx])
+            merged["match_score"] = round(min(10.0, float(item.get("match_score", 8.0))), 1)
+            merged["track"] = item.get("track") or "Product Management"
+            merged["h1b_note"] = item.get("h1b_note") or merged.get("sponsorship_hint") or "Not restricted in JD"
+            merged["fit_reason"] = item.get("fit_reason") or ""
+            selected.append(merged)
+    selected.sort(key=lambda x: x["match_score"], reverse=True)
+    return selected[:MAX_JOBS_PER_RUN]
+
+
+def _research_company(client, company: str, roles: list[str]) -> str:
+    prompt = (
+        f"Research {company}'s most interesting recent 2025-2026 product launches, strategic moves, "
+        f"milestones, or team news relevant to these openings: {', '.join(roles[:3])}. "
+        f"Return 3-4 concise, factual bullet points with concrete product names or metrics."
+    )
+    try:
+        inter = client.interactions.create(
+            model=DEFAULT_GEMINI_MODEL,
+            input=prompt,
+            tools=[{"type": "google_search"}],
+            store=False,
+        )
+        return (inter.output_text or "").strip()[:1400]
+    except Exception:
+        return f"{company} is actively expanding across {', '.join(roles[:2])}."
+
+
+def _tailor_one_job(
+    client,
+    job: dict[str, Any],
+    company_research: str,
+    ctx: dict[str, str],
+    date_human: str,
+    include_dm: bool,
+) -> dict[str, Any]:
+    system_inst = (
+        "You are Lauren, Nitin Jeremiah Vedanand's Job Application Strategist. "
+        "STRICT TRUTHFULNESS: NEVER invent employers, titles, dates, degrees, certifications, or metrics. "
+        "Draw ONLY from Nitin's base resume and 11 portfolio case studies provided. "
+        "COVER LETTER STYLE: Human, warm, witty, casual, conversational, grounded in the real company research provided. "
+        "NEVER use corporate cliches like 'I am thrilled to apply' or 'I am writing to express my interest'. "
+        "STRICTLY ZERO DASHES in cover letter greeting, paragraphs, closing, and LinkedIn DM: "
+        "do NOT use em dashes, en dashes, or hyphens anywhere in those prose fields. "
+        "ALWAYS include exact unique portfolio URLs from project_urls.json for every selected project."
+    )
+    prompt = f"""
+Create a tailored 1-page ATS resume JSON and a 1-page witty, casual, researched, ZERO-DASH cover letter JSON for:
+- Company: {job['company']}
+- Role: {job['title']}
+- Location: {job['location']}
+- Track: {job['track']}
+- Job Description:
+{(job.get('description_snippet') or '')[:2200]}
+
+Live Company Research for {job['company']}:
+{company_research}
+
+Nitin's Base Resume:
+{ctx['base_resume']}
+
+Nitin's Portfolio Case Studies (pick the 3 most relevant for this specific role):
+{ctx['portfolio_summary'][:9000]}
+
+Unique Project URLs (use exact matching URL for each project):
+{ctx['project_urls']}
+
+Return ONLY a valid JSON object matching this exact schema:
+{{
+  "projects_highlighted": ["Short Project Name 1", "Short Project Name 2", "Short Project Name 3"],
+  "linkedin_dm": "{ '2-sentence casual witty zero-dash LinkedIn outreach DM to an NC State/VIT/Amdocs alum or hiring manager' if include_dm else '' }",
+  "resume": {{
+    "summary": "2-line tailored positioning summary.",
+    "education": [
+      {{
+        "school": "North Carolina State University",
+        "location": "Raleigh, NC",
+        "dates": "Aug 2025 - May 2027",
+        "degree": "Master of Engineering Management (MEM)",
+        "gpa": "3.9/4.0",
+        "coursework": "AI for Engineering Managers, Product Lifecycle Management, Applied Economics, Project Management"
+      }},
+      {{
+        "school": "Vellore Institute of Technology (VIT)",
+        "location": "Vellore, India",
+        "dates": "Aug 2019 - Aug 2023",
+        "degree": "B.Tech in Computer Science Engineering with Business Systems",
+        "gpa": "3.4/4.0"
+      }}
+    ],
+    "experience": [
+      {{
+        "title": "Program Manager Assistant",
+        "company": "NC State Carmichael Facility",
+        "location": "Raleigh, NC",
+        "dates": "Aug 2025 - Present",
+        "bullets": ["1 truthful tailored bullet with **bolded metrics**"]
+      }},
+      {{
+        "title": "Software Engineering Associate",
+        "company": "Amdocs",
+        "location": "Pune, India",
+        "dates": "Aug 2023 - Jul 2025",
+        "bullets": ["2 truthful tailored bullets with **bolded metrics**"]
+      }},
+      {{
+        "title": "Software Developer Intern",
+        "company": "ECBEE Innovations Pvt Ltd",
+        "location": "Chennai, India",
+        "dates": "Nov 2022 - May 2023",
+        "bullets": ["1-2 truthful tailored bullets with **bolded metrics**"]
+      }},
+      {{
+        "title": "Data Analysis Intern",
+        "company": "Dreams Clues",
+        "location": "Delhi, India",
+        "dates": "Apr 2022 - May 2022",
+        "bullets": ["1 truthful tailored bullet with **bolded metrics**"]
+      }}
+    ],
+    "projects": [
+      {{
+        "id": "exact-id-from-project_urls",
+        "name": "Project Title",
+        "subtitle": "Short subtitle",
+        "url": "https://nitinjv18.github.io/pm-portfolio/projects/<id>",
+        "dates": "Period",
+        "bullets": ["1 concise impact bullet with **bolded metrics**"]
+      }}
+    ],
+    "certifications": [
+      "Certified Scrum Product Owner (CSPO) - Scrum Alliance | Aha! Product Management Professional Certificate",
+      "Moving from Developer to Engineering Manager (HRCI & SHRM Accredited) | Thriving in Interdisciplinary Teams (NC State)"
+    ],
+    "leadership": [
+      "**Centre Lead & PR/Design, ANOKHA-NGO (Dec 2019 - Aug 2023):** Managed 15+ volunteers to deliver weekly educational programs, logistics, and sponsor impact reporting.",
+      "**Community & Events Coordinator, Zealous (Oct 2023 - Jul 2025):** Organized conferences and cross-cultural forums for 60+ participants, including an international forum in Malaysia."
+    ],
+    "skills": [
+      {{"category": "Role-Relevant Category 1", "items": "Comma-separated real skills from Nitin's profile"}},
+      {{"category": "Technical & Analytics", "items": "Comma-separated real tools from Nitin's profile"}}
+    ]
+  }},
+  "cover_letter": {{
+    "greeting": "Hi {job['company']} team,",
+    "paragraphs": [
+      "Paragraph 1: Witty, casual opening referencing real recent {job['company']} research. ZERO DASHES.",
+      "Paragraph 2: Connect Nitin's real work metrics naturally. ZERO DASHES.",
+      "Paragraph 3: Connect 1 to 2 relevant portfolio projects naturally. ZERO DASHES.",
+      "Paragraph 4: Warm casual close. ZERO DASHES."
+    ],
+    "closing": "Cheers,"
+  }}
+}}
+"""
+    inter = client.interactions.create(
+        model=DEFAULT_GEMINI_MODEL,
+        system_instruction=system_inst,
+        input=prompt,
+        response_mime_type="application/json",
+        store=False,
+    )
+    parsed = _extract_json_block(inter.output_text)
+    res_obj = parsed["resume"]
+    res_obj["header"] = HEADER_INFO
+
+    cl_obj = parsed["cover_letter"]
+    cl_obj["header"] = HEADER_INFO
+    cl_obj["company"] = job["company"]
+    cl_obj["role"] = job["title"]
+    cl_obj["date"] = date_human
+    cl_obj["greeting"] = sanitize_no_dashes(cl_obj.get("greeting") or f"Hi {job['company']} team,")
+    cl_obj["paragraphs"] = [sanitize_no_dashes(p) for p in (cl_obj.get("paragraphs") or [])]
+    cl_obj["closing"] = sanitize_no_dashes(cl_obj.get("closing") or "Best,")
+
+    dm = sanitize_no_dashes(parsed.get("linkedin_dm") or "") if include_dm else ""
+    return {
+        "projects_highlighted": parsed.get("projects_highlighted") or [p.get("name", "") for p in res_obj.get("projects", [])],
+        "linkedin_dm": dm,
+        "spec": {
+            "company": job["company"],
+            "role": job["title"],
+            "jd_text": job.get("description_snippet") or "",
+            "resume": res_obj,
+            "cover_letter": cl_obj,
+        },
+    }
+
+
+def _sync_google_workspace_service_account(
+    date_str: str,
+    jobs: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Optional cloud Google Drive PDF upload + two-way Google Sheets sync using Service Account JSON."""
+    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not sa_raw:
+        return {"enabled": False, "reason": "GOOGLE_SERVICE_ACCOUNT_JSON not configured"}
+
+    try:
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+        from googleapiclient.http import MediaFileUpload
+    except ImportError as exc:
+        return {"enabled": False, "reason": f"Missing google-api-python-client: {exc}"}
+
+    sa_info = json.loads(sa_raw)
+    scopes = [
+        "https://www.googleapis.com/auth/drive",
+        "https://www.googleapis.com/auth/spreadsheets",
+    ]
+    creds = service_account.Credentials.from_service_account_info(sa_info, scopes=scopes)
+    drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+    sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+
+    # 1. Find or create YYYY-MM-DD subfolder under JobAgent root
+    q = (
+        f"name = '{date_str}' and mimeType = 'application/vnd.google-apps.folder' "
+        f"and '{DEFAULT_DRIVE_ROOT_ID}' in parents and trashed = false"
+    )
+    found = drive.files().list(q=q, fields="files(id,name)").execute().get("files", [])
+    if found:
+        day_folder_id = found[0]["id"]
+    else:
+        meta = {
+            "name": date_str,
+            "mimeType": "application/vnd.google-apps.folder",
+            "parents": [DEFAULT_DRIVE_ROOT_ID],
+        }
+        day_folder_id = drive.files().create(body=meta, fields="id").execute()["id"]
+
+    day_folder_url = f"https://drive.google.com/drive/folders/{day_folder_id}"
+
+    # 2. Upload all PDFs
+    uploaded = 0
+    for j in jobs:
+        j["drive_folder_url"] = day_folder_url
+        for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
+            p = j.get(key)
+            if not p or not Path(p).exists():
+                continue
+            fname = Path(p).name
+            media = MediaFileUpload(p, mimetype="application/pdf", resumable=False)
+            fobj = drive.files().create(
+                body={"name": fname, "parents": [day_folder_id]},
+                media_body=media,
+                fields="id",
+            ).execute()
+            j[url_key] = f"https://drive.google.com/file/d/{fobj['id']}/view"
+            uploaded += 1
+
+    # 3. Append ONLY brand-new roles to Live Google Sheet Tracker (preserving every ticked checkbox!)
+    existing_resp = sheets.spreadsheets().values().get(
+        spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
+        range="Applications!A2:P1000",
+    ).execute()
+    existing_rows = existing_resp.get("values", [])
+    existing_urls = {str(r[15]).strip() for r in existing_rows if len(r) > 15 and r[15]}
+
+    def _hl(url: str, label: str) -> str:
+        if not url:
+            return ""
+        return f'=HYPERLINK("{url.replace(chr(34), chr(34)*2)}", "{label}")'
+
+    new_rows = []
+    for j in sorted(jobs, key=lambda x: float(x.get("match_score", 0)), reverse=True):
+        url = (j.get("url") or "").strip()
+        if not url or url in existing_urls:
+            continue
+        ats = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else ""
+        new_rows.append([
+            False,
+            "To Apply",
+            date_str,
+            j.get("company", ""),
+            j.get("title", ""),
+            _hl(url, "Apply ->"),
+            _hl(j.get("resume_drive_url", ""), "Resume PDF"),
+            _hl(j.get("cover_letter_drive_url", ""), "Cover Letter PDF"),
+            float(j.get("match_score", 0)),
+            j.get("tier", "Strong Fit"),
+            ats,
+            j.get("track", ""),
+            j.get("location", ""),
+            j.get("h1b_note", ""),
+            "",
+            url,
+        ])
+
+    if new_rows:
+        next_row = len(existing_rows) + 2
+        sheets.spreadsheets().values().update(
+            spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
+            range=f"Applications!A{next_row}",
+            valueInputOption="USER_ENTERED",
+            body={"values": new_rows},
+        ).execute()
+
+    return {
+        "enabled": True,
+        "drive_folder_url": day_folder_url,
+        "uploaded_pdfs": uploaded,
+        "sheet_rows_appended": len(new_rows),
+    }
+
+
+def _send_gmail_smtp(subject: str, html_body: str, zip_path: Path | None = None) -> dict[str, Any]:
+    gmail_user = os.environ.get("GMAIL_USER", DEFAULT_RECIPIENT).strip()
+    app_pass = os.environ.get("GMAIL_APP_PASSWORD", "").strip().replace(" ", "")
+    recipient = os.environ.get("RECIPIENT_EMAIL", gmail_user).strip()
+    if not app_pass:
+        return {"sent": False, "reason": "GMAIL_APP_PASSWORD not set"}
+
+    msg = MIMEMultipart()
+    msg["From"] = f"Lauren (JobAgent) <{gmail_user}>"
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    msg.attach(MIMEText(html_body, "html", "utf-8"))
+
+    if zip_path and zip_path.exists():
+        part = MIMEApplication(zip_path.read_bytes(), Name=zip_path.name)
+        part["Content-Disposition"] = f'attachment; filename="{zip_path.name}"'
+        msg.attach(part)
+
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=45) as server:
+        server.login(gmail_user, app_pass)
+        server.sendmail(gmail_user, [recipient], msg.as_string())
+
+    return {"sent": True, "to": recipient, "attachment": zip_path.name if zip_path else None}
+
+
+def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dict[str, Any]:
+    """Execute Lauren's complete cloud pipeline and emit real-time 3D Cozy Loft animations."""
+    now_et = dt.datetime.now(dt.timezone(dt.timedelta(hours=-5)))
+    date_str = now_et.date().isoformat()
+    date_human = now_et.strftime("%B %d, %Y").replace(" 0", " ")
+    day_dir = OUTPUT_DIR / date_str
+    day_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # 1. Searching
+        emit_lauren_state(
+            "searching",
+            "Scanning Greenhouse, Ashby, Lever, Workday, SmartRecruiters & NC boards...",
+            progress=0.12,
+            log_entry="Started live cloud 24h job search",
+        )
+        seen_store = load_seen()
+        seen_urls = set(seen_store.get("seen", {}).keys())
+        fetched = fetch_all_live_jobs(hours=hours, seen_urls=seen_urls, only_new=True)
+        candidates = fetched["jobs"]
+
+        if not candidates and include_seen_fallback:
+            emit_lauren_state(
+                "searching",
+                "Checking last 48 hours for fresh US & North Carolina roles...",
+                progress=0.22,
+                log_entry="Widened scan to 48h for fresh matches",
+            )
+            fetched = fetch_all_live_jobs(hours=max(hours, 48), seen_urls=seen_urls, only_new=True)
+            candidates = fetched["jobs"]
+
+        if not candidates:
+            emit_lauren_state(
+                "idle",
+                "All caught up! No brand-new US roles since my last run.",
+                progress=1.0,
+                log_entry="0 new unseen jobs found",
+            )
+            return {"ok": True, "jobs_count": 0, "message": "No new unseen roles since last run."}
+
+        ctx = _load_profile_context()
+        client = _get_genai_client()
+
+        emit_lauren_state(
+            "searching",
+            f"Found {len(candidates)} live openings! Scoring fits & checking Raleigh/NC roles...",
+            progress=0.32,
+            log_entry=f"Scoring {len(candidates)} candidate jobs with Gemini",
+        )
+        selected = _score_and_select_jobs(client, candidates, ctx)
+        if not selected:
+            emit_lauren_state("idle", "Scanned today's roles — none cleared our fit bar yet!", progress=1.0)
+            return {"ok": True, "jobs_count": 0, "message": "No strong matches found."}
+
+        # 2. Live Company Research via Gemini Google Search Grounding
+        companies: dict[str, list[str]] = {}
+        for j in selected:
+            companies.setdefault(j["company"], []).append(j["title"])
+
+        emit_lauren_state(
+            "searching",
+            f"Researching {len(companies)} companies via Google Search for witty cover letters...",
+            progress=0.45,
+            log_entry=f"Researching {len(companies)} hiring companies",
+        )
+        research_map: dict[str, str] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {pool.submit(_research_company, client, comp, roles): comp for comp, roles in companies.items()}
+            for fut in concurrent.futures.as_completed(futs):
+                comp = futs[fut]
+                research_map[comp] = fut.result()
+
+        # 3. Tailoring + Parallel 1-Page PDF Generation
+        emit_lauren_state(
+            "tailoring",
+            f"Crafting {len(selected)} 1-page ATS resumes (unique project URLs) & zero-dash cover letters...",
+            progress=0.60,
+            log_entry=f"Tailoring & rendering {len(selected)} roles",
+        )
+        bank = load_candidate_bank(ROOT_DIR)
+        daily_jobs: list[dict[str, Any]] = []
+
+        def _process_one(pair: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+            idx, job = pair
+            tailored = _tailor_one_job(
+                client,
+                job,
+                research_map.get(job["company"], ""),
+                ctx,
+                date_human,
+                include_dm=(idx <= 5),
+            )
+            slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
+            job_dir = day_dir / slug
+            job_dir.mkdir(parents=True, exist_ok=True)
+            (job_dir / "spec.json").write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
+
+            rendered = render_single_bundle(tailored["spec"], job_dir, bank)
+            meta = dict(job)
+            meta["folder"] = str(job_dir.resolve())
+            meta["projects_highlighted"] = tailored["projects_highlighted"]
+            meta["linkedin_dm"] = tailored["linkedin_dm"]
+            meta["linkedin_links"] = build_linkedin_outreach_links(job["company"], job["title"])
+            meta["resume_pdf"] = rendered["resume_pdf"]
+            meta["resume_pages"] = rendered["resume_pages"]
+            meta["cover_letter_pdf"] = rendered["cover_letter_pdf"]
+            meta["cover_letter_pages"] = rendered["cover_letter_pages"]
+            if "ats_audit" in rendered:
+                meta["ats_match_pct"] = rendered["ats_audit"]["ats_match_pct"]
+            return idx, meta
+
+        results: list[tuple[int, dict[str, Any]]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            futs = [pool.submit(_process_one, (i, j)) for i, j in enumerate(selected, 1)]
+            for fut in concurrent.futures.as_completed(futs):
+                results.append(fut.result())
+                pct = 0.60 + 0.22 * (len(results) / len(selected))
+                emit_lauren_state(
+                    "tailoring",
+                    f"Rendered {len(results)}/{len(selected)} tailored 1-page resume + cover letter pairs...",
+                    progress=pct,
+                )
+
+        results.sort(key=lambda x: x[0])
+        daily_jobs = [m for _, m in results]
+
+        # 4. Optional Google Drive + Live Sheet Sync
+        emit_lauren_state(
+            "delivering",
+            "Uploading PDFs to Google Drive & updating your Live Sheet Tracker...",
+            progress=0.86,
+            log_entry="Syncing Google Drive & Live Tracker Sheet",
+        )
+        gws_result = _sync_google_workspace_service_account(date_str, daily_jobs)
+
+        # Save daily_jobs.json & record seen history + local tracker CSV
+        daily_json_path = day_dir / "daily_jobs.json"
+        daily_json_path.write_text(json.dumps(daily_jobs, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        seen = seen_store.setdefault("seen", {})
+        for j in daily_jobs:
+            norm = normalize_url(j.get("url", ""))
+            if norm:
+                seen[norm] = {
+                    "url": j["url"],
+                    "company": j["company"],
+                    "title": j["title"],
+                    "location": j["location"],
+                    "date_recorded": date_str,
+                }
+        save_seen(seen_store)
+        upsert_tracker_jobs(TRACKER_CSV, daily_jobs, date_str)
+
+        # 5. Package HTML digest + ZIP (also emits celebrating telemetry!)
+        class _Args:
+            date = date_str
+            jobs_json = str(daily_json_path)
+
+        cmd_package_day(_Args())
+
+        # 6. Deliver Real Gmail Digest via SMTP
+        emit_lauren_state(
+            "delivering",
+            f"Dropping {len(daily_jobs)} roles & {len(daily_jobs)*2} PDFs into the Pneumatic Mail Chute...",
+            progress=0.95,
+            log_entry="Sending Gmail digest with ZIP attachment",
+        )
+        email_html = (day_dir / "email_digest.html").read_text(encoding="utf-8")
+        zip_path = day_dir / f"Nitin_JobAgent_{date_str}_Tailored_PDFs.zip"
+        nc_count = sum(1 for j in daily_jobs if j.get("nc_local"))
+        nc_tag = f" ({nc_count} NC Local)" if nc_count else ""
+        subject = f"Lauren JobAgent Digest {date_str} - {len(daily_jobs)} New US Roles{nc_tag}"
+        mail_result = _send_gmail_smtp(subject, email_html, zip_path)
+
+        # Final celebratory state!
+        emit_lauren_state(
+            "celebrating",
+            f"All done! {len(daily_jobs)} fresh roles & {len(daily_jobs)*2} PDFs delivered to your inbox!",
+            progress=1.0,
+            last_run_date=date_str,
+            links={
+                "tracker_sheet": TRACKER_SHEET_URL,
+                "drive_folder": gws_result.get("drive_folder_url") or f"https://drive.google.com/drive/folders/{DEFAULT_DRIVE_ROOT_ID}",
+            },
+            recent_jobs=daily_jobs,
+            log_entry=f"Completed cloud run: {len(daily_jobs)} roles, email_sent={mail_result.get('sent')}",
+        )
+
+        return {
+            "ok": True,
+            "date": date_str,
+            "jobs_count": len(daily_jobs),
+            "pdf_count": len(daily_jobs) * 2,
+            "google_workspace": gws_result,
+            "email": mail_result,
+        }
+    except Exception as exc:
+        traceback.print_exc()
+        emit_lauren_state(
+            "idle",
+            f"Hit a snag: {str(exc)[:110]}",
+            progress=1.0,
+            log_entry=f"Cloud run error: {exc}",
+        )
+        return {"ok": False, "error": str(exc)}
+
+
+if __name__ == "__main__":
+    out = run_lauren_cloud(hours=int(os.environ.get("SEARCH_HOURS", "24")))
+    print(json.dumps(out, indent=2))

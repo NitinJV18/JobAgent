@@ -36,6 +36,8 @@ let mochiPets = 0;
 let soundOn = true;
 let toastTimer = null;
 let localBridgeAvailable = false;
+let bridgeMode = 'static';
+let bridgeBaseUrl = '';
 let liveRunActive = false;
 let demoSequenceTimers = [];
 
@@ -120,14 +122,14 @@ async function triggerRunLaurenNow() {
 
   if (localBridgeAvailable) {
     try {
-      const res = await fetch('./api/lauren/run', { method: 'POST' });
+      const res = await fetch(`${bridgeBaseUrl}/api/lauren/run`, { method: 'POST' });
       const data = await res.json();
       if (res.status === 202 || data.started) {
         liveRunActive = true;
         previewState = null; // Follow REAL live telemetry!
         updateRunButtonUI(true, 0);
         setActiveCam('lauren');
-        showToast('🚀 Lauren started a REAL job hunt! Watch her work — your Gmail digest is on the way.', 5000);
+        showToast('🚀 Lauren started a REAL job hunt! Watch her work — your Gmail digest is on the way.', 5500);
         playSoftChime(659.25);
         pollTelemetry();
         return;
@@ -219,7 +221,13 @@ function renderDrawer() {
       <div class="drawer-body">
         <div class="run-now-banner">
           <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.3;">
-            ${localBridgeAvailable ? '🟢 Live Local Bridge Connected<br><span style="font-weight:600;color:#047857;">Click to run &amp; email digest now</span>' : '☁️ GitHub Pages View<br><span style="font-weight:600;color:#047857;">Run start_loft.bat locally for real triggers</span>'}
+            ${
+              localBridgeAvailable
+                ? bridgeMode === 'cloud_render'
+                  ? '🟢 Live Cloud Loft (Render)<br><span style="font-weight:600;color:#047857;">Click to run Lauren &amp; email digest now</span>'
+                  : '🟢 Live Local Bridge Connected<br><span style="font-weight:600;color:#047857;">Click to run &amp; email digest now</span>'
+                : '☁️ Static Preview Mode<br><span style="font-weight:600;color:#047857;">Deploy on Render or run start_loft.bat for live runs</span>'
+            }
           </div>
           <button id="drawer-run-btn" class="ctrl-btn run-now">${liveRunActive ? '⏳ Working...' : '▶ Run Now'}</button>
         </div>
@@ -384,28 +392,39 @@ document.getElementById('run-lauren-btn').addEventListener('click', () => {
 });
 
 async function checkLocalBridge() {
-  try {
-    const res = await fetch(`./api/health?t=${Date.now()}`);
-    if (!res.ok) return;
-    const info = await res.json();
-    if (info?.mode === 'live_local') {
-      localBridgeAvailable = true;
-      const st = info.lauren || {};
-      liveRunActive = Boolean(st.running);
-      updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
-      if (selectedDrawer === 'lauren') renderDrawer();
+  // Check same-origin first (works automatically on Render AND http://localhost:5173!),
+  // then fallback to localhost when viewing on GitHub Pages.
+  const candidates = ['.', 'http://localhost:5173', 'http://127.0.0.1:5173'];
+  for (const base of candidates) {
+    try {
+      const res = await fetch(`${base}/api/health?t=${Date.now()}`);
+      if (!res.ok) continue;
+      const info = await res.json();
+      if (info?.mode === 'live_local' || info?.mode === 'cloud_render') {
+        localBridgeAvailable = true;
+        bridgeMode = info.mode;
+        bridgeBaseUrl = base === '.' ? '' : base;
+        const st = info.lauren || {};
+        liveRunActive = Boolean(st.running);
+        updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
+        if (selectedDrawer === 'lauren') renderDrawer();
+        return;
+      }
+    } catch {
+      // Try next candidate
     }
-  } catch {
-    localBridgeAvailable = false;
-    updateRunButtonUI(false);
   }
+  localBridgeAvailable = false;
+  bridgeMode = 'static';
+  bridgeBaseUrl = '';
+  updateRunButtonUI(false);
 }
 
 // Load & poll live telemetry JSON
 async function pollTelemetry() {
   try {
     if (localBridgeAvailable) {
-      const sRes = await fetch(`./api/lauren/status?t=${Date.now()}`);
+      const sRes = await fetch(`${bridgeBaseUrl}/api/lauren/status?t=${Date.now()}`);
       if (sRes.ok) {
         const st = await sRes.json();
         const wasRunning = liveRunActive;
@@ -417,7 +436,8 @@ async function pollTelemetry() {
         }
       }
     }
-    const res = await fetch(`./state/agents.json?t=${Date.now()}`);
+    const stateUrl = localBridgeAvailable ? `${bridgeBaseUrl}/state/agents.json?t=${Date.now()}` : `./state/agents.json?t=${Date.now()}`;
+    const res = await fetch(stateUrl);
     if (!res.ok) return;
     const data = await res.json();
     if (data?.agents?.lauren) {

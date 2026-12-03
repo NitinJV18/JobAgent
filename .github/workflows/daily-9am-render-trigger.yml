@@ -1,0 +1,35 @@
+name: Daily 9 AM ET — Trigger Lauren on Render
+
+on:
+  schedule:
+    # 14:00 UTC = 9:00 AM EST (winter); runs daily automatically even when your PC is off!
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+
+jobs:
+  trigger-lauren:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake Render Cozy Agent Loft & Trigger Lauren
+        env:
+          RENDER_LOFT_URL: ${{ secrets.RENDER_LOFT_URL }}
+        run: |
+          if [ -z "$RENDER_LOFT_URL" ]; then
+            echo "RENDER_LOFT_URL secret not configured yet. Add it in GitHub Repo Settings -> Secrets -> Actions."
+            exit 0
+          fi
+          URL="${RENDER_LOFT_URL%/}"
+          echo "Waking Render service at $URL/api/health ..."
+          for i in 1 2 3 4 5; do
+            if curl -fsS --max-time 25 "$URL/api/health"; then
+              echo ""
+              break
+            fi
+            echo "Waiting for Render cold start ($i/5)..."
+            sleep 10
+          done
+          echo "Triggering Lauren live run at $URL/api/lauren/run ..."
+          curl -fsS -X POST "$URL/api/lauren/run" \
+            -H "Content-Type: application/json" \
+            -d '{"hours": 24}'
+          echo ""

@@ -392,9 +392,9 @@ document.getElementById('run-lauren-btn').addEventListener('click', () => {
 });
 
 async function checkLocalBridge() {
-  // Check same-origin first (works automatically on Render AND http://localhost:5173!),
-  // then fallback to localhost when viewing on GitHub Pages.
-  const candidates = ['.', 'http://localhost:5173', 'http://127.0.0.1:5173'];
+  // Check same-origin first (works natively on Render & localhost), then Render cloud URL,
+  // then localhost so GitHub Pages also connects live!
+  const candidates = ['.', 'https://jobagent-inj9.onrender.com', 'http://localhost:5173', 'http://127.0.0.1:5173'];
   for (const base of candidates) {
     try {
       const res = await fetch(`${base}/api/health?t=${Date.now()}`);

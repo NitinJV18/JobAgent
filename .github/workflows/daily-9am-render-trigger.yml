@@ -14,11 +14,8 @@ jobs:
         env:
           RENDER_LOFT_URL: ${{ secrets.RENDER_LOFT_URL }}
         run: |
-          if [ -z "$RENDER_LOFT_URL" ]; then
-            echo "RENDER_LOFT_URL secret not configured yet. Add it in GitHub Repo Settings -> Secrets -> Actions."
-            exit 0
-          fi
-          URL="${RENDER_LOFT_URL%/}"
+          URL="${RENDER_LOFT_URL:-https://jobagent-inj9.onrender.com}"
+          URL="${URL%/}"
           echo "Waking Render service at $URL/api/health ..."
           for i in 1 2 3 4 5; do
             if curl -fsS --max-time 25 "$URL/api/health"; then

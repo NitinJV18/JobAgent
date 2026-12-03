@@ -117,6 +117,7 @@ google_workspace:
   drive_root_folder_id: "1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q"
   tracker_sheet_id: "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg"
   tracker_sheet_url: "https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit"
+  render_loft_url: "https://jobagent-inj9.onrender.com"
 
 delivery:
   schedule_cron: "CRON_TZ=America/New_York 0 9 * * *"

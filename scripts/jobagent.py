@@ -1,12 +1,19 @@
 """
-JobAgent core utility CLI.
+JobAgent v2.0 Unified Utility CLI.
 
 Subcommands:
-  fetch-live    Query public ATS APIs (Greenhouse, Lever, Ashby) for roles posted in the last N hours.
+  fetch-live    Query Greenhouse, Ashby, Lever, Workday, SmartRecruiters, and SimplifyJobs
+                for US roles opened in the last N hours with YoE & sponsorship auto-filtering.
   check-seen    Filter a JSON list of candidate jobs against history/seen_jobs.json.
-  record-jobs   Record processed jobs into history/seen_jobs.json to prevent future duplicates.
-  render-bundle Render a tailored 1-page ATS resume PDF and 1-page cover letter PDF from a JSON spec.
-  package-day   Generate jobs_report.md, Gmail-ready email_digest.html, and a ZIP of all daily PDFs.
+  audit-ats     Run an ATS keyword match audit against a JD and tailored resume spec.
+  render-bundle Render a tailored 1-page ATS resume PDF and 1-page dash-free cover letter PDF.
+  render-batch  Render ALL tailored bundles in parallel (4x faster) + compute ATS match scores.
+  upload-drive  Upload a day's tailored PDFs & report to Google Drive (/JobAgent/YYYY-MM-DD/).
+  package-day   Build jobs_report.md, phone-friendly Gmail email_digest.html (with direct Drive
+                PDF buttons + LinkedIn outreach + Pipeline Pulse), and a backup ZIP of all PDFs.
+  record-jobs   Record processed jobs into history/seen_jobs.json and tracker/applications.csv.
+  sync-tracker  Scan Gmail for application confirmations, interviews, assessments, and replies.
+  git-sync      Commit & push updated history/seen_jobs.json and tracker/applications.csv to GitHub.
 """
 
 from __future__ import annotations
@@ -21,297 +28,34 @@ import re
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.parse
-import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from ats_audit import (  # noqa: E402
+    audit_ats_match,
+    build_linkedin_outreach_links,
+    load_candidate_bank,
+    sanitize_no_dashes,
+)
+from ats_sources import fetch_all_live_jobs, normalize_url  # noqa: E402
+from drive_and_tracker import (  # noqa: E402
+    attach_drive_links_from_uploads,
+    git_sync_repo,
+    load_tracker_rows,
+    sync_tracker_with_gmail,
+    upload_day_to_drive,
+    upsert_tracker_jobs,
+)
+
+ROOT_DIR = SCRIPT_DIR.parent
 HISTORY_FILE = ROOT_DIR / "history" / "seen_jobs.json"
+TRACKER_CSV = ROOT_DIR / "tracker" / "applications.csv"
 OUTPUT_DIR = ROOT_DIR / "output"
-
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) JobAgent/1.0"
-
-# Curated high-signal US companies with public, zero-auth ATS JSON feeds
-# covering Tech/AI, SaaS, FinTech, Supply Chain/Logistics, Industrial/Hardware, and Consumer.
-GREENHOUSE_BOARDS = [
-    "stripe", "databricks", "figma", "airbnb", "doordashusa", "instacart",
-    "coinbase", "cloudflare", "chime", "gusto", "toast", "klaviyo",
-    "discord", "reddit", "robinhood", "affirm", "faire", "samsara",
-    "flexport", "verkada", "scaleai", "anthropic", "airtable", "brex",
-    "duolingo", "hubspot", "lyft", "pinterest", "dropbox", "okta",
-    "twilio", "datadog", "mongodb", "gitlab", "asana", "intercom",
-    "rivian", "lucidmotors", "jobyaviation", "zipline", "motive",
-    "project44", "coursera", "udemy", "block", "sofi", "mercury",
-    "gong", "fivetran", "dbt", "retool", "webflow", "canva",
-    "shipbob", "flockfreight", "procore", "symbotic", "wayfair", "chewy",
-]
-
-COMPANY_DISPLAY_NAMES = {
-    "doordashusa": "DoorDash",
-    "openai": "OpenAI",
-    "scaleai": "Scale AI",
-    "lucidmotors": "Lucid Motors",
-    "jobyaviation": "Joby Aviation",
-    "dbt": "dbt Labs",
-    "flockfreight": "Flock Freight",
-    "shipbob": "ShipBob",
-    "project44": "project44",
-    "docusign": "DocuSign",
-    "smartsheet": "Smartsheet",
-    "elevenlabs": "ElevenLabs",
-    "healthedge": "HealthEdge",
-}
-
-
-def format_company(board: str) -> str:
-    return COMPANY_DISPLAY_NAMES.get(board.lower(), board.replace("-", " ").title())
-
-ASHBY_BOARDS = [
-    "openai", "ramp", "notion", "linear", "vercel", "perplexity",
-    "cohere", "harvey", "vanta", "deel", "benchling", "plaid",
-    "cursor", "elevenlabs", "runway", "writer", "glean", "cognition",
-    "watershed", "flex", "nominal", "hadrian", "fleet", "kodiak",
-]
-
-LEVER_BOARDS = [
-    "palantir", "spotify", "netflix", "zoox", "nuro", "weride",
-    "ro", "healthedge", "whoop", "peloton", "highspot", "outreach",
-    "coupa", "smartsheet", "box", "docusign",
-]
-
-# Role inclusion keywords (case-insensitive substring / word-boundary matching)
-ROLE_PATTERNS = [
-    r"\bproduct\s+manager\b",
-    r"\bassociate\s+product\s+manager\b",
-    r"\btechnical\s+product\s+manager\b",
-    r"\bai\s+product\s+manager\b",
-    r"\bproduct\s+owner\b",
-    r"\bproduct\s+operations\b",
-    r"\bprogram\s+manager\b",
-    r"\btechnical\s+program\s+manager\b",
-    r"\bproject\s+manager\b",
-    r"\btechnical\s+project\s+manager\b",
-    r"\bdelivery\s+manager\b",
-    r"\brelease\s+manager\b",
-    r"\bbusiness\s+analyst\b",
-    r"\bbusiness\s+analytics\b",
-    r"\bproduct\s+analyst\b",
-    r"\bstrategy\s*(?:&|and)\s*operations\b",
-    r"\bbusiness\s+operations\b",
-    r"\bbizops\b",
-    r"\bsupply\s+chain\b",
-    r"\boperations\s+manager\b",
-    r"\boperations\s+program\b",
-    r"\bproduct\s+lifecycle\b",
-    r"\blogistics\s+manager\b",
-    r"\bplanning\s+manager\b",
-    r"\bchief\s+of\s+staff\b",
-    r"\bengineering\s+manager\b",
-    r"\bimplementation\s+manager\b",
-    r"\bsolutions\s+manager\b",
-    r"\bengagement\s+manager\b",
-    r"\bleadership\s+development\s+program\b",
-    r"\brotational\s+product\b",
-    r"\bgtm\s+operations\b",
-    r"\brevenue\s+operations\b",
-]
-ROLE_REGEX = re.compile("|".join(ROLE_PATTERNS), re.IGNORECASE)
-
-EXCLUDE_TITLE_REGEX = re.compile(
-    r"\b(vp|vice\s+president|svp|evp|chief\s+(?!of\s+staff)|director|head\s+of|principal|staff\s+product|distinguished|fellow|counsel|attorney|nurse|physician|recruiter|account\s+executive|sales\s+representative|sdr|bdr|store\s+manager|warehouse\s+associate|driver)\b",
-    re.IGNORECASE,
-)
-
-CLEARANCE_REGEX = re.compile(
-    r"(top\s+secret|ts/sci|active\s+security\s+clearance|secret\s+clearance\s+required|must\s+be\s+a\s+u\.?s\.?\s+citizen)",
-    re.IGNORECASE,
-)
-
-US_LOCATION_HINT = re.compile(
-    r"\b(united\s+states|usa|u\.s\.|us\b|remote\s*[-–—(]?\s*us|remote\s+us|new\s+york|nyc|san\s+francisco|seattle|austin|boston|chicago|raleigh|durham|atlanta|denver|los\s+angeles|san\s+jose|palo\s+alto|mountain\s+view|menlo\s+park|redmond|bellevue|dallas|houston|miami|washington,?\s*dc|charlotte|phoenix|minneapolis|detroit|pittsburgh|philadelphia|san\s+diego|portland|salt\s+lake|ca|ny|tx|wa|ma|il|nc|ga|co|va|md|nj|pa|fl|oh|mi|mn|az|or|ut|tn|in|wi|mo)\b",
-    re.IGNORECASE,
-)
-
-NON_US_ONLY_HINT = re.compile(
-    r"\b(india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|chennai|united\s+kingdom|london|uk\b|ireland|dublin|germany|berlin|munich|france|paris|netherlands|amsterdam|spain|madrid|barcelona|canada|toronto|vancouver|montreal|australia|sydney|melbourne|singapore|japan|tokyo|brazil|sao\s+paulo|mexico|poland|warsaw|israel|tel\s+aviv|sweden|stockholm|switzerland|zurich|korea|seoul|philippines|manila|china|shanghai|beijing|emea|apac|latam|europe)\b",
-    re.IGNORECASE,
-)
-
-
-def normalize_url(url: str) -> str:
-    if not url:
-        return ""
-    parsed = urllib.parse.urlsplit(url.strip())
-    qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
-    drop_prefixes = ("utm_", "gh_src", "lever-", "ashby_", "ref", "src", "source", "trk", "fbclid", "gclid")
-    kept = [(k, v) for k, v in qs if not k.lower().startswith(drop_prefixes)]
-    clean_query = urllib.parse.urlencode(sorted(kept))
-    clean_path = parsed.path.rstrip("/") or "/"
-    return urllib.parse.urlunsplit((parsed.scheme.lower() or "https", parsed.netloc.lower(), clean_path, clean_query, ""))
-
-
-def strip_html(raw: str) -> str:
-    if not raw:
-        return ""
-    text = html.unescape(raw)
-    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
-    text = re.sub(r"<(br|p|div|li|tr|h[1-6])[^>]*>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n\s*\n+", "\n", text)
-    return text.strip()
-
-
-def is_us_location(loc: str) -> bool:
-    if not loc:
-        return False
-    low = loc.lower().strip()
-    if low == "remote":
-        return True
-    if US_LOCATION_HINT.search(loc):
-        # Allow multi-location strings if US is explicitly present
-        return True
-    if NON_US_ONLY_HINT.search(loc):
-        return False
-    return False
-
-
-def http_get_json(url: str, timeout: int = 12) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
-
-
-def parse_iso_dt(value: str | None) -> dt.datetime | None:
-    if not value:
-        return None
-    s = value.strip()
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(s)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
-        return parsed.astimezone(dt.timezone.utc)
-    except Exception:
-        return None
-
-
-def fetch_greenhouse(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
-    url = f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true"
-    try:
-        data = http_get_json(url)
-    except Exception:
-        return []
-    results = []
-    for job in data.get("jobs", []):
-        title = (job.get("title") or "").strip()
-        if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
-            continue
-        loc = (job.get("location") or {}).get("name") or ""
-        if not is_us_location(loc):
-            continue
-        pub_dt = parse_iso_dt(job.get("first_published")) or parse_iso_dt(job.get("updated_at"))
-        if not pub_dt or pub_dt < cutoff:
-            continue
-        desc = strip_html(job.get("content") or "")
-        if CLEARANCE_REGEX.search(desc):
-            continue
-        results.append({
-            "source": "greenhouse",
-            "company": format_company(board),
-            "board": board,
-            "title": title,
-            "location": loc,
-            "url": job.get("absolute_url") or "",
-            "published_at": pub_dt.isoformat(),
-            "description_snippet": desc[:2400],
-        })
-    return results
-
-
-def fetch_ashby(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
-    url = f"https://api.ashbyhq.com/posting-api/job-board/{board}"
-    try:
-        data = http_get_json(url)
-    except Exception:
-        return []
-    results = []
-    for job in data.get("jobs", []):
-        if job.get("isListed") is False:
-            continue
-        title = (job.get("title") or "").strip()
-        if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
-            continue
-        loc = job.get("location") or ""
-        secondary = [s.get("location", "") for s in (job.get("secondaryLocations") or []) if isinstance(s, dict)]
-        full_loc = " | ".join([x for x in [loc] + secondary if x])
-        if job.get("isRemote") and not full_loc:
-            full_loc = "Remote (US)"
-        if not is_us_location(full_loc):
-            continue
-        pub_dt = parse_iso_dt(job.get("publishedAt"))
-        if not pub_dt or pub_dt < cutoff:
-            continue
-        desc = strip_html(job.get("descriptionHtml") or job.get("descriptionPlain") or "")
-        if CLEARANCE_REGEX.search(desc):
-            continue
-        results.append({
-            "source": "ashby",
-            "company": format_company(board),
-            "board": board,
-            "title": title,
-            "location": full_loc,
-            "url": job.get("jobUrl") or job.get("applyUrl") or "",
-            "published_at": pub_dt.isoformat(),
-            "description_snippet": desc[:2400],
-        })
-    return results
-
-
-def fetch_lever(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
-    url = f"https://api.lever.co/v0/postings/{board}?mode=json"
-    try:
-        data = http_get_json(url)
-    except Exception:
-        return []
-    if not isinstance(data, list):
-        return []
-    results = []
-    for job in data:
-        title = (job.get("text") or "").strip()
-        if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
-            continue
-        cats = job.get("categories") or {}
-        loc = cats.get("location") or ""
-        if not is_us_location(loc):
-            continue
-        created_ms = job.get("createdAt")
-        if not created_ms:
-            continue
-        pub_dt = dt.datetime.fromtimestamp(created_ms / 1000.0, tz=dt.timezone.utc)
-        if pub_dt < cutoff:
-            continue
-        desc_parts = [job.get("descriptionPlain") or strip_html(job.get("description") or "")]
-        for lst in job.get("lists") or []:
-            desc_parts.append((lst.get("text") or "") + ": " + strip_html(lst.get("content") or ""))
-        desc = "\n".join(p for p in desc_parts if p)
-        if CLEARANCE_REGEX.search(desc):
-            continue
-        results.append({
-            "source": "lever",
-            "company": format_company(board),
-            "board": board,
-            "title": title,
-            "location": loc,
-            "url": job.get("hostedUrl") or job.get("applyUrl") or "",
-            "published_at": pub_dt.isoformat(),
-            "description_snippet": desc[:2400],
-        })
-    return results
 
 
 def load_seen() -> dict[str, Any]:
@@ -328,109 +72,12 @@ def save_seen(data: dict[str, Any]) -> None:
     HISTORY_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def cmd_fetch_live(args: argparse.Namespace) -> None:
-    now = dt.datetime.now(dt.timezone.utc)
-    cutoff = now - dt.timedelta(hours=args.hours)
-    seen_urls = set(load_seen().get("seen", {}).keys())
-
-    tasks = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-        for b in sorted(set(GREENHOUSE_BOARDS)):
-            tasks.append(pool.submit(fetch_greenhouse, b, cutoff))
-        for b in sorted(set(ASHBY_BOARDS)):
-            tasks.append(pool.submit(fetch_ashby, b, cutoff))
-        for b in sorted(set(LEVER_BOARDS)):
-            tasks.append(pool.submit(fetch_lever, b, cutoff))
-
-        all_jobs: list[dict[str, Any]] = []
-        for fut in concurrent.futures.as_completed(tasks):
-            try:
-                all_jobs.extend(fut.result())
-            except Exception:
-                pass
-
-    deduped: list[dict[str, Any]] = []
-    batch_seen: set[str] = set()
-    for job in sorted(all_jobs, key=lambda j: j.get("published_at", ""), reverse=True):
-        norm = normalize_url(job.get("url", ""))
-        if not norm or norm in batch_seen:
-            continue
-        batch_seen.add(norm)
-        job["normalized_url"] = norm
-        job["already_seen"] = norm in seen_urls
-        if args.only_new and job["already_seen"]:
-            continue
-        deduped.append(job)
-
-    payload = {
-        "fetched_at_utc": now.isoformat(),
-        "window_hours": args.hours,
-        "total_matched": len(deduped),
-        "jobs": deduped,
-    }
-    if args.out:
-        out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(f"Wrote {len(deduped)} live ATS jobs (last {args.hours}h) to {out_path}")
-    else:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
-
-
-def cmd_check_seen(args: argparse.Namespace) -> None:
-    seen = load_seen().get("seen", {})
-    raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
-    jobs = raw if isinstance(raw, list) else raw.get("jobs", [])
-    new_jobs = []
-    skipped = 0
-    local_seen: set[str] = set()
-    for j in jobs:
-        norm = normalize_url(j.get("url", ""))
-        if not norm or norm in seen or norm in local_seen:
-            skipped += 1
-            continue
-        local_seen.add(norm)
-        j["normalized_url"] = norm
-        new_jobs.append(j)
-    result = {"new_count": len(new_jobs), "skipped_count": skipped, "jobs": new_jobs}
-    if args.out:
-        Path(args.out).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-        print(f"Filtered jobs: {len(new_jobs)} new, {skipped} already seen -> {args.out}")
-    else:
-        print(json.dumps(result, indent=2, ensure_ascii=False))
-
-
-def cmd_record_jobs(args: argparse.Namespace) -> None:
-    store = load_seen()
-    seen = store.setdefault("seen", {})
-    raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
-    jobs = raw if isinstance(raw, list) else raw.get("jobs", [])
-    today = dt.date.today().isoformat()
-    added = 0
-    for j in jobs:
-        norm = normalize_url(j.get("url", ""))
-        if not norm:
-            continue
-        if norm not in seen:
-            added += 1
-        seen[norm] = {
-            "url": j.get("url", ""),
-            "company": j.get("company", ""),
-            "title": j.get("title", ""),
-            "location": j.get("location", ""),
-            "date_recorded": j.get("date_recorded") or today,
-            "folder": j.get("folder", ""),
-        }
-    save_seen(store)
-    print(f"Recorded {added} new job(s) into {HISTORY_FILE} (total tracked: {len(seen)})")
-
-
 def find_headless_browser() -> str:
     candidates = [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     ]
     for c in candidates:
         if os.path.exists(c):
@@ -445,11 +92,14 @@ def html_to_pdf(html_content: str, pdf_path: Path) -> None:
         tmp_html = Path(tmpdir) / "doc.html"
         tmp_html.write_text(html_content, encoding="utf-8")
         file_url = tmp_html.resolve().as_uri()
+        # Separate user-data-dir per invocation makes parallel headless Chrome 100% conflict-free!
+        profile_dir = Path(tmpdir) / "chrome_prof"
         cmd = [
             browser,
             "--headless=new",
             "--disable-gpu",
             "--no-sandbox",
+            f"--user-data-dir={str(profile_dir)}",
             "--run-all-compositor-stages-before-draw",
             "--no-pdf-header-footer",
             f"--print-to-pdf={str(pdf_path.resolve())}",
@@ -457,11 +107,19 @@ def html_to_pdf(html_content: str, pdf_path: Path) -> None:
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
         if proc.returncode != 0 or not pdf_path.exists():
-            # Fallback to legacy --headless flag if needed
             cmd[1] = "--headless"
             proc2 = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
             if proc2.returncode != 0 or not pdf_path.exists():
                 raise RuntimeError(f"PDF render failed: {proc.stderr}\n{proc2.stderr}")
+
+
+def count_pdf_pages(pdf_path: Path) -> int:
+    try:
+        data = pdf_path.read_bytes()
+        matches = re.findall(rb"/Type\s*/Page(?![a-zA-Z])", data)
+        return max(1, len(matches))
+    except Exception:
+        return 1
 
 
 def esc(text: Any) -> str:
@@ -469,19 +127,13 @@ def esc(text: Any) -> str:
 
 
 def render_bold_markup(text: str) -> str:
-    """Escape HTML, then turn **bold** spans into <strong>...</strong>."""
     safe = esc(text)
     return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", safe)
 
 
-def count_pdf_pages(pdf_path: Path) -> int:
-    try:
-        data = pdf_path.read_bytes()
-        # Chromium PDFs emit '/Type /Page\n' or '/Type /Page ' (distinct from '/Type /Pages')
-        matches = re.findall(rb"/Type\s*/Page(?![a-zA-Z])", data)
-        return max(1, len(matches))
-    except Exception:
-        return 1
+def safe_slug(text: str, max_len: int = 40) -> str:
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", text or "").strip("_")
+    return slug[:max_len] or "Role"
 
 
 def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float = 1.24, margin_v: float = 0.36) -> str:
@@ -500,14 +152,7 @@ def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float =
     sections_html: list[str] = []
 
     if res.get("summary"):
-        sections_html.append(
-            f"""
-            <section>
-              <h2>Summary</h2>
-              <p class="summary">{render_bold_markup(res['summary'])}</p>
-            </section>
-            """
-        )
+        sections_html.append(f'<section><h2>Summary</h2><p class="summary">{render_bold_markup(res["summary"])}</p></section>')
 
     if res.get("education"):
         rows = []
@@ -615,82 +260,23 @@ def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float =
     margin: 0;
     padding: 0;
   }}
-  a {{
-    color: #111827;
-    text-decoration: none;
-  }}
-  a.proj-link {{
-    color: #1d4ed8;
-    text-decoration: underline;
-    font-weight: 400;
-  }}
-  header {{
-    margin-bottom: 4px;
-  }}
-  h1 {{
-    font-size: 14.5pt;
-    font-weight: 700;
-    margin: 0 0 2px 0;
-    letter-spacing: 0.1px;
-    border-bottom: 1.2px solid #111827;
-    padding-bottom: 2px;
-  }}
-  .contact {{
-    font-size: 8.8pt;
-    color: #1f2937;
-    margin-top: 2px;
-  }}
-  section {{
-    margin-top: 5.5px;
-  }}
-  h2 {{
-    font-size: 9.8pt;
-    font-weight: 700;
-    margin: 0 0 3px 0;
-    padding-bottom: 1px;
-    border-bottom: 0.9px solid #111827;
-    color: #0f172a;
-  }}
-  .entry {{
-    margin-bottom: 3.5px;
-  }}
-  .row {{
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    gap: 10px;
-  }}
-  .left {{
-    flex: 1 1 auto;
-  }}
-  .right {{
-    flex: 0 0 auto;
-    font-size: 8.9pt;
-    color: #1f2937;
-    white-space: nowrap;
-  }}
-  .subline {{
-    font-size: 9pt;
-    margin-top: 0.5px;
-  }}
-  .summary {{
-    margin: 0 0 2px 0;
-  }}
-  .muted {{
-    color: #374151;
-    font-weight: 400;
-  }}
-  ul {{
-    margin: 1.5px 0 2px 0;
-    padding-left: 16px;
-  }}
-  li {{
-    margin-bottom: 1.5px;
-  }}
-  .compact-lines {{
-    font-size: 9pt;
-    line-height: 1.26;
-  }}
+  a {{ color: #111827; text-decoration: none; }}
+  a.proj-link {{ color: #1d4ed8; text-decoration: underline; font-weight: 400; }}
+  header {{ margin-bottom: 4px; }}
+  h1 {{ font-size: 14.5pt; font-weight: 700; margin: 0 0 2px 0; border-bottom: 1.2px solid #111827; padding-bottom: 2px; }}
+  .contact {{ font-size: 8.8pt; color: #1f2937; margin-top: 2px; }}
+  section {{ margin-top: 5.5px; }}
+  h2 {{ font-size: 9.8pt; font-weight: 700; margin: 0 0 3px 0; padding-bottom: 1px; border-bottom: 0.9px solid #111827; color: #0f172a; }}
+  .entry {{ margin-bottom: 3.5px; }}
+  .row {{ display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }}
+  .left {{ flex: 1 1 auto; }}
+  .right {{ flex: 0 0 auto; font-size: 8.9pt; color: #1f2937; white-space: nowrap; }}
+  .subline {{ font-size: 9pt; margin-top: 0.5px; }}
+  .summary {{ margin: 0 0 2px 0; }}
+  .muted {{ color: #374151; font-weight: 400; }}
+  ul {{ margin: 1.5px 0 2px 0; padding-left: 16px; }}
+  li {{ margin-bottom: 1.5px; }}
+  .compact-lines {{ font-size: 9pt; line-height: 1.26; }}
 </style>
 </head>
 <body>
@@ -702,17 +288,6 @@ def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float =
 </body>
 </html>
 """
-
-
-def sanitize_no_dashes(text: str) -> str:
-    """Enforce zero dashes (em dash, en dash, hyphen) in cover letter prose."""
-    cleaned = str(text or "")
-    cleaned = cleaned.replace("\u2014", ", ").replace("\u2013", " to ").replace(" - ", ", ")
-    cleaned = cleaned.replace("-", " ")
-    cleaned = re.sub(r"\s+,", ",", cleaned)
-    cleaned = re.sub(r",\s*,", ",", cleaned)
-    cleaned = re.sub(r"  +", " ", cleaned)
-    return cleaned.strip()
 
 
 def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: float = 1.48, margin_v: float = 0.72) -> str:
@@ -738,10 +313,7 @@ def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: f
 <meta charset="utf-8">
 <title>{esc(name)} - Cover Letter - {esc(company)}</title>
 <style>
-  @page {{
-    size: letter;
-    margin: {margin_v:.2f}in 0.8in;
-  }}
+  @page {{ size: letter; margin: {margin_v:.2f}in 0.8in; }}
   body {{
     font-family: "Calibri", "Segoe UI", Arial, Helvetica, sans-serif;
     font-size: {font_pt:.2f}pt;
@@ -750,40 +322,14 @@ def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: f
     margin: 0;
     padding: 0;
   }}
-  header {{
-    border-bottom: 1.4px solid #111827;
-    padding-bottom: 8px;
-    margin-bottom: 20px;
-  }}
-  h1 {{
-    font-size: 17pt;
-    font-weight: 700;
-    margin: 0 0 3px 0;
-    color: #0f172a;
-  }}
-  .contact {{
-    font-size: 9.2pt;
-    color: #374151;
-  }}
-  .meta {{
-    margin-bottom: 18px;
-    font-size: 10.2pt;
-    color: #1f2937;
-  }}
-  .meta div {{
-    margin-bottom: 2px;
-  }}
-  p {{
-    margin: 0 0 12px 0;
-    text-align: left;
-  }}
-  .signoff {{
-    margin-top: 22px;
-  }}
-  .sig-name {{
-    font-weight: 700;
-    margin-top: 6px;
-  }}
+  header {{ border-bottom: 1.4px solid #111827; padding-bottom: 8px; margin-bottom: 20px; }}
+  h1 {{ font-size: 17pt; font-weight: 700; margin: 0 0 3px 0; color: #0f172a; }}
+  .contact {{ font-size: 9.2pt; color: #374151; }}
+  .meta {{ margin-bottom: 18px; font-size: 10.2pt; color: #1f2937; }}
+  .meta div {{ margin-bottom: 2px; }}
+  p {{ margin: 0 0 12px 0; text-align: left; }}
+  .signoff {{ margin-top: 22px; }}
+  .sig-name {{ font-weight: 700; margin-top: 6px; }}
 </style>
 </head>
 <body>
@@ -808,15 +354,10 @@ def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: f
 """
 
 
-def safe_slug(text: str, max_len: int = 40) -> str:
-    slug = re.sub(r"[^A-Za-z0-9]+", "_", text or "").strip("_")
-    return slug[:max_len] or "Role"
-
-
-def render_one_spec(spec: dict[str, Any], out_dir: Path) -> dict[str, Any]:
+def render_single_bundle(spec: dict[str, Any], out_dir: Path, candidate_bank: str = "") -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     company = spec.get("company") or "Company"
-    role = spec.get("role") or spec.get("title") or "Role"
+    role = spec.get("role") or "Role"
     slug = f"{safe_slug(company, 28)}_{safe_slug(role, 36)}"
 
     resume_pdf = out_dir / f"Nitin_Vedanand_Resume_{slug}.pdf"
@@ -836,28 +377,69 @@ def render_one_spec(spec: dict[str, Any], out_dir: Path) -> dict[str, Any]:
         if cl_pages == 1:
             break
 
-    return {
+    result: dict[str, Any] = {
         "company": company,
-        "title": role,
-        "track": spec.get("track") or "",
-        "location": spec.get("location") or "",
-        "url": spec.get("url") or "",
-        "published_at": spec.get("published_at") or "Last 24h",
-        "match_score": spec.get("match_score", 8.0),
-        "h1b_note": spec.get("h1b_note") or "Not specified",
-        "fit_reason": spec.get("fit_reason") or "",
-        "projects_highlighted": spec.get("projects_highlighted") or [],
-        "folder": str(out_dir.resolve()),
+        "role": role,
         "resume_pdf": str(resume_pdf.resolve()),
         "resume_pages": resume_pages,
         "cover_letter_pdf": str(cl_pdf.resolve()),
         "cover_letter_pages": cl_pages,
     }
+    jd_text = spec.get("jd_text") or ""
+    if jd_text:
+        audit = audit_ats_match(jd_text, spec["resume"], candidate_bank)
+        result["ats_audit"] = audit
+    return result
+
+
+# ---------------- Subcommands ---------------- #
+
+def cmd_fetch_live(args: argparse.Namespace) -> None:
+    seen_urls = set(load_seen().get("seen", {}).keys())
+    payload = fetch_all_live_jobs(hours=args.hours, seen_urls=seen_urls, only_new=args.only_new)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"Wrote {payload['total_matched']} live jobs (last {args.hours}h) to {out_path} | by_source={payload['by_source']}")
+    else:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def cmd_check_seen(args: argparse.Namespace) -> None:
+    seen = load_seen().get("seen", {})
+    raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    jobs = raw if isinstance(raw, list) else raw.get("jobs", [])
+    new_jobs = []
+    skipped = 0
+    local_seen: set[str] = set()
+    for j in jobs:
+        norm = normalize_url(j.get("url", ""))
+        if not norm or norm in seen or norm in local_seen:
+            skipped += 1
+            continue
+        local_seen.add(norm)
+        j["normalized_url"] = norm
+        new_jobs.append(j)
+    result = {"new_count": len(new_jobs), "skipped_count": skipped, "jobs": new_jobs}
+    if args.out:
+        Path(args.out).write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"Filtered jobs: {len(new_jobs)} new, {skipped} already seen -> {args.out}")
+    else:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def cmd_audit_ats(args: argparse.Namespace) -> None:
+    spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
+    jd_text = Path(args.jd_file).read_text(encoding="utf-8") if args.jd_file else (spec.get("jd_text") or "")
+    bank = load_candidate_bank(ROOT_DIR)
+    print(json.dumps(audit_ats_match(jd_text, spec["resume"], bank), indent=2))
 
 
 def cmd_render_bundle(args: argparse.Namespace) -> None:
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
-    res = render_one_spec(spec, Path(args.out_dir))
+    bank = load_candidate_bank(ROOT_DIR)
+    res = render_single_bundle(spec, Path(args.out_dir), bank)
     print(json.dumps(res, indent=2))
 
 
@@ -866,28 +448,116 @@ def cmd_render_batch(args: argparse.Namespace) -> None:
     day_dir = OUTPUT_DIR / date_str
     day_dir.mkdir(parents=True, exist_ok=True)
     raw = json.loads(Path(args.specs).read_text(encoding="utf-8"))
-    specs = raw if isinstance(raw, list) else raw.get("jobs", [])
+    items = raw if isinstance(raw, list) else raw.get("items", [])
+    bank = load_candidate_bank(ROOT_DIR)
 
-    def _worker(item: tuple[int, dict[str, Any]]) -> dict[str, Any]:
-        idx, spec = item
-        company = spec.get("company") or "Company"
-        role = spec.get("role") or spec.get("title") or "Role"
-        job_dir = day_dir / f"{idx:02d}_{safe_slug(company, 24)}_{safe_slug(role, 32)}"
-        return render_one_spec(spec, job_dir)
+    def _run_one(pair: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
+        idx, entry = pair
+        meta = dict(entry.get("meta") or {})
+        spec = entry.get("spec") or entry
+        company = meta.get("company") or spec.get("company") or "Company"
+        title = meta.get("title") or spec.get("role") or "Role"
+        job_dir = Path(meta.get("folder") or (day_dir / f"{idx:02d}_{safe_slug(company, 22)}_{safe_slug(title, 34)}"))
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / "spec.json").write_text(json.dumps(spec, indent=2, ensure_ascii=False), encoding="utf-8")
+        rendered = render_single_bundle(spec, job_dir, bank)
+        meta["company"] = company
+        meta["title"] = title
+        meta["folder"] = str(job_dir.resolve())
+        meta["resume_pdf"] = rendered["resume_pdf"]
+        meta["resume_pages"] = rendered["resume_pages"]
+        meta["cover_letter_pdf"] = rendered["cover_letter_pdf"]
+        meta["cover_letter_pages"] = rendered["cover_letter_pages"]
+        meta["linkedin_links"] = build_linkedin_outreach_links(company, title)
+        if meta.get("linkedin_dm"):
+            meta["linkedin_dm"] = sanitize_no_dashes(meta["linkedin_dm"])
+        if "ats_audit" in rendered:
+            meta["ats_match_pct"] = rendered["ats_audit"]["ats_match_pct"]
+            meta["ats_missing_truthful"] = rendered["ats_audit"]["missing_truthful_keywords"]
+        return idx, meta
 
-    results: list[dict[str, Any]] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        for res in pool.map(_worker, enumerate(specs, 1)):
-            results.append(res)
+    results: list[tuple[int, dict[str, Any]]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futs = [pool.submit(_run_one, (i, item)) for i, item in enumerate(items, 1)]
+        for fut in concurrent.futures.as_completed(futs):
+            idx, meta = fut.result()
+            results.append((idx, meta))
+            ats_txt = f", ATS: {meta.get('ats_match_pct')}%" if meta.get("ats_match_pct") is not None else ""
+            print(f"[{idx:02d}/{len(items)}] {meta['company']} - {meta['title']} (Resume: {meta['resume_pages']}p, CL: {meta['cover_letter_pages']}p{ats_txt})")
 
-    out_jobs = day_dir / "daily_jobs.json"
-    out_jobs.write_text(json.dumps({"date": date_str, "jobs": results}, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(json.dumps({
-        "date": date_str,
-        "rendered_jobs": len(results),
-        "daily_jobs_json": str(out_jobs.resolve()),
-        "all_single_page": all(r["resume_pages"] == 1 and r["cover_letter_pages"] == 1 for r in results),
-    }, indent=2))
+    results.sort(key=lambda x: x[0])
+    daily_jobs = [m for _, m in results]
+    out_json = Path(args.out) if args.out else (day_dir / "daily_jobs.json")
+    out_json.write_text(json.dumps(daily_jobs, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Batch rendered {len(daily_jobs)} roles in parallel -> {out_json}")
+
+
+def cmd_upload_drive(args: argparse.Namespace) -> None:
+    date_str = args.date or dt.date.today().isoformat()
+    jobs_path = Path(args.jobs_json)
+    jobs = json.loads(jobs_path.read_text(encoding="utf-8"))
+    report_md = OUTPUT_DIR / date_str / "jobs_report.md"
+    summary = upload_day_to_drive(date_str, jobs, report_md if report_md.exists() else None)
+    jobs_path.write_text(json.dumps(jobs, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(summary, indent=2))
+
+
+def cmd_record_jobs(args: argparse.Namespace) -> None:
+    store = load_seen()
+    seen = store.setdefault("seen", {})
+    raw = json.loads(Path(args.file).read_text(encoding="utf-8"))
+    jobs = raw if isinstance(raw, list) else raw.get("jobs", [])
+    today = args.date or dt.date.today().isoformat()
+    added = 0
+    for j in jobs:
+        norm = normalize_url(j.get("url", ""))
+        if not norm:
+            continue
+        if norm not in seen:
+            added += 1
+        seen[norm] = {
+            "url": j.get("url", ""),
+            "company": j.get("company", ""),
+            "title": j.get("title", ""),
+            "location": j.get("location", ""),
+            "date_recorded": j.get("date_recorded") or today,
+            "folder": j.get("folder", ""),
+        }
+    save_seen(store)
+    tr = upsert_tracker_jobs(TRACKER_CSV, jobs, today)
+    print(f"Recorded {added} new job(s) into {HISTORY_FILE} (total seen: {len(seen)}) | Tracker CSV: +{tr['added']} added, {tr['updated']} updated (total: {tr['total']})")
+
+
+def cmd_attach_drive_links(args: argparse.Namespace) -> None:
+    jobs_path = Path(args.jobs_json)
+    jobs = json.loads(jobs_path.read_text(encoding="utf-8"))
+    uploaded_map = json.loads(Path(args.uploads_json).read_text(encoding="utf-8-sig"))
+    summary = attach_drive_links_from_uploads(jobs, args.day_folder_id, uploaded_map)
+    jobs_path.write_text(json.dumps(jobs, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(json.dumps(summary, indent=2))
+
+
+def cmd_sync_tracker(args: argparse.Namespace) -> None:
+    gpath = Path(args.gmail_json) if args.gmail_json else None
+    res = sync_tracker_with_gmail(TRACKER_CSV, days=args.days, gmail_json_path=gpath)
+    if args.out:
+        Path(args.out).write_text(json.dumps(res, indent=2), encoding="utf-8")
+    print(json.dumps(res, indent=2))
+
+
+def cmd_git_sync(args: argparse.Namespace) -> None:
+    msg = args.message or f"Daily JobAgent sync ({dt.date.today().isoformat()})"
+    res = git_sync_repo(ROOT_DIR, msg)
+    print(json.dumps(res, indent=2))
+
+
+def _tier_badge(tier: str) -> tuple[str, str]:
+    t = (tier or "").lower()
+    if "bullseye" in t:
+        return ("#ecfdf5", "#065f46")
+    if "strong" in t:
+        return ("#eff6ff", "#1e40af")
+    return ("#fef3c7", "#92400e")
 
 
 def cmd_package_day(args: argparse.Namespace) -> None:
@@ -899,7 +569,12 @@ def cmd_package_day(args: argparse.Namespace) -> None:
     jobs = raw if isinstance(raw, list) else raw.get("jobs", [])
     jobs.sort(key=lambda j: float(j.get("match_score", 0)), reverse=True)
 
-    # 1. Create ZIP of all generated PDFs
+    # Ensure LinkedIn links exist on every job
+    for j in jobs:
+        if not j.get("linkedin_links"):
+            j["linkedin_links"] = build_linkedin_outreach_links(j.get("company", ""), j.get("title", ""))
+
+    # 1. Create backup ZIP of all generated PDFs
     zip_path = day_dir / f"Nitin_JobAgent_{date_str}_Tailored_PDFs.zip"
     pdf_count = 0
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -911,127 +586,208 @@ def cmd_package_day(args: argparse.Namespace) -> None:
                     zf.write(Path(p), arcname=f"{folder_name}/{Path(p).name}")
                     pdf_count += 1
 
+    # Load tracker summary for Pipeline Pulse header
+    tracker_rows = load_tracker_rows(TRACKER_CSV)
+    st_counts: dict[str, int] = {}
+    for r in tracker_rows:
+        st = r.get("status") or "To Apply"
+        st_counts[st] = st_counts.get(st, 0) + 1
+
+    day_drive_url = next((j.get("drive_folder_url") for j in jobs if j.get("drive_folder_url")), "")
+
     # 2. Write Markdown Report
     md_lines = [
         f"# Daily JobAgent Digest — {date_str}",
         "",
         f"**Total Newly Opened US Roles (Last 24 Hours):** {len(jobs)}  ",
         f"**Tailored PDFs Generated:** {pdf_count} ({zip_path.name})",
-        "",
-        "| # | Score | Company | Role | Track | Location | H-1B Note | Apply |",
-        "|---|:---:|---|---|---|---|---|---|",
     ]
+    if day_drive_url:
+        md_lines.append(f"**Google Drive Daily Folder:** {day_drive_url}")
+    if tracker_rows:
+        pulse = " | ".join(f"{k}: {v}" for k, v in sorted(st_counts.items()))
+        md_lines.append(f"**Application Tracker Pulse ({len(tracker_rows)} total):** {pulse}")
+    md_lines.extend([
+        "",
+        "| # | Fit | Tier | ATS | Company | Role | Location | Links |",
+        "|---|:---:|---|:---:|---|---|---|---|",
+    ])
     for idx, j in enumerate(jobs, 1):
+        ats = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else "-"
+        links = [f"[Apply]({j.get('url', '')})"]
+        if j.get("resume_drive_url"):
+            links.append(f"[Resume]({j['resume_drive_url']})")
+        if j.get("cover_letter_drive_url"):
+            links.append(f"[CL]({j['cover_letter_drive_url']})")
         md_lines.append(
-            f"| {idx} | **{j.get('match_score', '-')}/10** | {j.get('company', '')} | {j.get('title', '')} | "
-            f"{j.get('track', '')} | {j.get('location', '')} | {j.get('h1b_note', 'Not specified')} | "
-            f"[Apply Link]({j.get('url', '')}) |"
+            f"| {idx} | **{j.get('match_score', '-')}/10** | {j.get('tier', 'Strong Fit')} | {ats} | "
+            f"{j.get('company', '')} | {j.get('title', '')} | {j.get('location', '')} | {' · '.join(links)} |"
         )
     md_lines.append("")
-    md_lines.append("## Detailed Breakdown & Tailored Files")
+    md_lines.append("## Role Breakdown, Tailored Files & LinkedIn Outreach")
     md_lines.append("")
     for idx, j in enumerate(jobs, 1):
-        md_lines.append(f"### {idx}. {j.get('company', '')} — {j.get('title', '')} ({j.get('match_score', '-')}/10)")
+        ats = f" | **ATS Match:** {j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else ""
+        md_lines.append(f"### {idx}. {j.get('company', '')} — {j.get('title', '')} ({j.get('match_score', '-')}/10, {j.get('tier', 'Strong Fit')})")
         md_lines.append(f"- **Direct Apply Link:** {j.get('url', '')}")
-        md_lines.append(f"- **Location:** {j.get('location', '')} | **Track:** {j.get('track', '')} | **Posted:** {j.get('published_at', 'Last 24h')}")
+        md_lines.append(f"- **Location:** {j.get('location', '')} | **Track:** {j.get('track', '')}{ats}")
         md_lines.append(f"- **H-1B / Sponsorship:** {j.get('h1b_note', 'Not specified')}")
         md_lines.append(f"- **Why You Fit:** {j.get('fit_reason', '')}")
-        md_lines.append(f"- **Portfolio Projects Highlighted:** {', '.join(j.get('projects_highlighted') or [])}")
-        if j.get("resume_pdf"):
-            md_lines.append(f"- **Tailored Resume PDF:** `{j['resume_pdf']}`")
-        if j.get("cover_letter_pdf"):
-            md_lines.append(f"- **Tailored Cover Letter PDF:** `{j['cover_letter_pdf']}`")
+        md_lines.append(f"- **Portfolio Highlighted:** {', '.join(j.get('projects_highlighted') or [])}")
+        if j.get("resume_drive_url"):
+            md_lines.append(f"- **Google Drive PDFs:** [Tailored Resume]({j['resume_drive_url']}) | [Tailored Cover Letter]({j.get('cover_letter_drive_url', '')})")
+        li = j.get("linkedin_links") or {}
+        if li:
+            md_lines.append(
+                f"- **1-Click LinkedIn Alumni & Hiring Team:** [NC State Alumni]({li.get('ncsu_alumni', '')}) | "
+                f"[VIT Alumni]({li.get('vit_alumni', '')}) | [Amdocs Alumni]({li.get('amdocs_alumni', '')}) | "
+                f"[Recruiters/HM]({li.get('hiring_team', '')})"
+            )
+        if j.get("linkedin_dm"):
+            md_lines.append(f"- **Ready-to-Send LinkedIn DM:** \"{j['linkedin_dm']}\"")
         md_lines.append("")
 
     report_md = day_dir / "jobs_report.md"
     report_md.write_text("\n".join(md_lines), encoding="utf-8")
 
-    # 3. Write Gmail-ready HTML digest with inline CSS
+    # 3. Write Phone-Friendly Gmail HTML Digest with direct Drive PDF buttons & LinkedIn Outreach
     table_rows = []
     detail_cards = []
     for idx, j in enumerate(jobs, 1):
         score = j.get("match_score", "-")
-        bg = "#ecfdf5" if isinstance(score, (int, float)) and score >= 8.5 else "#eff6ff"
-        fg = "#065f46" if isinstance(score, (int, float)) and score >= 8.5 else "#1e40af"
+        tier = j.get("tier") or "Strong Fit"
+        t_bg, t_fg = _tier_badge(tier)
+        ats_str = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else "—"
+        action_btns = [
+            f'<a href="{esc(j.get("url"))}" style="display:inline-block;padding:5px 10px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:5px;font-size:11.5px;font-weight:600;margin:2px;">Apply</a>'
+        ]
+        if j.get("resume_drive_url"):
+            action_btns.append(
+                f'<a href="{esc(j["resume_drive_url"])}" style="display:inline-block;padding:5px 9px;background:#2563eb;color:#ffffff;text-decoration:none;border-radius:5px;font-size:11.5px;font-weight:600;margin:2px;">Resume</a>'
+            )
+        if j.get("cover_letter_drive_url"):
+            action_btns.append(
+                f'<a href="{esc(j["cover_letter_drive_url"])}" style="display:inline-block;padding:5px 9px;background:#059669;color:#ffffff;text-decoration:none;border-radius:5px;font-size:11.5px;font-weight:600;margin:2px;">Cover Letter</a>'
+            )
+
         table_rows.append(
             f"""
             <tr>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;font-size:13px;color:#374151;">{idx}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:center;">
-                <span style="display:inline-block;padding:2px 8px;border-radius:12px;background:{bg};color:{fg};font-weight:700;font-size:12px;">{esc(score)}/10</span>
+              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#374151;">{idx}</td>
+              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;text-align:center;">
+                <span style="display:inline-block;padding:2px 7px;border-radius:10px;background:{t_bg};color:{t_fg};font-weight:700;font-size:11.5px;">{esc(score)}/10</span><br>
+                <span style="font-size:10.5px;color:{t_fg};">{esc(tier)}</span>
               </td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;font-size:13px;font-weight:700;color:#111827;">{esc(j.get('company'))}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;font-size:13px;color:#111827;">{esc(j.get('title'))}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;font-size:12px;color:#4b5563;">{esc(j.get('track'))}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;font-size:12px;color:#4b5563;">{esc(j.get('location'))}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e5e7eb;text-align:center;">
-                <a href="{esc(j.get('url'))}" style="display:inline-block;padding:5px 11px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:5px;font-size:12px;font-weight:600;">Apply</a>
-              </td>
+              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;text-align:center;font-size:12px;font-weight:700;color:#1e3a8a;">{esc(ats_str)}</td>
+              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;font-size:13px;font-weight:700;color:#111827;">{esc(j.get('company'))}</td>
+              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#111827;">{esc(j.get('title'))}<br><span style="font-size:11px;color:#6b7280;">{esc(j.get('location'))}</span></td>
+              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;text-align:center;white-space:nowrap;">{"".join(action_btns)}</td>
             </tr>
             """
         )
-        res_name = Path(j["resume_pdf"]).name if j.get("resume_pdf") else "N/A"
-        cl_name = Path(j["cover_letter_pdf"]).name if j.get("cover_letter_pdf") else "N/A"
-        projs = ", ".join(j.get("projects_highlighted") or [])
+
+        li = j.get("linkedin_links") or {}
+        li_html = (
+            f'<a href="{esc(li.get("ncsu_alumni"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">NC State Alumni</a> &nbsp;&bull;&nbsp; '
+            f'<a href="{esc(li.get("vit_alumni"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">VIT Alumni</a> &nbsp;&bull;&nbsp; '
+            f'<a href="{esc(li.get("amdocs_alumni"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">Amdocs Alumni</a> &nbsp;&bull;&nbsp; '
+            f'<a href="{esc(li.get("hiring_team"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">Hiring Team</a>'
+        )
+        dm_html = ""
+        if j.get("linkedin_dm"):
+            dm_html = f"""
+              <div style="margin-top:8px;padding:10px 12px;background:#fefce8;border-left:3px solid #eab308;border-radius:4px;font-size:12.5px;color:#422006;line-height:1.45;">
+                <strong>Copy-Ready LinkedIn DM (Zero Dashes):</strong><br>{esc(j['linkedin_dm'])}
+              </div>
+            """
+
+        drive_row = ""
+        if j.get("resume_drive_url"):
+            drive_row = (
+                f'<strong>Open on Phone / Drive:</strong> '
+                f'<a href="{esc(j["resume_drive_url"])}" style="color:#2563eb;font-weight:600;">Resume PDF</a> &nbsp;|&nbsp; '
+                f'<a href="{esc(j.get("cover_letter_drive_url", ""))}" style="color:#059669;font-weight:600;">Cover Letter PDF</a> &nbsp;|&nbsp; '
+                f'<a href="{esc(j.get("url"))}" style="color:#0f172a;font-weight:600;">Direct Apply</a>'
+            )
+        else:
+            res_name = Path(j["resume_pdf"]).name if j.get("resume_pdf") else "N/A"
+            cl_name = Path(j["cover_letter_pdf"]).name if j.get("cover_letter_pdf") else "N/A"
+            drive_row = f'<strong>Attached in ZIP:</strong> {esc(res_name)} &bull; {esc(cl_name)}'
+
         detail_cards.append(
             f"""
-            <div style="border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px;margin-bottom:12px;background:#ffffff;">
+            <div style="border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px;margin-bottom:14px;background:#ffffff;">
               <div style="font-size:15px;font-weight:700;color:#0f172a;margin-bottom:4px;">
-                {idx}. {esc(j.get('company'))} — {esc(j.get('title'))}
-                <span style="font-size:12px;font-weight:600;color:{fg};background:{bg};padding:2px 8px;border-radius:10px;margin-left:6px;">{esc(score)}/10</span>
+                {idx}. {esc(j.get('company'))} &mdash; {esc(j.get('title'))}
+                <span style="font-size:11.5px;font-weight:600;color:{t_fg};background:{t_bg};padding:2px 8px;border-radius:10px;margin-left:6px;">{esc(score)}/10 &bull; {esc(tier)}</span>
+                <span style="font-size:11.5px;font-weight:600;color:#1e3a8a;background:#e0e7ff;padding:2px 8px;border-radius:10px;margin-left:4px;">ATS {esc(ats_str)}</span>
               </div>
               <div style="font-size:12.5px;color:#4b5563;margin-bottom:8px;">
                 <strong>Track:</strong> {esc(j.get('track'))} &nbsp;|&nbsp;
                 <strong>Location:</strong> {esc(j.get('location'))} &nbsp;|&nbsp;
                 <strong>H-1B:</strong> {esc(j.get('h1b_note', 'Not specified'))}
               </div>
-              <div style="font-size:13px;color:#1f2937;margin-bottom:8px;line-height:1.45;">
+              <div style="font-size:13px;color:#1f2937;margin-bottom:6px;line-height:1.45;">
                 <strong>Why it fits:</strong> {esc(j.get('fit_reason'))}
               </div>
               <div style="font-size:12.5px;color:#374151;margin-bottom:8px;">
-                <strong>Portfolio Highlighted:</strong> {esc(projs)}
+                <strong>Portfolio Highlighted:</strong> {esc(", ".join(j.get("projects_highlighted") or []))}
               </div>
-              <div style="font-size:12px;color:#4b5563;background:#f8fafc;padding:8px 10px;border-radius:5px;">
-                <strong>Attached in ZIP:</strong> {esc(res_name)} &nbsp;&bull;&nbsp; {esc(cl_name)}<br>
-                <strong>Direct Link:</strong> <a href="{esc(j.get('url'))}" style="color:#1d4ed8;">{esc(j.get('url'))}</a>
+              <div style="font-size:12px;color:#334155;background:#f8fafc;padding:9px 11px;border-radius:5px;line-height:1.6;">
+                {drive_row}<br>
+                <strong>1-Click LinkedIn Outreach:</strong> {li_html}
               </div>
+              {dm_html}
             </div>
             """
         )
 
+    pulse_banner = ""
+    if tracker_rows:
+        pulse_items = " &nbsp;|&nbsp; ".join(f"<strong>{esc(k)}:</strong> {v}" for k, v in sorted(st_counts.items()))
+        pulse_banner = f"""
+        <div style="background:#f0f9ff;border-bottom:1px solid #bae6fd;padding:10px 24px;font-size:12.5px;color:#0c4a6e;">
+          <strong>Application Pipeline Pulse ({len(tracker_rows)} tracked):</strong> {pulse_items}
+        </div>
+        """
+
+    drive_cta = ""
+    if day_drive_url:
+        drive_cta = f' &nbsp;&bull;&nbsp; <a href="{esc(day_drive_url)}" style="color:#93c5fd;font-weight:600;">Open All PDFs in Google Drive &rarr;</a>'
+
     email_html = f"""<!doctype html>
 <html>
 <body style="margin:0;padding:16px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#111827;">
-  <div style="max-width:860px;margin:0 auto;background:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;">
+  <div style="max-width:900px;margin:0 auto;background:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;">
     <div style="background:#0f172a;color:#ffffff;padding:20px 24px;">
-      <div style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#93c5fd;margin-bottom:4px;">Antigravity Daily JobAgent</div>
+      <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:1px;color:#93c5fd;margin-bottom:4px;">Antigravity Daily JobAgent v2.0</div>
       <h1 style="margin:0;font-size:21px;font-weight:700;">{len(jobs)} New US Roles Opened in the Last 24 Hours ({esc(date_str)})</h1>
       <div style="font-size:13px;color:#cbd5e1;margin-top:6px;">
-        Tailored 1-page ATS Resumes &amp; Cover Letters generated for every role ({pdf_count} PDFs attached in ZIP and saved in JobAgent/output/{esc(date_str)}/).
+        1-page ATS Resumes + Researched Dash-Free Cover Letters ({pdf_count} PDFs){drive_cta}
       </div>
     </div>
+    {pulse_banner}
     <div style="padding:20px 24px;">
       <table style="width:100%;border-collapse:collapse;margin-bottom:22px;">
         <thead>
           <tr style="background:#f8fafc;text-align:left;">
-            <th style="padding:9px 8px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#334155;">#</th>
-            <th style="padding:9px 8px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#334155;text-align:center;">Fit</th>
-            <th style="padding:9px 8px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#334155;">Company</th>
-            <th style="padding:9px 8px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#334155;">Role</th>
-            <th style="padding:9px 8px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#334155;">Track</th>
-            <th style="padding:9px 8px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#334155;">Location</th>
-            <th style="padding:9px 8px;border-bottom:2px solid #cbd5e1;font-size:12px;color:#334155;text-align:center;">Link</th>
+            <th style="padding:9px 6px;border-bottom:2px solid #cbd5e1;font-size:11.5px;color:#334155;">#</th>
+            <th style="padding:9px 6px;border-bottom:2px solid #cbd5e1;font-size:11.5px;color:#334155;text-align:center;">Fit &amp; Tier</th>
+            <th style="padding:9px 6px;border-bottom:2px solid #cbd5e1;font-size:11.5px;color:#334155;text-align:center;">ATS</th>
+            <th style="padding:9px 6px;border-bottom:2px solid #cbd5e1;font-size:11.5px;color:#334155;">Company</th>
+            <th style="padding:9px 6px;border-bottom:2px solid #cbd5e1;font-size:11.5px;color:#334155;">Role &amp; Location</th>
+            <th style="padding:9px 6px;border-bottom:2px solid #cbd5e1;font-size:11.5px;color:#334155;text-align:center;">Quick Actions</th>
           </tr>
         </thead>
         <tbody>
           {"".join(table_rows)}
         </tbody>
       </table>
-      <h2 style="font-size:16px;color:#0f172a;margin:0 0 12px 0;border-bottom:1px solid #e5e7eb;padding-bottom:6px;">Role-by-Role Breakdown &amp; Tailored Applications</h2>
+      <h2 style="font-size:16px;color:#0f172a;margin:0 0 12px 0;border-bottom:1px solid #e5e7eb;padding-bottom:6px;">Role Breakdown, Drive Links &amp; LinkedIn Outreach</h2>
       {"".join(detail_cards)}
       <div style="font-size:12px;color:#6b7280;margin-top:18px;border-top:1px solid #e5e7eb;padding-top:12px;">
-        Local folder: <code>c:/Users/nitin/OneDrive/Desktop/JobAgent/output/{esc(date_str)}/</code><br>
-        Generated automatically by Antigravity Daily JobAgent for Nitin Jeremiah Vedanand.
+        Backup ZIP attached &bull; Local folder: <code>c:/Users/nitin/OneDrive/Desktop/JobAgent/output/{esc(date_str)}/</code><br>
+        Tracker: <code>tracker/applications.csv</code> &bull; Repo: <a href="https://github.com/NitinJV18/JobAgent" style="color:#1d4ed8;">github.com/NitinJV18/JobAgent</a>
       </div>
     </div>
   </div>
@@ -1045,6 +801,7 @@ def cmd_package_day(args: argparse.Namespace) -> None:
         "date": date_str,
         "jobs_count": len(jobs),
         "pdf_count": pdf_count,
+        "drive_folder_url": day_drive_url,
         "report_md": str(report_md.resolve()),
         "email_html": str(email_html_path.resolve()),
         "zip_path": str(zip_path.resolve()),
@@ -1053,10 +810,10 @@ def cmd_package_day(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="JobAgent utility CLI")
+    parser = argparse.ArgumentParser(description="JobAgent v2.0 utility CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_fetch = sub.add_parser("fetch-live", help="Fetch live ATS jobs posted in the last N hours")
+    p_fetch = sub.add_parser("fetch-live", help="Fetch live 24h jobs across 6 ATS/tracker sources")
     p_fetch.add_argument("--hours", type=int, default=24)
     p_fetch.add_argument("--only-new", action="store_true")
     p_fetch.add_argument("--out", type=str, default="")
@@ -1067,24 +824,53 @@ def main() -> None:
     p_seen.add_argument("--out", default="")
     p_seen.set_defaults(func=cmd_check_seen)
 
-    p_rec = sub.add_parser("record-jobs", help="Record processed jobs into history/seen_jobs.json")
-    p_rec.add_argument("--file", required=True)
-    p_rec.set_defaults(func=cmd_record_jobs)
+    p_ats = sub.add_parser("audit-ats", help="Audit ATS keyword match against JD")
+    p_ats.add_argument("--spec", required=True)
+    p_ats.add_argument("--jd-file", default="")
+    p_ats.set_defaults(func=cmd_audit_ats)
 
     p_ren = sub.add_parser("render-bundle", help="Render resume + cover letter PDFs from JSON spec")
     p_ren.add_argument("--spec", required=True)
     p_ren.add_argument("--out-dir", required=True)
     p_ren.set_defaults(func=cmd_render_bundle)
 
-    p_batch = sub.add_parser("render-batch", help="Render all daily resume + cover letter PDFs in parallel")
+    p_batch = sub.add_parser("render-batch", help="Render all daily specs in parallel (4x faster)")
     p_batch.add_argument("--specs", required=True)
     p_batch.add_argument("--date", default="")
+    p_batch.add_argument("--workers", type=int, default=4)
+    p_batch.add_argument("--out", default="")
     p_batch.set_defaults(func=cmd_render_batch)
 
-    p_pkg = sub.add_parser("package-day", help="Build daily report, HTML digest, and ZIP of PDFs")
+    p_drv = sub.add_parser("upload-drive", help="Upload day PDFs to Google Drive /JobAgent/YYYY-MM-DD/")
+    p_drv.add_argument("--date", default="")
+    p_drv.add_argument("--jobs-json", required=True)
+    p_drv.set_defaults(func=cmd_upload_drive)
+
+    p_att = sub.add_parser("attach-drive-links", help="Attach Drive file URLs from bare gdrive uploads JSON")
+    p_att.add_argument("--day-folder-id", required=True)
+    p_att.add_argument("--uploads-json", required=True)
+    p_att.add_argument("--jobs-json", required=True)
+    p_att.set_defaults(func=cmd_attach_drive_links)
+
+    p_pkg = sub.add_parser("package-day", help="Build report, phone-friendly HTML digest, and ZIP")
     p_pkg.add_argument("--date", default="")
     p_pkg.add_argument("--jobs-json", required=True)
     p_pkg.set_defaults(func=cmd_package_day)
+
+    p_rec = sub.add_parser("record-jobs", help="Record jobs into history/seen_jobs.json and tracker/applications.csv")
+    p_rec.add_argument("--file", required=True)
+    p_rec.add_argument("--date", default="")
+    p_rec.set_defaults(func=cmd_record_jobs)
+
+    p_sync = sub.add_parser("sync-tracker", help="Scan Gmail to update application statuses in tracker/applications.csv")
+    p_sync.add_argument("--days", type=int, default=30)
+    p_sync.add_argument("--gmail-json", default="")
+    p_sync.add_argument("--out", default="")
+    p_sync.set_defaults(func=cmd_sync_tracker)
+
+    p_git = sub.add_parser("git-sync", help="Commit and push seen history & tracker CSV to GitHub")
+    p_git.add_argument("--message", default="")
+    p_git.set_defaults(func=cmd_git_sync)
 
     args = parser.parse_args()
     args.func(args)

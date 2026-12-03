@@ -1,0 +1,571 @@
+"""
+Multi-source 24-hour US job discovery engine for JobAgent.
+
+Supported live sources:
+  1. Greenhouse public boards API (exact ISO timestamps + full JD)
+  2. Ashby public job board API (exact ISO timestamps + full JD)
+  3. Lever public postings API (exact epoch ms timestamps + full JD)
+  4. Workday CXS JSON API (verified Fortune 500 career portals)
+  5. SmartRecruiters public API (verified Fortune 500 industrial/tech/pharma)
+  6. SimplifyJobs New-Grad GitHub tracker (exact timestamps + sponsorship metadata)
+
+Includes strict auto-filtering for:
+  - US locations only (Remote US, Hybrid US, Onsite US)
+  - Hard no-sponsorship / US-citizenship / security-clearance exclusions
+  - Minimum years-of-experience parsing (excludes 8+ years; tags Bullseye / Strong / Smart Stretch)
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import datetime as dt
+import html
+import json
+import re
+import urllib.parse
+import urllib.request
+from typing import Any
+
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 JobAgent/2.0"
+
+GREENHOUSE_BOARDS = [
+    "stripe", "databricks", "figma", "airbnb", "doordashusa", "instacart",
+    "coinbase", "cloudflare", "chime", "gusto", "toast", "klaviyo",
+    "discord", "reddit", "robinhood", "affirm", "faire", "samsara",
+    "flexport", "verkada", "scaleai", "anthropic", "airtable", "brex",
+    "duolingo", "hubspot", "lyft", "pinterest", "dropbox", "okta",
+    "twilio", "datadog", "mongodb", "gitlab", "asana", "intercom",
+    "rivian", "lucidmotors", "jobyaviation", "zipline", "motive",
+    "project44", "coursera", "udemy", "block", "sofi", "mercury",
+    "gong", "fivetran", "dbt", "retool", "webflow", "canva",
+    "shipbob", "flockfreight", "procore", "symbotic", "wayfair", "chewy",
+]
+
+ASHBY_BOARDS = [
+    "openai", "ramp", "notion", "linear", "vercel", "perplexity",
+    "cohere", "harvey", "vanta", "deel", "benchling", "plaid",
+    "cursor", "elevenlabs", "runway", "writer", "glean", "cognition",
+    "watershed", "flex", "nominal", "hadrian", "fleet", "kodiak",
+]
+
+LEVER_BOARDS = [
+    "spotify", "netflix", "zoox", "nuro", "weride", "ro",
+    "healthedge", "whoop", "peloton", "highspot", "outreach",
+    "coupa", "smartsheet", "box", "docusign",
+]
+
+# Verified Workday CXS Fortune 500 portals (fast, non-429 JSON endpoints)
+WORKDAY_BOARDS = [
+    ("NVIDIA", "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs", "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite"),
+    ("Target", "https://target.wd5.myworkdayjobs.com/wday/cxs/target/targetcareers/jobs", "https://target.wd5.myworkdayjobs.com/en-US/targetcareers"),
+    ("Intel", "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs", "https://intel.wd1.myworkdayjobs.com/en-US/External"),
+    ("Adobe", "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs", "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced"),
+    ("PayPal", "https://paypal.wd1.myworkdayjobs.com/wday/cxs/paypal/jobs/jobs", "https://paypal.wd1.myworkdayjobs.com/en-US/jobs"),
+]
+
+# Verified SmartRecruiters Fortune 500 portals (exact millisecond releasedDate)
+SMARTRECRUITERS_BOARDS = [
+    ("Bosch", "BoschGroup"),
+    ("Western Digital", "WesternDigital"),
+    ("Experian", "Experian"),
+    ("AbbVie", "AbbVie"),
+]
+
+SIMPLIFY_NEW_GRAD_URL = "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"
+
+COMPANY_DISPLAY_NAMES = {
+    "doordashusa": "DoorDash",
+    "openai": "OpenAI",
+    "scaleai": "Scale AI",
+    "lucidmotors": "Lucid Motors",
+    "jobyaviation": "Joby Aviation",
+    "dbt": "dbt Labs",
+    "flockfreight": "Flock Freight",
+    "shipbob": "ShipBob",
+    "project44": "project44",
+    "docusign": "DocuSign",
+    "smartsheet": "Smartsheet",
+    "elevenlabs": "ElevenLabs",
+    "healthedge": "HealthEdge",
+    "gitlab": "GitLab",
+    "hubspot": "HubSpot",
+    "mongodb": "MongoDB",
+    "datadog": "Datadog",
+    "coinbase": "Coinbase",
+    "cloudflare": "Cloudflare",
+    "instacart": "Instacart",
+    "airtable": "Airtable",
+}
+
+ROLE_PATTERNS = [
+    r"\bproduct\s+manager\b",
+    r"\bassociate\s+product\s+manager\b",
+    r"\btechnical\s+product\s+manager\b",
+    r"\bai\s+product\s+manager\b",
+    r"\bproduct\s+owner\b",
+    r"\bproduct\s+operations\b",
+    r"\bprogram\s+manager\b",
+    r"\btechnical\s+program\s+manager\b",
+    r"\bproject\s+manager\b",
+    r"\btechnical\s+project\s+manager\b",
+    r"\bdelivery\s+manager\b",
+    r"\brelease\s+manager\b",
+    r"\bbusiness\s+analyst\b",
+    r"\bbusiness\s+analytics\b",
+    r"\bproduct\s+analyst\b",
+    r"\bstrategy\s*(?:&|and)\s*operations\b",
+    r"\bbusiness\s+operations\b",
+    r"\bbizops\b",
+    r"\bsupply\s+chain\b",
+    r"\boperations\s+manager\b",
+    r"\boperations\s+program\b",
+    r"\bproduct\s+lifecycle\b",
+    r"\blogistics\s+manager\b",
+    r"\bplanning\s+manager\b",
+    r"\bchief\s+of\s+staff\b",
+    r"\bengineering\s+manager\b",
+    r"\bimplementation\s+manager\b",
+    r"\bsolutions\s+manager\b",
+    r"\bengagement\s+manager\b",
+    r"\bleadership\s+development\s+program\b",
+    r"\brotational\s+product\b",
+    r"\bgtm\s+operations\b",
+    r"\brevenue\s+operations\b",
+]
+ROLE_REGEX = re.compile("|".join(ROLE_PATTERNS), re.IGNORECASE)
+
+EXCLUDE_TITLE_REGEX = re.compile(
+    r"\b(vp|vice\s+president|svp|evp|chief\s+(?!of\s+staff)|director|head\s+of|principal|staff\s+product|distinguished|fellow|counsel|attorney|nurse|physician|recruiter|account\s+executive|sales\s+representative|sdr|bdr|store\s+manager|warehouse\s+associate|driver|food\s+service|shift\s+leader|assistant\s+store|branch\s+manager|retail\s+manager)\b",
+    re.IGNORECASE,
+)
+
+HARD_EXCLUDE_JD_REGEX = re.compile(
+    r"("
+    r"top\s+secret|ts/sci|active\s+security\s+clearance|secret\s+clearance\s+required|"
+    r"must\s+be\s+a\s+u\.?s\.?\s+citizen|u\.?s\.?\s+citizenship\s+is\s+required|"
+    r"will\s+not\s+sponsor|unable\s+to\s+sponsor|does\s+not\s+sponsor|cannot\s+sponsor|"
+    r"not\s+offer\s+(?:visa\s+)?sponsorship|no\s+visa\s+sponsorship|"
+    r"without\s+(?:the\s+need\s+for\s+)?(?:current\s+or\s+future\s+)?(?:visa\s+)?sponsorship|"
+    r"sponsorship\s+is\s+not\s+available"
+    r")",
+    re.IGNORECASE,
+)
+
+US_LOCATION_HINT = re.compile(
+    r"\b(united\s+states|usa|u\.s\.|us\b|remote\s*[-–—(]?\s*us|remote\s+us|new\s+york|nyc|san\s+francisco|seattle|austin|boston|chicago|raleigh|durham|atlanta|denver|los\s+angeles|san\s+jose|palo\s+alto|mountain\s+view|menlo\s+park|redmond|bellevue|dallas|houston|miami|washington,?\s*dc|charlotte|phoenix|minneapolis|detroit|pittsburgh|philadelphia|san\s+diego|portland|salt\s+lake|santa\s+clara|sunnyvale|tempe|oakland|ca|ny|tx|wa|ma|il|nc|ga|co|va|md|nj|pa|fl|oh|mi|mn|az|or|ut|tn|in|wi|mo)\b",
+    re.IGNORECASE,
+)
+
+NON_US_ONLY_HINT = re.compile(
+    r"\b(india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|chennai|united\s+kingdom|london|uk\b|ireland|dublin|germany|berlin|munich|stuttgart|france|paris|netherlands|amsterdam|spain|madrid|barcelona|canada|toronto|vancouver|montreal|australia|sydney|melbourne|singapore|japan|tokyo|brazil|sao\s+paulo|mexico|poland|warsaw|israel|tel\s+aviv|sweden|stockholm|switzerland|zurich|korea|seoul|philippines|manila|china|shanghai|beijing|emea|apac|latam|europe|romania|hungary|czech|portugal|italy|belgium|austria)\b",
+    re.IGNORECASE,
+)
+
+YOE_REGEX = re.compile(
+    r"(?:minimum\s+of\s+|at\s+least\s+)?(\d{1,2})\s*(?:\+|to\s+\d{1,2}|-\s*\d{1,2})?\s*years?\s+(?:of\s+)?(?:relevant\s+|related\s+|progressive\s+|professional\s+|industry\s+|work\s+|hands-on\s+|direct\s+|proven\s+)?(?:experience|in\s+product|in\s+program|in\s+project|in\s+supply|in\s+operations|in\s+analytics|managing)",
+    re.IGNORECASE,
+)
+
+
+def display_company(board: str) -> str:
+    return COMPANY_DISPLAY_NAMES.get(board.lower(), board.replace("-", " ").title())
+
+
+def normalize_url(url: str) -> str:
+    if not url:
+        return ""
+    parsed = urllib.parse.urlsplit(url.strip())
+    qs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+    drop_prefixes = ("utm_", "gh_src", "lever-", "ashby_", "ref", "src", "source", "trk", "fbclid", "gclid")
+    kept = [(k, v) for k, v in qs if not k.lower().startswith(drop_prefixes)]
+    clean_query = urllib.parse.urlencode(sorted(kept))
+    clean_path = parsed.path.rstrip("/") or "/"
+    return urllib.parse.urlunsplit((parsed.scheme.lower() or "https", parsed.netloc.lower(), clean_path, clean_query, ""))
+
+
+def strip_html(raw: str) -> str:
+    if not raw:
+        return ""
+    text = html.unescape(raw)
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<(br|p|div|li|tr|h[1-6])[^>]*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n\s*\n+", "\n", text)
+    return text.strip()
+
+
+def is_us_location(loc: str) -> bool:
+    if not loc:
+        return False
+    low = loc.lower().strip()
+    if low == "remote":
+        return True
+    if US_LOCATION_HINT.search(loc):
+        return True
+    if NON_US_ONLY_HINT.search(loc):
+        return False
+    return False
+
+
+def parse_min_yoe(desc: str) -> int | None:
+    if not desc:
+        return None
+    nums = [int(m.group(1)) for m in YOE_REGEX.finditer(desc) if 0 <= int(m.group(1)) <= 20]
+    if not nums:
+        return None
+    # Use the smallest explicit requirement (often e.g. "5+ years or 3+ years with Master's")
+    return min(nums)
+
+
+def classify_tier(title: str, min_yoe: int | None) -> tuple[str, bool]:
+    """Return (reachability_tier, should_keep). Auto-excludes 8+ years hard floors."""
+    t_low = title.lower()
+    if min_yoe is not None and min_yoe >= 8:
+        return ("Excluded (8+ yrs)", False)
+    if any(k in t_low for k in ("new grad", "associate", "entry", "early career", "rotational", "campus", "university", " i ", " ii")):
+        return ("Bullseye Fit", True)
+    if min_yoe is None:
+        return ("Strong Fit" if "senior" not in t_low and "sr." not in t_low else "Smart Stretch", True)
+    if min_yoe <= 4:
+        return ("Bullseye Fit", True)
+    if min_yoe == 5:
+        return ("Strong Fit", True)
+    return ("Smart Stretch", True)
+
+
+def http_get_json(url: str, timeout: int = 12) -> Any:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def http_post_json(url: str, payload: dict[str, Any], timeout: int = 12) -> Any:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"User-Agent": USER_AGENT, "Content-Type": "application/json", "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def parse_iso_dt(value: str | None) -> dt.datetime | None:
+    if not value:
+        return None
+    s = value.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(s)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc)
+    except Exception:
+        return None
+
+
+def make_job_record(
+    source: str,
+    company: str,
+    title: str,
+    location: str,
+    url: str,
+    published_at: str,
+    desc: str,
+    sponsorship_hint: str = "",
+) -> dict[str, Any] | None:
+    if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+        return None
+    if not is_us_location(location):
+        return None
+    if HARD_EXCLUDE_JD_REGEX.search(desc or ""):
+        return None
+    if sponsorship_hint and any(x in sponsorship_hint.lower() for x in ("does not offer", "u.s. citizenship", "no sponsorship")):
+        return None
+
+    min_yoe = parse_min_yoe(desc or "")
+    tier, keep = classify_tier(title, min_yoe)
+    if not keep:
+        return None
+
+    return {
+        "source": source,
+        "company": company,
+        "title": title.strip(),
+        "location": location.strip(),
+        "url": url.strip(),
+        "published_at": published_at,
+        "min_yoe_detected": min_yoe,
+        "tier": tier,
+        "sponsorship_hint": sponsorship_hint or "No restriction detected in JD",
+        "description_snippet": (desc or "")[:2800],
+    }
+
+
+def fetch_greenhouse(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
+    url = f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true"
+    try:
+        data = http_get_json(url)
+    except Exception:
+        return []
+    results = []
+    for job in data.get("jobs", []):
+        pub_dt = parse_iso_dt(job.get("first_published")) or parse_iso_dt(job.get("updated_at"))
+        if not pub_dt or pub_dt < cutoff:
+            continue
+        rec = make_job_record(
+            source="greenhouse",
+            company=display_company(board),
+            title=job.get("title") or "",
+            location=(job.get("location") or {}).get("name") or "",
+            url=job.get("absolute_url") or "",
+            published_at=pub_dt.isoformat(),
+            desc=strip_html(job.get("content") or ""),
+        )
+        if rec:
+            results.append(rec)
+    return results
+
+
+def fetch_ashby(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
+    url = f"https://api.ashbyhq.com/posting-api/job-board/{board}"
+    try:
+        data = http_get_json(url)
+    except Exception:
+        return []
+    results = []
+    for job in data.get("jobs", []):
+        if job.get("isListed") is False:
+            continue
+        pub_dt = parse_iso_dt(job.get("publishedAt"))
+        if not pub_dt or pub_dt < cutoff:
+            continue
+        loc = job.get("location") or ""
+        secondary = [s.get("location", "") for s in (job.get("secondaryLocations") or []) if isinstance(s, dict)]
+        full_loc = " | ".join([x for x in [loc] + secondary if x])
+        if job.get("isRemote") and not full_loc:
+            full_loc = "Remote (US)"
+        rec = make_job_record(
+            source="ashby",
+            company=display_company(board),
+            title=job.get("title") or "",
+            location=full_loc,
+            url=job.get("jobUrl") or job.get("applyUrl") or "",
+            published_at=pub_dt.isoformat(),
+            desc=strip_html(job.get("descriptionHtml") or job.get("descriptionPlain") or ""),
+        )
+        if rec:
+            results.append(rec)
+    return results
+
+
+def fetch_lever(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
+    url = f"https://api.lever.co/v0/postings/{board}?mode=json"
+    try:
+        data = http_get_json(url)
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    results = []
+    for job in data:
+        created_ms = job.get("createdAt")
+        if not created_ms:
+            continue
+        pub_dt = dt.datetime.fromtimestamp(created_ms / 1000.0, tz=dt.timezone.utc)
+        if pub_dt < cutoff:
+            continue
+        cats = job.get("categories") or {}
+        desc_parts = [job.get("descriptionPlain") or strip_html(job.get("description") or "")]
+        for lst in job.get("lists") or []:
+            desc_parts.append((lst.get("text") or "") + ": " + strip_html(lst.get("content") or ""))
+        rec = make_job_record(
+            source="lever",
+            company=display_company(board),
+            title=job.get("text") or "",
+            location=cats.get("location") or "",
+            url=job.get("hostedUrl") or job.get("applyUrl") or "",
+            published_at=pub_dt.isoformat(),
+            desc="\n".join(p for p in desc_parts if p),
+        )
+        if rec:
+            results.append(rec)
+    return results
+
+
+def fetch_workday(company: str, api_url: str, base_web_url: str, hours: int) -> list[dict[str, Any]]:
+    results = []
+    allowed_posted = {"posted today"} if hours <= 24 else {"posted today", "posted yesterday"}
+    # Also include "posted yesterday" for 24h window since Workday day boundaries are date-based
+    allowed_posted.add("posted yesterday")
+    queries = ["Product Manager", "Program Manager", "Supply Chain", "Business Analyst", "Operations Manager"]
+    seen_paths: set[str] = set()
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+
+    for q in queries:
+        try:
+            data = http_post_json(api_url, {"limit": 20, "offset": 0, "searchText": q}, timeout=10)
+        except Exception:
+            continue
+        for post in data.get("jobPostings") or []:
+            posted_on = (post.get("postedOn") or "").strip().lower()
+            if posted_on not in allowed_posted:
+                continue
+            ext_path = post.get("externalPath") or ""
+            if not ext_path or ext_path in seen_paths:
+                continue
+            seen_paths.add(ext_path)
+            title = post.get("title") or ""
+            loc = post.get("locationsText") or ""
+            if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title) or not is_us_location(loc):
+                continue
+            # Fetch detail JSON for full JD when matched!
+            detail_url = api_url.rsplit("/jobs", 1)[0] + ext_path
+            desc = ""
+            try:
+                det = http_get_json(detail_url, timeout=8)
+                info = det.get("jobPostingInfo") or {}
+                desc = strip_html(info.get("jobDescription") or "")
+                loc = info.get("location") or loc
+            except Exception:
+                pass
+            full_url = base_web_url.rstrip("/") + ext_path
+            rec = make_job_record(
+                source="workday",
+                company=company,
+                title=title,
+                location=loc,
+                url=full_url,
+                published_at=f"{now_iso} ({post.get('postedOn')})",
+                desc=desc,
+            )
+            if rec:
+                results.append(rec)
+    return results
+
+
+def fetch_smartrecruiters(company: str, slug: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
+    results = []
+    try:
+        url = f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit=100&country=us"
+        data = http_get_json(url, timeout=12)
+    except Exception:
+        return []
+    for item in data.get("content") or []:
+        pub_dt = parse_iso_dt(item.get("releasedDate"))
+        if not pub_dt or pub_dt < cutoff:
+            continue
+        title = item.get("name") or ""
+        loc_obj = item.get("location") or {}
+        loc = ", ".join(p for p in [loc_obj.get("city"), loc_obj.get("region"), loc_obj.get("country")] if p)
+        if loc_obj.get("remote"):
+            loc = (loc + " (Remote)").strip()
+        if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+            continue
+        posting_id = item.get("id")
+        desc = ""
+        apply_url = f"https://jobs.smartrecruiters.com/{slug}/{posting_id}"
+        try:
+            det = http_get_json(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{posting_id}", timeout=8)
+            apply_url = det.get("postingUrl") or apply_url
+            secs = ((det.get("jobAd") or {}).get("sections") or {})
+            desc = "\n".join(strip_html((secs.get(k) or {}).get("text") or "") for k in ("jobDescription", "qualifications", "additionalInformation"))
+        except Exception:
+            pass
+        rec = make_job_record(
+            source="smartrecruiters",
+            company=company,
+            title=title,
+            location=loc or "United States",
+            url=apply_url,
+            published_at=pub_dt.isoformat(),
+            desc=desc,
+        )
+        if rec:
+            results.append(rec)
+    return results
+
+
+def fetch_simplify_new_grad(cutoff: dt.datetime) -> list[dict[str, Any]]:
+    results = []
+    try:
+        listings = http_get_json(SIMPLIFY_NEW_GRAD_URL, timeout=15)
+    except Exception:
+        return []
+    cutoff_ts = cutoff.timestamp()
+    for item in listings:
+        if not item.get("active") or not item.get("is_visible", True):
+            continue
+        ts = item.get("date_posted") or 0
+        if ts < cutoff_ts:
+            continue
+        title = item.get("title") or ""
+        locs = item.get("locations") or []
+        loc = " | ".join(locs) if isinstance(locs, list) else str(locs)
+        sponsorship = str(item.get("sponsorship") or "")
+        pub_dt = dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc)
+        rec = make_job_record(
+            source="simplify_new_grad",
+            company=item.get("company_name") or "Company",
+            title=title,
+            location=loc or "United States",
+            url=item.get("url") or "",
+            published_at=pub_dt.isoformat(),
+            desc=f"New Grad / Early Career listing ({item.get('category', '')}). Sponsorship: {sponsorship}.",
+            sponsorship_hint=sponsorship,
+        )
+        if rec:
+            rec["tier"] = "Bullseye Fit"
+            results.append(rec)
+    return results
+
+
+def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only_new: bool = False) -> dict[str, Any]:
+    now = dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(hours=hours)
+    seen_set = seen_urls or set()
+
+    tasks = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+        for b in sorted(set(GREENHOUSE_BOARDS)):
+            tasks.append(pool.submit(fetch_greenhouse, b, cutoff))
+        for b in sorted(set(ASHBY_BOARDS)):
+            tasks.append(pool.submit(fetch_ashby, b, cutoff))
+        for b in sorted(set(LEVER_BOARDS)):
+            tasks.append(pool.submit(fetch_lever, b, cutoff))
+        for comp, api_url, web_url in WORKDAY_BOARDS:
+            tasks.append(pool.submit(fetch_workday, comp, api_url, web_url, hours))
+        for comp, slug in SMARTRECRUITERS_BOARDS:
+            tasks.append(pool.submit(fetch_smartrecruiters, comp, slug, cutoff))
+        tasks.append(pool.submit(fetch_simplify_new_grad, cutoff))
+
+        all_jobs: list[dict[str, Any]] = []
+        for fut in concurrent.futures.as_completed(tasks):
+            try:
+                all_jobs.extend(fut.result())
+            except Exception:
+                pass
+
+    deduped: list[dict[str, Any]] = []
+    batch_seen: set[str] = set()
+    by_source: dict[str, int] = {}
+    for job in sorted(all_jobs, key=lambda j: j.get("published_at", ""), reverse=True):
+        norm = normalize_url(job.get("url", ""))
+        if not norm or norm in batch_seen:
+            continue
+        batch_seen.add(norm)
+        job["normalized_url"] = norm
+        job["already_seen"] = norm in seen_set
+        if only_new and job["already_seen"]:
+            continue
+        by_source[job["source"]] = by_source.get(job["source"], 0) + 1
+        deduped.append(job)
+
+    return {
+        "fetched_at_utc": now.isoformat(),
+        "window_hours": hours,
+        "total_matched": len(deduped),
+        "by_source": by_source,
+        "jobs": deduped,
+    }

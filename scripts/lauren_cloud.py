@@ -164,7 +164,6 @@ Jobs to evaluate:
     inter = client.interactions.create(
         model=DEFAULT_GEMINI_MODEL,
         input=prompt,
-        response_mime_type="application/json",
         store=False,
     )
     ranked = _extract_json_block(inter.output_text)
@@ -331,7 +330,6 @@ Return ONLY a valid JSON object matching this exact schema:
         model=DEFAULT_GEMINI_MODEL,
         system_instruction=system_inst,
         input=prompt,
-        response_mime_type="application/json",
         store=False,
     )
     parsed = _extract_json_block(inter.output_text)

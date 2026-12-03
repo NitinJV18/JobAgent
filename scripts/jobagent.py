@@ -47,6 +47,7 @@ from drive_and_tracker import (  # noqa: E402
     attach_drive_links_from_uploads,
     git_sync_repo,
     load_tracker_rows,
+    prepare_google_sheet_sync,
     sync_tracker_with_gmail,
     upload_day_to_drive,
     upsert_tracker_jobs,
@@ -56,6 +57,7 @@ ROOT_DIR = SCRIPT_DIR.parent
 HISTORY_FILE = ROOT_DIR / "history" / "seen_jobs.json"
 TRACKER_CSV = ROOT_DIR / "tracker" / "applications.csv"
 OUTPUT_DIR = ROOT_DIR / "output"
+TRACKER_SHEET_URL = "https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit"
 
 
 def load_seen() -> dict[str, Any]:
@@ -545,6 +547,15 @@ def cmd_sync_tracker(args: argparse.Namespace) -> None:
     print(json.dumps(res, indent=2))
 
 
+def cmd_prepare_sheet_sync(args: argparse.Namespace) -> None:
+    date_str = args.date or dt.date.today().isoformat()
+    jobs = json.loads(Path(args.jobs_json).read_text(encoding="utf-8")) if args.jobs_json and Path(args.jobs_json).exists() else []
+    sheet_path = Path(args.sheet_json) if args.sheet_json else None
+    out_batch = Path(args.out_batch)
+    res = prepare_google_sheet_sync(TRACKER_CSV, sheet_path, jobs, date_str, out_batch)
+    print(json.dumps(res, indent=2))
+
+
 def cmd_git_sync(args: argparse.Namespace) -> None:
     msg = args.message or f"Daily JobAgent sync ({dt.date.today().isoformat()})"
     res = git_sync_repo(ROOT_DIR, msg)
@@ -751,9 +762,9 @@ def cmd_package_day(args: argparse.Namespace) -> None:
         </div>
         """
 
-    drive_cta = ""
+    drive_cta = f' &nbsp;&bull;&nbsp; <a href="{esc(TRACKER_SHEET_URL)}" style="color:#86efac;font-weight:700;">Open Live Tracker Sheet (Tick Off Applied) &rarr;</a>'
     if day_drive_url:
-        drive_cta = f' &nbsp;&bull;&nbsp; <a href="{esc(day_drive_url)}" style="color:#93c5fd;font-weight:600;">Open All PDFs in Google Drive &rarr;</a>'
+        drive_cta += f' &nbsp;&bull;&nbsp; <a href="{esc(day_drive_url)}" style="color:#93c5fd;font-weight:600;">All PDFs in Drive &rarr;</a>'
 
     email_html = f"""<!doctype html>
 <html>
@@ -867,6 +878,13 @@ def main() -> None:
     p_sync.add_argument("--gmail-json", default="")
     p_sync.add_argument("--out", default="")
     p_sync.set_defaults(func=cmd_sync_tracker)
+
+    p_sh = sub.add_parser("prepare-sheet-sync", help="Two-way sync between Google Sheets tracker and local CSV")
+    p_sh.add_argument("--date", default="")
+    p_sh.add_argument("--sheet-json", default="")
+    p_sh.add_argument("--jobs-json", default="")
+    p_sh.add_argument("--out-batch", required=True)
+    p_sh.set_defaults(func=cmd_prepare_sheet_sync)
 
     p_git = sub.add_parser("git-sync", help="Commit and push seen history & tracker CSV to GitHub")
     p_git.add_argument("--message", default="")

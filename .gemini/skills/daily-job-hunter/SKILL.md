@@ -70,7 +70,13 @@ If any role flags `ats_missing_truthful` keywords that genuinely belong on Nitin
    ```powershell
    python c:/Users/nitin/OneDrive/Desktop/JobAgent/scripts/jobagent.py record-jobs --file c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/daily_jobs.json --date YYYY-MM-DD
    ```
-3. Build `jobs_report.md`, phone-friendly `email_digest.html` (with Pipeline Pulse banner, Fit/Tier/ATS badges, direct Drive PDF links, 1-click LinkedIn Alumni links, and top-5 DMs), and the backup ZIP:
+3. **Two-Way Sync with the Live Google Sheet Tracker** (`1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg` — preserves every checkbox Nitin ticked manually, pulls ticked statuses back into `tracker/applications.csv`, appends ONLY brand-new daily jobs with fresh checkboxes & clickable links, and patches Gmail-detected interview/assessment/reply updates):
+   ```powershell
+   gsheets readonly read 1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg "Applications!A2:P1000" --json | Set-Content -Path "c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/sheet_existing.json" -Encoding UTF8
+   python c:/Users/nitin/OneDrive/Desktop/JobAgent/scripts/jobagent.py prepare-sheet-sync --date YYYY-MM-DD --sheet-json c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/sheet_existing.json --jobs-json c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/daily_jobs.json --out-batch c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/sheet_sync_batch.json
+   gsheets mutate batch 1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg -f c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/sheet_sync_batch.json
+   ```
+4. Build `jobs_report.md`, phone-friendly `email_digest.html` (with live Tracker Sheet link, Pipeline Pulse banner, Fit/Tier/ATS badges, direct Drive PDF links, 1-click LinkedIn Alumni links, and top-5 DMs), and the backup ZIP:
    ```powershell
    python c:/Users/nitin/OneDrive/Desktop/JobAgent/scripts/jobagent.py package-day --date YYYY-MM-DD --jobs-json c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/daily_jobs.json
    ```

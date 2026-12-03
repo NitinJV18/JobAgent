@@ -360,6 +360,149 @@ def sync_tracker_with_gmail(tracker_csv: Path, days: int = 30, gmail_json_path: 
     }
 
 
+def _hlink(url: str, label: str) -> str:
+    if not url:
+        return ""
+    safe_u = url.replace('"', '""')
+    safe_l = label.replace('"', '""')
+    return f'=HYPERLINK("{safe_u}", "{safe_l}")'
+
+
+def prepare_google_sheet_sync(
+    tracker_csv: Path,
+    sheet_read_json: Path | None,
+    jobs: list[dict[str, Any]],
+    date_str: str,
+    out_batch_path: Path,
+) -> dict[str, Any]:
+    """
+    Two-way sync between Google Sheets ('Applications' tab) and tracker/applications.csv.
+      1. Pulls any manually ticked 'Applied?' checkboxes (Col A = TRUE) or manual Status edits
+         from the Sheet back into tracker/applications.csv.
+      2. Builds a minimal gsheets mutate batch JSON that:
+         - Appends ONLY brand-new roles (deduped by Col P Apply URL) with FALSE checkboxes.
+         - Updates ONLY Col A/B/O on existing rows when Gmail sync detected a newer status.
+         Never overwrites user-ticked checkboxes.
+    """
+    existing_rows: list[list[Any]] = []
+    if sheet_read_json and sheet_read_json.exists():
+        raw_txt = sheet_read_json.read_text(encoding="utf-8-sig", errors="ignore").strip()
+        if raw_txt:
+            try:
+                parsed = json.loads(raw_txt)
+                if isinstance(parsed, list):
+                    existing_rows = parsed
+                elif isinstance(parsed, dict):
+                    existing_rows = parsed.get("values") or parsed.get("rows") or parsed.get("data") or []
+            except Exception:
+                pass
+
+    # Map existing sheet rows (row_num is 1-based; A2 is row 2)
+    sheet_by_url: dict[str, dict[str, Any]] = {}
+    for offset, r in enumerate(existing_rows):
+        if not isinstance(r, list) or len(r) < 4:
+            continue
+        row_num = offset + 2
+        applied_raw = str(r[0]).strip().upper() if len(r) > 0 else "FALSE"
+        applied_bool = applied_raw in ("TRUE", "YES", "1", "✓")
+        status_val = str(r[1]).strip() if len(r) > 1 else "To Apply"
+        url_key = str(r[15]).strip() if len(r) > 15 else ""
+        if url_key:
+            sheet_by_url[url_key] = {
+                "row_num": row_num,
+                "applied": applied_bool,
+                "status": status_val,
+                "last_email": str(r[14]).strip() if len(r) > 14 else "",
+            }
+
+    # 1. Pull manual ticks from Sheet -> tracker/applications.csv
+    csv_rows = load_tracker_rows(tracker_csv)
+    csv_by_url = {r.get("apply_url", "").strip(): r for r in csv_rows if r.get("apply_url")}
+    pulled_from_sheet = 0
+    for url_key, info in sheet_by_url.items():
+        cr = csv_by_url.get(url_key)
+        if not cr:
+            continue
+        changed = False
+        if info["applied"] and cr.get("status") in ("", "To Apply"):
+            cr["status"] = "Applied"
+            if not cr.get("date_applied"):
+                cr["date_applied"] = date_str
+            changed = True
+        if info["status"] and info["status"] != "To Apply" and info["status"] != cr.get("status"):
+            # Preserve manual status updates from Sheet unless Gmail found a higher-stage Interview/Offer
+            if cr.get("status") not in ("Interview", "Offer"):
+                cr["status"] = info["status"]
+                changed = True
+        if changed:
+            pulled_from_sheet += 1
+    if pulled_from_sheet:
+        save_tracker_rows(tracker_csv, csv_rows)
+
+    # 2. Build gsheets batch ops: append new jobs + patch Gmail-detected status updates
+    batch_ops: list[dict[str, Any]] = []
+    status_rank = {"To Apply": 0, "Applied": 1, "Assessment": 2, "Interview": 3, "Offer": 4, "Rejected": 2}
+    gmail_patched = 0
+
+    for url_key, info in sheet_by_url.items():
+        cr = csv_by_url.get(url_key)
+        if not cr:
+            continue
+        csv_status = cr.get("status") or "To Apply"
+        csv_email = cr.get("last_email_subject") or ""
+        rn = info["row_num"]
+        if csv_status != info["status"] and (csv_status == "Rejected" or status_rank.get(csv_status, 0) > status_rank.get(info["status"], 0)):
+            batch_ops.append({"op": "write", "range": f"Applications!B{rn}", "data": [[csv_status]]})
+            if not info["applied"] and csv_status in ("Applied", "Assessment", "Interview", "Offer", "Rejected"):
+                batch_ops.append({"op": "write", "range": f"Applications!A{rn}", "data": [[True]]})
+            gmail_patched += 1
+        if csv_email and csv_email != info["last_email"]:
+            batch_ops.append({"op": "write", "range": f"Applications!O{rn}", "data": [[csv_email]]})
+
+    new_rows: list[list[Any]] = []
+    for j in sorted(jobs, key=lambda x: float(x.get("match_score", 0)), reverse=True):
+        url = (j.get("url") or "").strip()
+        if not url or url in sheet_by_url:
+            continue
+        res_url = j.get("resume_drive_url") or ""
+        cl_url = j.get("cover_letter_drive_url") or ""
+        ats = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else ""
+        new_rows.append([
+            False,
+            "To Apply",
+            date_str,
+            j.get("company", ""),
+            j.get("title", ""),
+            _hlink(url, "Apply ->"),
+            _hlink(res_url, "Resume PDF") if res_url else "",
+            _hlink(cl_url, "Cover Letter PDF") if cl_url else "",
+            float(j.get("match_score", 0)),
+            j.get("tier", "Strong Fit"),
+            ats,
+            j.get("track", ""),
+            j.get("location", ""),
+            j.get("h1b_note", ""),
+            "",
+            url,
+        ])
+
+    if new_rows:
+        next_row = len(existing_rows) + 2
+        batch_ops.append({"op": "write", "range": f"Applications!A{next_row}", "data": new_rows})
+
+    out_batch_path.parent.mkdir(parents=True, exist_ok=True)
+    out_batch_path.write_text(json.dumps(batch_ops, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    return {
+        "existing_sheet_rows": len(sheet_by_url),
+        "pulled_ticks_to_csv": pulled_from_sheet,
+        "gmail_status_patches": gmail_patched,
+        "new_rows_to_append": len(new_rows),
+        "batch_ops_count": len(batch_ops),
+        "batch_file": str(out_batch_path.resolve()),
+    }
+
+
 def git_sync_repo(root_dir: Path, message: str) -> dict[str, Any]:
     """Commit and push tracked JobAgent state (history, tracker, code) to GitHub origin main."""
     add = _run_cli(["git", "add", "history/seen_jobs.json", "tracker/applications.csv"], timeout=20, cwd=root_dir)

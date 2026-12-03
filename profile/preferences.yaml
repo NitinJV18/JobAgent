@@ -1,0 +1,106 @@
+candidate:
+  name: "Nitin Jeremiah Vedanand"
+  email: "nitinjvedanand@gmail.com"
+  academic_email: "njvedana@ncsu.edu"
+  phone: "984-382-9995"
+  current_location: "Raleigh, NC"
+  linkedin: "https://www.linkedin.com/in/nitinjv/"
+  portfolio_url: "https://nitinjv18.github.io/pm-portfolio/"
+  graduation_date: "May 2027"
+  prior_experience_years: 4
+
+search_criteria:
+  freshness_window_hours: 24
+  locations:
+    - "United States (Anywhere — Remote, Hybrid, or Onsite)"
+  experience_levels:
+    - "New Grad (2027 / May 2027)"
+    - "Entry / Associate"
+    - "Mid-Level (2–5 years)"
+    - "Senior (where 4+ years + Master's qualifies)"
+  visa_sponsorship:
+    h1b_preferred: true
+    mandatory: false
+    note: "Highlight H-1B sponsorship if mentioned; avoid roles explicitly requiring US Citizenship / Security Clearance."
+  target_role_tracks:
+    - track: "Product Management"
+      titles:
+        - "Product Manager"
+        - "Associate Product Manager"
+        - "Technical Product Manager"
+        - "AI Product Manager"
+        - "Product Owner"
+        - "Product Operations Manager"
+    - track: "Program & Project Management"
+      titles:
+        - "Program Manager"
+        - "Technical Program Manager"
+        - "Project Manager"
+        - "Technical Project Manager"
+        - "IT Project Manager"
+        - "Release / Delivery Manager"
+    - track: "Business Analytics & Strategy"
+      titles:
+        - "Business Analyst"
+        - "Senior Business Analyst"
+        - "Business Analytics Manager"
+        - "Product Analyst"
+        - "Strategy & Operations Manager"
+        - "Business Operations (BizOps) Manager"
+    - track: "Supply Chain & Operations Management"
+      titles:
+        - "Supply Chain Manager"
+        - "Supply Chain Analyst"
+        - "Supply Chain Program Manager"
+        - "Operations Manager"
+        - "Operations Program Manager"
+        - "Product Lifecycle Management (PLM) Manager"
+        - "Logistics / Planning Manager"
+    - track: "Adjacent Management Roles"
+      titles:
+        - "Engineering Manager (Associate / Early Career)"
+        - "Chief of Staff"
+        - "Customer Success / Implementation Manager"
+        - "Management Rotational / Leadership Development Program (LDP)"
+        - "Solutions / Engagement Manager"
+  exclusions:
+    - "Explicitly requires US Citizenship or active Secret/Top Secret Security Clearance"
+    - "Unpaid internships or commission-only sales"
+    - "Purely senior executive roles requiring 10+ years of experience (VP/Director/SVP)"
+    - "Staffing agency spam / duplicate aggregator reposts without an identifiable hiring company"
+
+tailoring:
+  mode: "all_jobs_found"
+  output_format: "pdf"
+  resume_page_limit: 1
+  cover_letter_page_limit: 1
+  strict_truthfulness: true
+  rules:
+    - "NEVER fabricate experience, titles, employers, dates, degrees, certifications, or metrics."
+    - "Draw ONLY from profile/base_resume.md and profile/portfolio_summary.md (and profile/portfolio.json for exact case study details)."
+    - "Select the 3–4 most relevant portfolio case studies/projects for each specific job description."
+    - "Mirror the job description's keywords naturally across bullets, skills, and project selection."
+    - "Keep resume strictly to 1 crisp ATS-friendly page and cover letter to 1 crisp page."
+  cover_letter_style:
+    tone: "Human, witty, warm, and casual (reads like a sharp real person, never stiff corporate or robotic AI boilerplate)."
+    research_required: true
+    no_dashes: true
+    guidelines:
+      - "MANDATORY: Before writing a cover letter, run web research on the company's latest launches, news, strategy, and product bets, and reference concrete real details naturally."
+      - "STRICTLY NO DASHES anywhere in cover letter body text (no em dashes, no en dashes, no hyphens)."
+      - "Avoid cliches like 'I am thrilled to apply', 'I am writing to express my interest', or 'aligns seamlessly'."
+      - "Keep paragraphs punchy, conversational, confident, and grounded in real numbers from Nitin's experience and portfolio."
+
+github:
+  owner: "nitinjv18"
+  repo: "JobAgent"
+  visibility: "private"
+  auto_push_on_changes: true
+
+delivery:
+  schedule_cron: "CRON_TZ=America/New_York 0 9 * * *"
+  recipient_email: "nitinjvedanand@gmail.com"
+  local_output_root: "c:/Users/nitin/OneDrive/Desktop/JobAgent/output"
+  zip_all_pdfs: true
+  gmail_strategy: "send_or_draft_fallback"
+  note: "Send HTML digest email via Gmail CLI with attached ZIP of all tailored PDFs (or create a ready Gmail draft if unattended send is blocked by AGY_UNATTENDED). Also save full Markdown report and all PDFs locally."

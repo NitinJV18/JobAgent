@@ -1,0 +1,9 @@
+# Python & OS
+__pycache__/
+*.py[cod]
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Daily generated PDFs, ZIPs, and raw ATS scrape payloads (keep repo fast & clean)
+output/

@@ -347,13 +347,11 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 try:
                     popen_kwargs: dict = {"cwd": str(ROOT_DIR)}
                     if sys.platform == "win32":
-                        # Force SW_SHOWNORMAL so Chrome launched by Playwright is ALWAYS visible on desktop
-                        # even when loft_server.py was started from a hidden background runner!
                         si = subprocess.STARTUPINFO()
                         si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                         si.wShowWindow = 1  # SW_SHOWNORMAL
                         popen_kwargs["startupinfo"] = si
-                        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+                        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
                     subprocess.Popen(cmd, **popen_kwargs)
                 except Exception as exc:
                     emit_toby_state("idle", f"Couldn't launch Toby autofiller: {str(exc)[:80]}", progress=1.0)

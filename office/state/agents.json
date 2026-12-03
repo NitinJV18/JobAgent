@@ -10,13 +10,13 @@
       "accent": "#f472b6",
       "state": "idle",
       "animation": "sip_coffee",
-      "thought_bubble": "All caught up for now — 22 roles logged in your sheet. Ready whenever you want another scan.",
+      "thought_bubble": "All 22 roles are refreshed with new resumes, cover letters, and Drive links.",
       "progress": 1.0,
       "schedule": "Daily at 9:00 AM ET",
       "last_run_date": "2026-12-03",
       "metrics": {
-        "jobs_today": 15,
-        "pdfs_today": 30,
+        "jobs_today": 22,
+        "pdfs_today": 44,
         "bullseye_count": 3,
         "avg_ats_pct": 86,
         "total_tracked": 22,
@@ -25,7 +25,7 @@
       },
       "links": {
         "tracker_sheet": "https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit",
-        "drive_folder": "https://drive.google.com/drive/folders/14NaLsQABu2wlNVQvxHpQBRFDNjYwnKGs"
+        "drive_folder": "https://drive.google.com/drive/folders/1o0_OlJV0U2KmYW2hbEOoL-vJVWg_HgIn"
       },
       "recent_jobs": [
         {
@@ -37,8 +37,8 @@
           "ats_match_pct": 83,
           "location": "New York, NY",
           "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8439113",
-          "resume_drive_url": "https://drive.google.com/file/d/1A38kwXM3cdXGh31Qd8mBbFc0dn6FTn09/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1nV7OUAXDcR9d9k2u8OMTdNqq0RyvCm-D/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1Tpo7xw0NnBA_qLcmAOSfqOB5ckhWmYDf/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1TzWIswsAVBu_W-Ul17cOgavwFtekzCPL/view"
         },
         {
           "company": "DoorDash",
@@ -49,8 +49,8 @@
           "ats_match_pct": 67,
           "location": "San Francisco, CA; Seattle, WA; LA; Chicago; DC; NYC; Tempe",
           "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8439126",
-          "resume_drive_url": "https://drive.google.com/file/d/1X23tjdf5mj_wIZhnwnO-kx1gmT5m7MfF/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1LOhS7eYRLV4W12zktEPOHK95pMoW2nKV/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1Xl0G_VXaxcCX9_ZvpeZMigA-OKlDukJ7/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1No7G16AXdniAfKfncW0bPRzIMZvmNkWK/view"
         },
         {
           "company": "Datadog",
@@ -61,8 +61,8 @@
           "ats_match_pct": 83,
           "location": "New York, NY",
           "url": "https://careers.datadoghq.com/detail/8438412/?gh_jid=8438412",
-          "resume_drive_url": "https://drive.google.com/file/d/1m5dP0v1IJ8o-z8-zlGeCvvCW5ToIOvoI/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1H3uTh8zIKl0XiTwCIgTNIparplqWgtL_/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1Wb0_cBdUQGpOgj6qptI3oXP8o85A89J7/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1VMuN0jznV1CoTlu3lrCtzLsokATzgXWr/view"
         },
         {
           "company": "Dropbox",
@@ -73,8 +73,8 @@
           "ats_match_pct": 100,
           "location": "Remote - US: Select locations",
           "url": "https://jobs.dropbox.com/listing/8386762?gh_jid=8386762",
-          "resume_drive_url": "https://drive.google.com/file/d/1-Khf58yJWNJk9-8satYoRyRAVTuT3V58/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/17cm9-VU-KsBLZCzlpM3pf8w9acrwzUZO/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1aT54HpIJ4dg7P6YofryfT-0QMEzBLuHf/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1h-V3HqerQ895RPKaC--83j9NXvQM1z_O/view"
         },
         {
           "company": "Dropbox",
@@ -85,8 +85,8 @@
           "ats_match_pct": 100,
           "location": "Remote - US: Select locations",
           "url": "https://jobs.dropbox.com/listing/8381092?gh_jid=8381092",
-          "resume_drive_url": "https://drive.google.com/file/d/1-Khf58yJWNJk9-8satYoRyRAVTuT3V58/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/17cm9-VU-KsBLZCzlpM3pf8w9acrwzUZO/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1VtV2dos5j12klwt67rntOqC34xYTLCXH/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/11OONcdwBghkpfjMUKv48s0mjvWOrH7l1/view"
         },
         {
           "company": "OpenAI",
@@ -97,8 +97,8 @@
           "ats_match_pct": 100,
           "location": "San Francisco, CA | Mountain View, CA",
           "url": "https://jobs.ashbyhq.com/openai/00fdad34-20a7-4e8c-9471-afba29ebcbc4",
-          "resume_drive_url": "https://drive.google.com/file/d/1x8WherlhRcS6ZToCR4PtQB84RYmhzC9t/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1x-gVrTxa5BNN2cLxh58p4TAKhqa2aA5b/view"
+          "resume_drive_url": "https://drive.google.com/file/d/118gd243jCHUZaXJ89AHZaqtjqXntPDOD/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1HvBxlel5ntgySOCEaOnMFYQ6n39AlgDf/view"
         },
         {
           "company": "DoorDash",
@@ -109,8 +109,8 @@
           "ats_match_pct": 88,
           "location": "Tempe, AZ (Hybrid)",
           "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8441440",
-          "resume_drive_url": "https://drive.google.com/file/d/1wYdYbq08QO-1_UXqg0RZvQWkOjxr2tB9/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1m_gP8c3O3SurbG5IPpWL7CNkvyCfkiRy/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1luZyUcO7uuFTincBcDS_92aTxq3iAxOL/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1jWbvR_m_m1wcMwIxKywqAWB8LD9zxo5D/view"
         },
         {
           "company": "Fivetran",
@@ -121,8 +121,8 @@
           "ats_match_pct": 100,
           "location": "Oakland, CA (Hybrid)",
           "url": "https://www.fivetran.com/careers/job?gh_jid=8217411003",
-          "resume_drive_url": "https://drive.google.com/file/d/1gGhbRmBg1RxzrKJ5rI-ePVuxJSPU8W02/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1eJpIwshTwe3RcpQMM0P2UkkOcpJ5yLhj/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1mBvYioLdWLGR5LYlHwhebsuJuFfL2USQ/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1ahkiz0sPqm9G1fSfME2-w1pTM2-6zYQ9/view"
         },
         {
           "company": "OpenAI",
@@ -133,8 +133,8 @@
           "ats_match_pct": 100,
           "location": "Washington, DC (Hybrid)",
           "url": "https://jobs.ashbyhq.com/openai/0ccaa00d-3255-4ec1-b29b-14a3d48f5fa4",
-          "resume_drive_url": "https://drive.google.com/file/d/1cXW8YS6aN6lZiHxQ2rc7GHMQ9_YUV4re/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1v90RelAXMrmIyZF1YUmw_C0lut9-vpW-/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1P-hK8AAHF36bmarfwFGJKsi0oeZAegps/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1_1QYPQebsEO3__bfuRaWGd7rfyRSD0YL/view"
         },
         {
           "company": "Duolingo",
@@ -145,8 +145,8 @@
           "ats_match_pct": 67,
           "location": "New York, NY; Pittsburgh, PA",
           "url": "https://careers.duolingo.com/jobs/8962987002?gh_jid=8962987002",
-          "resume_drive_url": "https://drive.google.com/file/d/1WOHGSvcwefmbE46OnGPX-17A30ELLqMZ/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1bSZ5WnxqunnhoCPdvGSajuhcaLNXCJjT/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1Fg8I-SF-trLnC3cQ874ybXs1q3SMnmN0/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1G6MfLE58Kzj_DyvO4yT4GquwZZ4VV-pi/view"
         },
         {
           "company": "Toast",
@@ -157,8 +157,8 @@
           "ats_match_pct": 100,
           "location": "Remote, US (East Coast)",
           "url": "https://careers.toasttab.com/jobs?gh_jid=8397045",
-          "resume_drive_url": "https://drive.google.com/file/d/1GpDZjtL541Lr9vKP2NXqGXJ3ZAKQoB8L/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/155VXso-qkVa9c4nfYM9FJz1i92r-vJXW/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1b2hL-3MCyTRHMd4p0XquB7Paqk9PSIV1/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1O1s6JrMAOLIJJq2M6TL-zur1g1CQrhMo/view"
         },
         {
           "company": "OpenAI",
@@ -169,8 +169,8 @@
           "ats_match_pct": 75,
           "location": "San Francisco, CA | New York City, NY | Seattle, WA",
           "url": "https://jobs.ashbyhq.com/openai/4ae7ed16-0ef3-4e64-bf90-fc7421ba3a3d",
-          "resume_drive_url": "https://drive.google.com/file/d/1r9M8u6Gie6f0-s7RJwD1_INLqyYNZATH/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1LiC6ieVM6R_ya26c8HRho27TmgvpjDrE/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1Rv5Wy8HqDxUdx8R2UpwmgMEvWfonwc8z/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1xMdY_zpuDz96s0V-UhPR2dE_-mWU3BTm/view"
         },
         {
           "company": "Anthropic",
@@ -181,8 +181,8 @@
           "ats_match_pct": 50,
           "location": "San Francisco, CA",
           "url": "https://job-boards.greenhouse.io/anthropic/jobs/5497737008",
-          "resume_drive_url": "https://drive.google.com/file/d/1MrUJTHPiWifqI1wp0IaTDFnknSHB_DnV/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1G0vCRZzmuOxNcE_kgj1yystYofyaK3_S/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1X8uoe8YMUpOo_lbgJ9HRrOdbjIoY9_6h/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1yygNQOWwwirQwk8FV8Nnsz8Biy5V5ktS/view"
         },
         {
           "company": "Reddit",
@@ -193,8 +193,8 @@
           "ats_match_pct": 80,
           "location": "San Francisco, CA (Full-time telecommuting option)",
           "url": "https://job-boards.greenhouse.io/reddit/jobs/8433854",
-          "resume_drive_url": "https://drive.google.com/file/d/1Bwew2QI5uwoOSru19t1hSX9Du5sklMsn/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/1cyJ_1YXqalHCRhHNJozT7nxZm3WOOJ_N/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1vvLX0aP7uKYRDQ7itUJuqyAeqAmwDFiB/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1QeSVMemueBP_7A6hwFgOs5ikCA0_p7Mj/view"
         },
         {
           "company": "Toast",
@@ -205,8 +205,68 @@
           "ats_match_pct": 100,
           "location": "Boston, MA (Hybrid)",
           "url": "https://careers.toasttab.com/jobs?gh_jid=8414848",
-          "resume_drive_url": "https://drive.google.com/file/d/19xuvd-vtPYt8aKbBVEb6rpdx7G0Zl0RK/view",
-          "cover_letter_drive_url": "https://drive.google.com/file/d/18gbwTxGjXpr7x8kQGjoioc3qHPrl8UiB/view"
+          "resume_drive_url": "https://drive.google.com/file/d/1qYsvLWB7AnOg4xUv8UU0EI1DGkTcxeuU/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1ADYOZXsXjrG9IAUgkvEuP1CvvWy_gjcv/view"
+        },
+        {
+          "company": "TikTok",
+          "title": "AI Data Strategy Program Manager Graduate - AI Data Service and Operations",
+          "track": "Program & Project Management",
+          "tier": "Bullseye Fit",
+          "match_score": 9.4,
+          "ats_match_pct": 100,
+          "location": "San Jose, CA",
+          "url": "https://lifeattiktok.com/search/7714311398222809397",
+          "resume_drive_url": "https://drive.google.com/file/d/1WfTg-L9T6QPda_g5T2u7itfbuJU5BdsM/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1rBjAFE_jZ_i1MKqQEEoMnD_9As4yLnqh/view"
+        },
+        {
+          "company": "Experian",
+          "title": "Product Manager, Healthcare Platforms & Integrations",
+          "track": "Product Management",
+          "tier": "Strong Fit",
+          "match_score": 8.7,
+          "ats_match_pct": 88,
+          "location": "United States, UNITED STATES, us (Remote)",
+          "url": "https://jobs.smartrecruiters.com/Experian/744000164907409-product-manager-healthcare-platforms-integrations",
+          "resume_drive_url": "https://drive.google.com/file/d/1BGW6mndaj24tRFQ3TCG0PcQrDUfww95w/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/11cafnm6HKiTp0QE_0P1621G2lRcmjBjR/view"
+        },
+        {
+          "company": "Flexport",
+          "title": "Customs Brokerage Solutions Manager",
+          "track": "Supply Chain & Operations Management",
+          "tier": "Bullseye Fit",
+          "match_score": 8.1,
+          "ats_match_pct": 71,
+          "location": "Bellevue, Washington, United States",
+          "url": "https://job-boards.greenhouse.io/flexport/jobs/8435667",
+          "resume_drive_url": "https://drive.google.com/file/d/1-bWXzD_ogaWrLHVDNbEm_3SrXDrEvaoO/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1R4-C0PXWHgiC2OBx72i3-wA2_VxEDtgt/view"
+        },
+        {
+          "company": "Flexport",
+          "title": "Customs Brokerage Solutions Manager",
+          "track": "Supply Chain & Operations Management",
+          "tier": "Bullseye Fit",
+          "match_score": 8.1,
+          "ats_match_pct": 86,
+          "location": "Chicago, Illinois, United States",
+          "url": "https://job-boards.greenhouse.io/flexport/jobs/8435658",
+          "resume_drive_url": "https://drive.google.com/file/d/1nJ4DbC1WoEqFHmM7rXlzTvO1at07KuyC/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1ON2qDYliTEHS-hfe2ldVMSw6lnGVi2kV/view"
+        },
+        {
+          "company": "Flexport",
+          "title": "Customs Brokerage Solutions Manager",
+          "track": "Supply Chain & Operations Management",
+          "tier": "Bullseye Fit",
+          "match_score": 8.1,
+          "ats_match_pct": 86,
+          "location": "Atlanta, Georgia, United States",
+          "url": "https://job-boards.greenhouse.io/flexport/jobs/8399578",
+          "resume_drive_url": "https://drive.google.com/file/d/1Dj9qDWrWCCh8j7EfXes1gxO1tczqEDad/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1WJ2JGnrNmD9qwoPZsn1a5hiOB0-csOUt/view"
         }
       ],
       "activity_log": [
@@ -231,19 +291,19 @@
       "accent": "#10b981",
       "state": "idle",
       "animation": "sip_coffee",
-      "thought_bubble": "Found 15 unticked roles in Lauren's sheet. Ready whenever you want me to start!",
+      "thought_bubble": "All 22 refreshed resumes and cover letters are ready in Lauren's sheet!",
       "progress": 1.0,
       "schedule": "On-Demand Copilot",
       "current_job": "",
       "metrics": {
-        "queue_count": 15,
+        "queue_count": 22,
         "prepped_today": 0,
         "waiting_on_you": 0,
         "submitted_total": 0
       },
       "links": {
         "tracker_sheet": "https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit",
-        "drive_folder": "https://drive.google.com/drive/folders/1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q"
+        "drive_folder": "https://drive.google.com/drive/folders/1o0_OlJV0U2KmYW2hbEOoL-vJVWg_HgIn"
       },
       "queue_preview": [
         {
@@ -255,8 +315,8 @@
           "ats_match_pct": "83%",
           "location": "New York, NY",
           "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8439113",
-          "resume_url": "https://drive.google.com/file/d/1A38kwXM3cdXGh31Qd8mBbFc0dn6FTn09/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1nV7OUAXDcR9d9k2u8OMTdNqq0RyvCm-D/view"
+          "resume_url": "https://drive.google.com/file/d/1Tpo7xw0NnBA_qLcmAOSfqOB5ckhWmYDf/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1TzWIswsAVBu_W-Ul17cOgavwFtekzCPL/view"
         },
         {
           "row": 3,
@@ -267,8 +327,8 @@
           "ats_match_pct": "67%",
           "location": "San Francisco, CA; Seattle, WA; LA; Chicago; DC; NYC; Tempe",
           "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8439126",
-          "resume_url": "https://drive.google.com/file/d/1X23tjdf5mj_wIZhnwnO-kx1gmT5m7MfF/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1LOhS7eYRLV4W12zktEPOHK95pMoW2nKV/view"
+          "resume_url": "https://drive.google.com/file/d/1Xl0G_VXaxcCX9_ZvpeZMigA-OKlDukJ7/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1No7G16AXdniAfKfncW0bPRzIMZvmNkWK/view"
         },
         {
           "row": 4,
@@ -279,8 +339,8 @@
           "ats_match_pct": "83%",
           "location": "New York, NY",
           "url": "https://careers.datadoghq.com/detail/8438412/?gh_jid=8438412",
-          "resume_url": "https://drive.google.com/file/d/1m5dP0v1IJ8o-z8-zlGeCvvCW5ToIOvoI/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1H3uTh8zIKl0XiTwCIgTNIparplqWgtL_/view"
+          "resume_url": "https://drive.google.com/file/d/1Wb0_cBdUQGpOgj6qptI3oXP8o85A89J7/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1VMuN0jznV1CoTlu3lrCtzLsokATzgXWr/view"
         },
         {
           "row": 5,
@@ -291,8 +351,8 @@
           "ats_match_pct": "100%",
           "location": "Remote - US: Select locations",
           "url": "https://jobs.dropbox.com/listing/8386762?gh_jid=8386762",
-          "resume_url": "https://drive.google.com/file/d/1-Khf58yJWNJk9-8satYoRyRAVTuT3V58/view",
-          "cover_letter_url": "https://drive.google.com/file/d/17cm9-VU-KsBLZCzlpM3pf8w9acrwzUZO/view"
+          "resume_url": "https://drive.google.com/file/d/1aT54HpIJ4dg7P6YofryfT-0QMEzBLuHf/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1h-V3HqerQ895RPKaC--83j9NXvQM1z_O/view"
         },
         {
           "row": 6,
@@ -303,20 +363,20 @@
           "ats_match_pct": "100%",
           "location": "Remote - US: Select locations",
           "url": "https://jobs.dropbox.com/listing/8381092?gh_jid=8381092",
-          "resume_url": "https://drive.google.com/file/d/1-Khf58yJWNJk9-8satYoRyRAVTuT3V58/view",
-          "cover_letter_url": "https://drive.google.com/file/d/17cm9-VU-KsBLZCzlpM3pf8w9acrwzUZO/view"
+          "resume_url": "https://drive.google.com/file/d/1VtV2dos5j12klwt67rntOqC34xYTLCXH/view",
+          "cover_letter_url": "https://drive.google.com/file/d/11OONcdwBghkpfjMUKv48s0mjvWOrH7l1/view"
         },
         {
           "row": 7,
           "company": "OpenAI",
           "title": "Product Manager, Ads Format",
-          "match_score": "9.0",
+          "match_score": "9",
           "tier": "Strong Fit",
           "ats_match_pct": "100%",
           "location": "San Francisco, CA | Mountain View, CA",
           "url": "https://jobs.ashbyhq.com/openai/00fdad34-20a7-4e8c-9471-afba29ebcbc4",
-          "resume_url": "https://drive.google.com/file/d/1x8WherlhRcS6ZToCR4PtQB84RYmhzC9t/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1x-gVrTxa5BNN2cLxh58p4TAKhqa2aA5b/view"
+          "resume_url": "https://drive.google.com/file/d/118gd243jCHUZaXJ89AHZaqtjqXntPDOD/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1HvBxlel5ntgySOCEaOnMFYQ6n39AlgDf/view"
         },
         {
           "row": 8,
@@ -327,8 +387,8 @@
           "ats_match_pct": "88%",
           "location": "Tempe, AZ (Hybrid)",
           "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8441440",
-          "resume_url": "https://drive.google.com/file/d/1wYdYbq08QO-1_UXqg0RZvQWkOjxr2tB9/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1m_gP8c3O3SurbG5IPpWL7CNkvyCfkiRy/view"
+          "resume_url": "https://drive.google.com/file/d/1luZyUcO7uuFTincBcDS_92aTxq3iAxOL/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1jWbvR_m_m1wcMwIxKywqAWB8LD9zxo5D/view"
         },
         {
           "row": 9,
@@ -339,8 +399,8 @@
           "ats_match_pct": "100%",
           "location": "Oakland, CA (Hybrid)",
           "url": "https://www.fivetran.com/careers/job?gh_jid=8217411003",
-          "resume_url": "https://drive.google.com/file/d/1gGhbRmBg1RxzrKJ5rI-ePVuxJSPU8W02/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1eJpIwshTwe3RcpQMM0P2UkkOcpJ5yLhj/view"
+          "resume_url": "https://drive.google.com/file/d/1mBvYioLdWLGR5LYlHwhebsuJuFfL2USQ/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1ahkiz0sPqm9G1fSfME2-w1pTM2-6zYQ9/view"
         },
         {
           "row": 10,
@@ -351,8 +411,8 @@
           "ats_match_pct": "100%",
           "location": "Washington, DC (Hybrid)",
           "url": "https://jobs.ashbyhq.com/openai/0ccaa00d-3255-4ec1-b29b-14a3d48f5fa4",
-          "resume_url": "https://drive.google.com/file/d/1cXW8YS6aN6lZiHxQ2rc7GHMQ9_YUV4re/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1v90RelAXMrmIyZF1YUmw_C0lut9-vpW-/view"
+          "resume_url": "https://drive.google.com/file/d/1P-hK8AAHF36bmarfwFGJKsi0oeZAegps/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1_1QYPQebsEO3__bfuRaWGd7rfyRSD0YL/view"
         },
         {
           "row": 11,
@@ -363,8 +423,8 @@
           "ats_match_pct": "67%",
           "location": "New York, NY; Pittsburgh, PA",
           "url": "https://careers.duolingo.com/jobs/8962987002?gh_jid=8962987002",
-          "resume_url": "https://drive.google.com/file/d/1WOHGSvcwefmbE46OnGPX-17A30ELLqMZ/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1bSZ5WnxqunnhoCPdvGSajuhcaLNXCJjT/view"
+          "resume_url": "https://drive.google.com/file/d/1Fg8I-SF-trLnC3cQ874ybXs1q3SMnmN0/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1G6MfLE58Kzj_DyvO4yT4GquwZZ4VV-pi/view"
         },
         {
           "row": 12,
@@ -375,8 +435,8 @@
           "ats_match_pct": "100%",
           "location": "Remote, US (East Coast)",
           "url": "https://careers.toasttab.com/jobs?gh_jid=8397045",
-          "resume_url": "https://drive.google.com/file/d/1GpDZjtL541Lr9vKP2NXqGXJ3ZAKQoB8L/view",
-          "cover_letter_url": "https://drive.google.com/file/d/155VXso-qkVa9c4nfYM9FJz1i92r-vJXW/view"
+          "resume_url": "https://drive.google.com/file/d/1b2hL-3MCyTRHMd4p0XquB7Paqk9PSIV1/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1O1s6JrMAOLIJJq2M6TL-zur1g1CQrhMo/view"
         },
         {
           "row": 13,
@@ -387,8 +447,8 @@
           "ats_match_pct": "75%",
           "location": "San Francisco, CA | New York City, NY | Seattle, WA",
           "url": "https://jobs.ashbyhq.com/openai/4ae7ed16-0ef3-4e64-bf90-fc7421ba3a3d",
-          "resume_url": "https://drive.google.com/file/d/1r9M8u6Gie6f0-s7RJwD1_INLqyYNZATH/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1LiC6ieVM6R_ya26c8HRho27TmgvpjDrE/view"
+          "resume_url": "https://drive.google.com/file/d/1Rv5Wy8HqDxUdx8R2UpwmgMEvWfonwc8z/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1xMdY_zpuDz96s0V-UhPR2dE_-mWU3BTm/view"
         },
         {
           "row": 14,
@@ -399,8 +459,8 @@
           "ats_match_pct": "50%",
           "location": "San Francisco, CA",
           "url": "https://job-boards.greenhouse.io/anthropic/jobs/5497737008",
-          "resume_url": "https://drive.google.com/file/d/1MrUJTHPiWifqI1wp0IaTDFnknSHB_DnV/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1G0vCRZzmuOxNcE_kgj1yystYofyaK3_S/view"
+          "resume_url": "https://drive.google.com/file/d/1X8uoe8YMUpOo_lbgJ9HRrOdbjIoY9_6h/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1yygNQOWwwirQwk8FV8Nnsz8Biy5V5ktS/view"
         },
         {
           "row": 15,
@@ -411,20 +471,20 @@
           "ats_match_pct": "80%",
           "location": "San Francisco, CA (Full-time telecommuting option)",
           "url": "https://job-boards.greenhouse.io/reddit/jobs/8433854",
-          "resume_url": "https://drive.google.com/file/d/1Bwew2QI5uwoOSru19t1hSX9Du5sklMsn/view",
-          "cover_letter_url": "https://drive.google.com/file/d/1cyJ_1YXqalHCRhHNJozT7nxZm3WOOJ_N/view"
+          "resume_url": "https://drive.google.com/file/d/1vvLX0aP7uKYRDQ7itUJuqyAeqAmwDFiB/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1QeSVMemueBP_7A6hwFgOs5ikCA0_p7Mj/view"
         },
         {
           "row": 16,
           "company": "Toast",
           "title": "Senior Program Manager, Talent Operations",
-          "match_score": "8.0",
+          "match_score": "8",
           "tier": "Smart Stretch",
           "ats_match_pct": "100%",
           "location": "Boston, MA (Hybrid)",
           "url": "https://careers.toasttab.com/jobs?gh_jid=8414848",
-          "resume_url": "https://drive.google.com/file/d/19xuvd-vtPYt8aKbBVEb6rpdx7G0Zl0RK/view",
-          "cover_letter_url": "https://drive.google.com/file/d/18gbwTxGjXpr7x8kQGjoioc3qHPrl8UiB/view"
+          "resume_url": "https://drive.google.com/file/d/1qYsvLWB7AnOg4xUv8UU0EI1DGkTcxeuU/view",
+          "cover_letter_url": "https://drive.google.com/file/d/1ADYOZXsXjrG9IAUgkvEuP1CvvWy_gjcv/view"
         }
       ],
       "activity_log": [

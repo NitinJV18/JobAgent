@@ -196,6 +196,21 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
+        if self.path.startswith("/pdfs/"):
+            rel_raw = self.path[len("/pdfs/"):].split("?", 1)[0].lstrip("/")
+            pdf_root = (ROOT_DIR / "output").resolve()
+            target = (pdf_root / rel_raw).resolve()
+            if str(target).startswith(str(pdf_root)) and target.is_file() and target.suffix.lower() in (".pdf", ".zip"):
+                data = target.read_bytes()
+                ctype = "application/pdf" if target.suffix.lower() == ".pdf" else "application/zip"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self._send_json(404, {"error": "PDF not found"})
+            return
         if self.path.startswith("/api/health"):
             engine, missing = detect_engine()
             is_render = bool(os.environ.get("RENDER", "").strip() or os.environ.get("PORT", "").strip())

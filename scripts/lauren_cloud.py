@@ -384,94 +384,119 @@ def _sync_google_workspace_service_account(
     drive = build("drive", "v3", credentials=creds, cache_discovery=False)
     sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
 
-    # 1. Find or create YYYY-MM-DD subfolder under JobAgent root
-    q = (
-        f"name = '{date_str}' and mimeType = 'application/vnd.google-apps.folder' "
-        f"and '{DEFAULT_DRIVE_ROOT_ID}' in parents and trashed = false"
-    )
-    found = drive.files().list(q=q, fields="files(id,name)").execute().get("files", [])
-    if found:
-        day_folder_id = found[0]["id"]
-    else:
-        meta = {
-            "name": date_str,
-            "mimeType": "application/vnd.google-apps.folder",
-            "parents": [DEFAULT_DRIVE_ROOT_ID],
-        }
-        day_folder_id = drive.files().create(body=meta, fields="id").execute()["id"]
-
-    day_folder_url = f"https://drive.google.com/drive/folders/{day_folder_id}"
-
-    # 2. Upload all PDFs
+    # 1. Try uploading PDFs to Google Drive; if Service Account has 0GB Drive quota
+    # (Google's standard rule for personal My Drive), fall back gracefully to direct HTTPS links
+    # served right from Render (/pdfs/...) AND still proceed to update the Live Google Sheet!
+    public_base = os.environ.get("PUBLIC_LOFT_URL", "https://jobagent-inj9.onrender.com").rstrip("/")
+    day_folder_url = f"https://drive.google.com/drive/folders/{DEFAULT_DRIVE_ROOT_ID}"
     uploaded = 0
-    for j in jobs:
-        j["drive_folder_url"] = day_folder_url
-        for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
-            p = j.get(key)
-            if not p or not Path(p).exists():
-                continue
-            fname = Path(p).name
-            media = MediaFileUpload(p, mimetype="application/pdf", resumable=False)
-            fobj = drive.files().create(
-                body={"name": fname, "parents": [day_folder_id]},
-                media_body=media,
-                fields="id",
-            ).execute()
-            j[url_key] = f"https://drive.google.com/file/d/{fobj['id']}/view"
-            uploaded += 1
+    drive_note = "ok"
 
-    # 3. Append ONLY brand-new roles to Live Google Sheet Tracker (preserving every ticked checkbox!)
-    existing_resp = sheets.spreadsheets().values().get(
-        spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
-        range="Applications!A2:P1000",
-    ).execute()
-    existing_rows = existing_resp.get("values", [])
-    existing_urls = {str(r[15]).strip() for r in existing_rows if len(r) > 15 and r[15]}
+    try:
+        q = (
+            f"name = '{date_str}' and mimeType = 'application/vnd.google-apps.folder' "
+            f"and '{DEFAULT_DRIVE_ROOT_ID}' in parents and trashed = false"
+        )
+        found = drive.files().list(q=q, fields="files(id,name)").execute().get("files", [])
+        if found:
+            day_folder_id = found[0]["id"]
+        else:
+            meta = {
+                "name": date_str,
+                "mimeType": "application/vnd.google-apps.folder",
+                "parents": [DEFAULT_DRIVE_ROOT_ID],
+            }
+            day_folder_id = drive.files().create(body=meta, fields="id").execute()["id"]
 
-    def _hl(url: str, label: str) -> str:
-        if not url:
-            return ""
-        return f'=HYPERLINK("{url.replace(chr(34), chr(34)*2)}", "{label}")'
+        day_folder_url = f"https://drive.google.com/drive/folders/{day_folder_id}"
 
-    new_rows = []
-    for j in sorted(jobs, key=lambda x: float(x.get("match_score", 0)), reverse=True):
-        url = (j.get("url") or "").strip()
-        if not url or url in existing_urls:
-            continue
-        ats = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else ""
-        new_rows.append([
-            False,
-            "To Apply",
-            date_str,
-            j.get("company", ""),
-            j.get("title", ""),
-            _hl(url, "Apply ->"),
-            _hl(j.get("resume_drive_url", ""), "Resume PDF"),
-            _hl(j.get("cover_letter_drive_url", ""), "Cover Letter PDF"),
-            float(j.get("match_score", 0)),
-            j.get("tier", "Strong Fit"),
-            ats,
-            j.get("track", ""),
-            j.get("location", ""),
-            j.get("h1b_note", ""),
-            "",
-            url,
-        ])
+        for j in jobs:
+            j["drive_folder_url"] = day_folder_url
+            for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
+                p = j.get(key)
+                if not p or not Path(p).exists():
+                    continue
+                fname = Path(p).name
+                media = MediaFileUpload(p, mimetype="application/pdf", resumable=False)
+                fobj = drive.files().create(
+                    body={"name": fname, "parents": [day_folder_id]},
+                    media_body=media,
+                    fields="id",
+                ).execute()
+                j[url_key] = f"https://drive.google.com/file/d/{fobj['id']}/view"
+                uploaded += 1
+    except Exception as drive_exc:
+        drive_note = f"Drive upload skipped ({str(drive_exc)[:120]}); serving PDFs directly from Render + ZIP attachment"
+        _log(drive_note)
+        for j in jobs:
+            j["drive_folder_url"] = day_folder_url
+            for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
+                p = j.get(key)
+                if p and Path(p).exists():
+                    rel = Path(p).resolve().relative_to(OUTPUT_DIR.resolve()).as_posix()
+                    j[url_key] = f"{public_base}/pdfs/{rel}"
 
-    if new_rows:
-        next_row = len(existing_rows) + 2
-        sheets.spreadsheets().values().update(
+    # 2. Always sync Live Google Sheet Tracker (Sheets API uses zero Drive storage quota!)
+    sheet_appended = 0
+    sheet_note = "ok"
+    try:
+        existing_resp = sheets.spreadsheets().values().get(
             spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
-            range=f"Applications!A{next_row}",
-            valueInputOption="USER_ENTERED",
-            body={"values": new_rows},
+            range="Applications!A2:P1000",
         ).execute()
+        existing_rows = existing_resp.get("values", [])
+        existing_urls = {str(r[15]).strip() for r in existing_rows if len(r) > 15 and r[15]}
+
+        def _hl(url: str, label: str) -> str:
+            if not url:
+                return ""
+            return f'=HYPERLINK("{url.replace(chr(34), chr(34)*2)}", "{label}")'
+
+        new_rows = []
+        for j in sorted(jobs, key=lambda x: float(x.get("match_score", 0)), reverse=True):
+            url = (j.get("url") or "").strip()
+            if not url or url in existing_urls:
+                continue
+            ats = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else ""
+            new_rows.append([
+                False,
+                "To Apply",
+                date_str,
+                j.get("company", ""),
+                j.get("title", ""),
+                _hl(url, "Apply ->"),
+                _hl(j.get("resume_drive_url", ""), "Resume PDF"),
+                _hl(j.get("cover_letter_drive_url", ""), "Cover Letter PDF"),
+                float(j.get("match_score", 0)),
+                j.get("tier", "Strong Fit"),
+                ats,
+                j.get("track", ""),
+                j.get("location", ""),
+                j.get("h1b_note", ""),
+                "",
+                url,
+            ])
+
+        if new_rows:
+            next_row = len(existing_rows) + 2
+            sheets.spreadsheets().values().update(
+                spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
+                range=f"Applications!A{next_row}",
+                valueInputOption="USER_ENTERED",
+                body={"values": new_rows},
+            ).execute()
+            sheet_appended = len(new_rows)
+    except Exception as sh_exc:
+        sheet_note = f"Sheets sync warning: {str(sh_exc)[:140]}"
+        _log(sheet_note)
 
     return {
         "enabled": True,
         "drive_folder_url": day_folder_url,
         "uploaded_pdfs": uploaded,
-        "sheet_rows_appended": len(new_rows),
+        "drive_note": drive_note,
+        "sheet_rows_appended": sheet_appended,
+        "sheet_note": sheet_note,
     }
 
 

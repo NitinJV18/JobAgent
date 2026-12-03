@@ -446,6 +446,12 @@ def _sync_google_workspace_service_account(
         ).execute()
         existing_rows = existing_resp.get("values", [])
         existing_urls = {str(r[15]).strip() for r in existing_rows if len(r) > 15 and r[15]}
+        # Find the last row with an actual job (Company in Col D or URL in Col P)
+        # so pre-formatted FALSE checkboxes in A17:A500 never push new rows down to row 501!
+        last_filled_row = 1
+        for idx_r, r in enumerate(existing_rows, start=2):
+            if (len(r) > 3 and str(r[3]).strip()) or (len(r) > 15 and str(r[15]).strip()):
+                last_filled_row = idx_r
 
         def _hl(url: str, label: str) -> str:
             if not url:
@@ -478,7 +484,7 @@ def _sync_google_workspace_service_account(
             ])
 
         if new_rows:
-            next_row = len(existing_rows) + 2
+            next_row = last_filled_row + 1
             sheets.spreadsheets().values().update(
                 spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
                 range=f"Applications!A{next_row}",

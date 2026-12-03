@@ -487,7 +487,11 @@ def prepare_google_sheet_sync(
         ])
 
     if new_rows:
-        next_row = len(existing_rows) + 2
+        last_filled_row = 1
+        for idx_r, r in enumerate(existing_rows, start=2):
+            if isinstance(r, list) and ((len(r) > 3 and str(r[3]).strip()) or (len(r) > 15 and str(r[15]).strip())):
+                last_filled_row = idx_r
+        next_row = last_filled_row + 1
         batch_ops.append({"op": "write", "range": f"Applications!A{next_row}", "data": new_rows})
 
     out_batch_path.parent.mkdir(parents=True, exist_ok=True)

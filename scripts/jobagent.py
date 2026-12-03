@@ -57,8 +57,34 @@ from telemetry import emit_lauren_state  # noqa: E402
 ROOT_DIR = SCRIPT_DIR.parent
 HISTORY_FILE = ROOT_DIR / "history" / "seen_jobs.json"
 TRACKER_CSV = ROOT_DIR / "tracker" / "applications.csv"
+PROJECT_URLS_FILE = ROOT_DIR / "profile" / "project_urls.json"
 OUTPUT_DIR = ROOT_DIR / "output"
 TRACKER_SHEET_URL = "https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit"
+
+
+def _load_project_url_entries() -> list[dict[str, Any]]:
+    if not PROJECT_URLS_FILE.exists():
+        return []
+    try:
+        return json.loads(PROJECT_URLS_FILE.read_text(encoding="utf-8")).get("projects") or []
+    except Exception:
+        return []
+
+
+def resolve_project_url(proj: dict[str, Any]) -> str:
+    """Always resolve portfolio projects to their exact unique portfolio URL."""
+    entries = _load_project_url_entries()
+    pid = str(proj.get("id") or "").strip().lower()
+    hay = f"{proj.get('name', '')} {proj.get('subtitle', '')} {proj.get('url', '')}".lower()
+
+    for entry in entries:
+        if pid and pid == str(entry.get("id", "")).lower():
+            return str(entry["url"])
+    for entry in entries:
+        for kw in entry.get("match_keywords") or []:
+            if kw.lower() in hay:
+                return str(entry["url"])
+    return str(proj.get("url") or "").strip()
 
 
 def load_seen() -> dict[str, Any]:
@@ -195,14 +221,16 @@ def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float =
     if res.get("projects"):
         rows = []
         for proj in res["projects"]:
-            link_html = f' <a class="proj-link" href="{esc(proj["url"])}">(Link)</a>' if proj.get("url") else ""
+            resolved_url = resolve_project_url(proj)
+            title_html = f'<a href="{esc(resolved_url)}"><strong>{esc(proj.get("name"))}</strong></a>' if resolved_url else f'<strong>{esc(proj.get("name"))}</strong>'
+            link_html = f' <a class="proj-link" href="{esc(resolved_url)}">(Link)</a>' if resolved_url else ""
             sub = f' — <span class="muted">{esc(proj["subtitle"])}</span>' if proj.get("subtitle") else ""
             bullets = "".join(f"<li>{render_bold_markup(b)}</li>" for b in (proj.get("bullets") or []))
             rows.append(
                 f"""
                 <div class="entry">
                   <div class="row">
-                    <div class="left"><strong>{esc(proj.get('name'))}</strong>{sub}{link_html}</div>
+                    <div class="left">{title_html}{sub}{link_html}</div>
                     <div class="right">{esc(proj.get('dates') or '')}</div>
                   </div>
                   <ul>{bullets}</ul>

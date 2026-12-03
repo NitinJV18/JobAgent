@@ -57,12 +57,14 @@ Source: https://nitinjv18.github.io/pm-portfolio/
 
 ## Portfolio Case Studies (11 Projects)
 ### FitSeal: Brand-Neutral Scan-to-Fit Snorkel Ecosystem (PIL)
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/fitseal-pil
 *Category: Product & GTM Strategy | Role: Product Architecture, VOC Pivot, BOM & Risk/FMEA | Period: Fall 2026*
 **Subtitle:** B2B Face-Scan Fitting SaaS, Modular 3-Station Rental Kiosks & 5-Year Venture Plan
 Co-developed FitSeal ("Find your fit. Explore below.") in NC State's Product Innovation Lab. Used Voice-of-Customer (VOC) evidence (30 survey respondents, 4 user interviews, and a consultation with the owner of Carolina Dive Center) to persuade faculty to pivot away from a complex AR/HUD and SOS-button snorkel mask toward a brand-neutral B2B scan-to-fit SaaS app and optional 3-station kiosk ecosystem that works with operators' existing mask fleets. Built a working face-scan prototype, CAD/kiosk models, weighted Pugh matrices, and a 5-year financial plan reaching profitability in Year 4 and $2.14M revenue in Year 5.
 **Problem:** Mask Fit Is the Root Cause: VOC research identified fogging and leaks (3.59/5) and rental gear cleanliness (3.44/5) as top frustrations. Consultation with Carolina Dive Center confirmed improper fit across diverse face shapes, nose bridges, and cheek contours drives most fogging and leak complaints.,Trial-and-Error Operator Bottlenecks: Dive shops and tour guides lose valuable pre-excursion time manually handing out and swapping masks while tracking hygiene and inventory across guided groups (preferred by 64% of snorkelers).,Brand-Locked & Disconnected Tools: Existing face-scan apps (Cressi MaskFit AR, Oceans Optics) only recommend their own single brand, while dive-shop software (DivePlanner Pro, Bloowatch) and booking platforms (FareHarbor, Peek, Rezdy) track bookings and gear without fit matching.
 
 ### Inside Alex's Brain: NCSU AI Admissions Simulator & Strategy Studio
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/ncsu-camp
 *Category: Technical & AI Builds | Role: Full-Stack AI Product Engineer & Prompt Architect | Period: Summer 2026*
 **Subtitle:** Full-Stack Dual-Mode Gemini Web App for College Readiness Workshops & Personalized Audits
 Designed and deployed an NC State themed full-stack AI web application (Node.js, Express, Gemini 3.5 Flash) built for high school college-readiness summer camps. Features two independent workspaces in a single mobile-first interface: an 8-round collaborative classroom simulator ("Inside Alex's Brain") where student teams balance 4 competing priorities across Junior Spring to Senior Spring, and a private 8-stage Personal Strategy Space that audits a student's real profile and generates a customized Application Project Roadmap.
@@ -70,6 +72,7 @@ Designed and deployed an NC State themed full-stack AI web application (Node.js,
 **URL:** https://ncsu-camp.onrender.com/
 
 ### Student-AI Math Performance Prediction & Educator Triage
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/student-ai-math-ml
 *Category: Technical & AI Builds | Role: ML Pipeline Engineering, Statistical Validation & Streamlit App | Period: Fall 2026*
 **Subtitle:** End-to-End Machine Learning Capstone, Bias Audits & Streamlit Decision-Support Tool (EM 538)
 Built an end-to-end, SHA-256 verified machine learning pipeline and interactive Streamlit educator tool on Bastani et al. (2025) PNAS high-school mathematics data (3,255 assessment records and 64,486 chat messages). Evaluated whether 6 engineered multilingual student-AI chat features improve prediction of independent math scores beyond prior GPA and assisted practice using strict student-grouped 5-fold cross-validation. Ridge + Chat achieved the lowest error (0.2203 RMSE, R² 0.268, 14.6% better than baseline), while revealing a modest 1.4% incremental chat gain and systematic selection bias in unmatched logs. Translated the frozen models into a 10% capacity educator check-in tool delivering 59% triage precision with explicit responsible-AI guardrails.
@@ -77,30 +80,35 @@ Built an end-to-end, SHA-256 verified machine learning pipeline and interactive 
 **URL:** https://colab.research.google.com/drive/1si70gi9qhXVEINm1gaZg_XSgm5XLdqoX
 
 ### OpenAI: ChatGPT Business ("The Missing Middle")
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/openai-smb
 *Category: Product & GTM Strategy | Role: Product Strategy, GTM & 3-Year Financial Modeling | Period: April 2026*
 **Subtitle:** Product Architecture, Flat-Rate Pricing & Embedded GTM Strategy for the $47B US SMB Market
 While OpenAI leads consumer AI and Fortune 500 enterprise adoption, 33.2 million US small businesses remain underserved in "The Missing Middle." Individual $20 plans lack team controls, while Enterprise plans carry heavy IT overhead and long sales cycles. Designed ChatGPT Business ($79/month flat rate) with embedded partner distribution to target a 5M SAM and capture 587K–650K accounts by Year 3.
 **Problem:** Enterprise plans ($60–$100/user) involve 6-month sales cycles, while government procurement stretches 18–36 months.,Individual plans ($20/month) experience high churn and offer no shared workspaces or administrative oversight.,Small business owners wear 6–8 operational hats and face severe bandwidth limits. 78% report willingness to pay for AI that saves at least 5 hours per week.
 
 ### Caterpillar Inc.: Throughput-as-a-Service (TaaS)
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/caterpillar-taas
 *Category: Systems, PLM & Supply Chain | Role: Service Architecture, IoT/MLOps & Corporate Finance | Period: April 2026*
 **Subtitle:** Transforming Autonomous Haulage Systems (Cat 793/797) into High-Margin Recurring Revenue
 In Tier-1 mines running 8,760 hours per year, a 600-ton autonomous Cat 793 truck generates 4TB of daily telemetry and requires sub-20ms network latency. While autonomy lifts utilization by 15–20%, digital faults trigger immediate safety stops where a 5-hour technician dispatch costs $250,000 in lost ore. Architected a "Hub & Spoke" support model and Throughput-as-a-Service (TaaS) pricing that triples asset LTV and aligns dealers around 95%+ uptime.
 **Problem:** Zero-Slack Operating Economics: Every idle hour for a Cat 793 costs $50,000 in lost mine output ($2.5M/hour across a 50-truck fleet). Operators require guaranteed haulage uptime, not merely heavy equipment.,Slow Field Dispatch Cycles: Physical technician dispatches take 4–6 hours ($200K–$300K lost before diagnostics begin) for software faults resolvable remotely in 5 minutes.,Misaligned Dealer Incentives: Traditional dealers generate 30% margins on replacement parts and labor, earning the highest revenue when customer machinery breaks down.
 
 ### NVIDIA Rubin Platform: "Control Over Scale"
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/nvidia-rubin
 *Category: Product & GTM Strategy | Role: Platform Strategy, Pricing & Ecosystem Moats | Period: Spring 2026*
 **Subtitle:** Three-Year Sovereign AI Infrastructure, Allocation & Pricing Strategy
 Rubin is not a single GPU generation. It is an integrated 7-chip data center architecture (Vera Rubin GPU, Vera CPU, ConnectX-9 SuperNIC, Spectrum-6 Ethernet, NVLink 6 Switch, BlueField-4 DPU, and Groq 3 LPX in NVL72/NVL144 racks). Formulated a "Control Over Scale" strategy prioritizing Sovereign Nations and Frontier AI Labs in Year 1 while excluding cloud hyperscalers from direct hardware ownership to establish a 10-year ecosystem moat.
 **Problem:** The Hyperscaler Paradox: AWS (Trainium), Google (TPU v7), and Microsoft (Maia) are NVIDIA's largest buyers while simultaneously developing competing custom silicon.,Blackwell Demand Protection: Premature public launch announcements risk stalling near-term enterprise orders for current Blackwell systems.,Compressing Hardware Cycles: Silicon leads reset every 18 months, requiring NVIDIA to transition from a component supplier to long-term national AI infrastructure.
 
 ### Clinical NLP: Automated Medical Note De-Identification
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/medical-nlp
 *Category: Technical & AI Builds | Role: AI Product & MLOps Engineer | Period: 2025*
 **Subtitle:** BERT-Based Protected Health Information (PHI) Detection & Compliance MLOps Pipeline
 Engineered a BERT-based Natural Language Processing (NLP) model and MLOps pipeline for automated Protected Health Information (PHI) detection, achieving 99% accuracy in clinical note de-identification and reducing manual privacy compliance review effort by 60%.
 **Problem:** Unstructured clinical notes contain sensitive patient identifiers that must be redacted before data can support medical research or AI workflows.,Manual privacy compliance audits are labor-intensive, costly, and delay clinical dataset availability.,Rule-based keyword redaction frequently misses context-dependent patient identifiers.
 
 ### Neurological Biometrics: EEG Cognitive State Classification
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/eeg-ml
 *Category: Technical & AI Builds | Role: Machine Learning Engineer | Period: 2024*
 **Subtitle:** End-to-End Machine Learning Pipeline for Decoding Cognitive States From Biometric Signals
 Built an end-to-end machine learning pipeline in Python, TensorFlow, and Scikit-learn to preprocess raw neurological EEG datasets and classify cognitive confusion states with 98% accuracy.
@@ -108,18 +116,21 @@ Built an end-to-end machine learning pipeline in Python, TensorFlow, and Scikit-
 **URL:** https://www.kaggle.com/code/nitinvedanand/eeg-confusion-prediction-full-eda-ml
 
 ### Tesla Cybertruck: Product Lifecycle Management (PLM)
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/tesla-cybertruck
 *Category: Systems, PLM & Supply Chain | Role: PLM Analysis, Engineering Tradeoffs & Roadmapping | Period: Spring 2026*
 **Subtitle:** Evaluation of Engineering Tradeoffs, Manufacturing Risk & Market Fit (EM 507)
 Announced in 2019 and delivered in late 2023, the Tesla Cybertruck combined sports-car acceleration (<3s 0–60 mph), a 48V electrical bus, and an unpainted cold-rolled stainless steel exoskeleton. This PLM case study evaluates how prioritizing factory innovation storytelling over mainstream utility produced compounding engineering tradeoffs, contributing to a 48% sales decline in 2025, 10 safety recalls, and $20,000+ minor repair costs.
 **Problem:** Misaligned Segment Focus: Optimized for early adopters and lifestyle buyers while overlooking commercial fleets and contractors who prioritize practical bed access and affordable serviceability.,Schedule & Price Escalation: Launch slipped 4 years (2019 to late 2023) while starting prices rose from under $40,000 to $60,990+.,Early Adopter Saturation: Sales dropped 48% from 38,965 units in 2024 to 20,237 in 2025 alongside 10 safety recalls, including 46,000 vehicles affected by trim delamination and pedal defects.
 
 ### NexaFlow Logistics: The Cascade Interceptor
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/nexaflow-cascade
 *Category: Product & GTM Strategy | Role: AI Product Architecture & Business Case Lead | Period: 2026*
 **Subtitle:** Executive Proposal for Multi-Agent AI Supply Chain Orchestration
 At 25,000 daily orders, manual logistics decisions and static rules were steadily eroding NexaFlow's margins across forecasting, warehouse output, returns, and carrier selection. Architected and pitched "The Cascade Interceptor," an autonomous 4-Brain multi-agent system integrating across SAP, WMS, and 6 Carrier APIs that recovers its $300K MVP investment in 8 days (192 hours).
 **Problem:** Forecasting Leakage: Inventory placement decisions operated at just 60% accuracy.,Warehouse Throughput Deficit: Fulfillment centers ran 30% below board targets due to unpredicted floor congestion.,Restocking Lag & Carrier Waste: An 11-day return-to-resale cycle diminished resale value, while suboptimal carrier routing lost $1.60 per order.
 
 ### James Webb Space Telescope (JWST) & CSA
+**Portfolio Direct URL:** https://nitinjv18.github.io/pm-portfolio/projects/jwst-csa
 *Category: Systems, PLM & Supply Chain | Role: Program Risk Governance & Systems Architecture | Period: 2026*
 **Subtitle:** Mission-Critical Supply Chain Risk, Precision Engineering & Program Governance
 A program governance study of the Canadian Space Agency's (CSA) contribution to the James Webb Space Telescope, manufactured by COM DEV (Honeywell). While NIRISS enabled exoplanet spectroscopy, the Fine Guidance Sensor (FGS) was mission-essential because it operated inside the real-time pointing control loop required for every observation. Evaluated how NASA and CSA managed single-source supply fragility, a mid-program cryogenic test failure (redesigning TFI into NIRISS), and zero-serviceability constraints.

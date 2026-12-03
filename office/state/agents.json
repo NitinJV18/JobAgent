@@ -1,0 +1,222 @@
+{
+  "workspace_name": "Nitin's Cozy Agent Loft",
+  "updated_at": "2026-12-03T18:11:01.324140+00:00",
+  "agents": {
+    "lauren": {
+      "id": "lauren",
+      "name": "Lauren",
+      "role": "Job Search & Application Strategist",
+      "desk": "desk-1",
+      "accent": "#f472b6",
+      "state": "celebrating",
+      "animation": "celebrate_bounce",
+      "thought_bubble": "Fresh batch ready! 15 US roles, 30 tailored PDFs & Sheet updated.",
+      "progress": 1.0,
+      "schedule": "Daily at 9:00 AM ET",
+      "last_run_date": "2026-12-03",
+      "metrics": {
+        "jobs_today": 15,
+        "pdfs_today": 30,
+        "bullseye_count": 3,
+        "avg_ats_pct": 86,
+        "total_tracked": 15,
+        "applied_count": 0,
+        "interview_count": 0
+      },
+      "links": {
+        "tracker_sheet": "https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit",
+        "drive_folder": "https://drive.google.com/drive/folders/14NaLsQABu2wlNVQvxHpQBRFDNjYwnKGs"
+      },
+      "recent_jobs": [
+        {
+          "company": "DoorDash",
+          "title": "Associate Manager, Strategy & Operations, DoorDash for Business",
+          "track": "Business Analytics & Strategy",
+          "tier": "Bullseye Fit",
+          "match_score": 9.5,
+          "ats_match_pct": 83,
+          "location": "New York, NY",
+          "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8439113",
+          "resume_drive_url": "https://drive.google.com/file/d/1A38kwXM3cdXGh31Qd8mBbFc0dn6FTn09/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1nV7OUAXDcR9d9k2u8OMTdNqq0RyvCm-D/view"
+        },
+        {
+          "company": "DoorDash",
+          "title": "Senior Associate, Customer Experience Strategy & Operations",
+          "track": "Business Analytics & Strategy",
+          "tier": "Bullseye Fit",
+          "match_score": 9.4,
+          "ats_match_pct": 67,
+          "location": "San Francisco, CA; Seattle, WA; LA; Chicago; DC; NYC; Tempe",
+          "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8439126",
+          "resume_drive_url": "https://drive.google.com/file/d/1X23tjdf5mj_wIZhnwnO-kx1gmT5m7MfF/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1LOhS7eYRLV4W12zktEPOHK95pMoW2nKV/view"
+        },
+        {
+          "company": "Datadog",
+          "title": "Product Manager II, Open Telemetry",
+          "track": "Product Management",
+          "tier": "Bullseye Fit",
+          "match_score": 9.3,
+          "ats_match_pct": 83,
+          "location": "New York, NY",
+          "url": "https://careers.datadoghq.com/detail/8438412/?gh_jid=8438412",
+          "resume_drive_url": "https://drive.google.com/file/d/1m5dP0v1IJ8o-z8-zlGeCvvCW5ToIOvoI/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1H3uTh8zIKl0XiTwCIgTNIparplqWgtL_/view"
+        },
+        {
+          "company": "Dropbox",
+          "title": "Finance Transformation Project Manager, Order to Cash",
+          "track": "Program & Project Management",
+          "tier": "Strong Fit",
+          "match_score": 9.2,
+          "ats_match_pct": 100,
+          "location": "Remote - US: Select locations",
+          "url": "https://jobs.dropbox.com/listing/8386762?gh_jid=8386762",
+          "resume_drive_url": "https://drive.google.com/file/d/1-Khf58yJWNJk9-8satYoRyRAVTuT3V58/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/17cm9-VU-KsBLZCzlpM3pf8w9acrwzUZO/view"
+        },
+        {
+          "company": "Dropbox",
+          "title": "Finance Transformation Project Manager, FP&A, Record to Report & Internal Audit",
+          "track": "Program & Project Management",
+          "tier": "Strong Fit",
+          "match_score": 9.1,
+          "ats_match_pct": 100,
+          "location": "Remote - US: Select locations",
+          "url": "https://jobs.dropbox.com/listing/8381092?gh_jid=8381092",
+          "resume_drive_url": "https://drive.google.com/file/d/1-Khf58yJWNJk9-8satYoRyRAVTuT3V58/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/17cm9-VU-KsBLZCzlpM3pf8w9acrwzUZO/view"
+        },
+        {
+          "company": "OpenAI",
+          "title": "Product Manager, Ads Format",
+          "track": "Product Management",
+          "tier": "Strong Fit",
+          "match_score": 9.0,
+          "ats_match_pct": 100,
+          "location": "San Francisco, CA | Mountain View, CA",
+          "url": "https://jobs.ashbyhq.com/openai/00fdad34-20a7-4e8c-9471-afba29ebcbc4",
+          "resume_drive_url": "https://drive.google.com/file/d/1x8WherlhRcS6ZToCR4PtQB84RYmhzC9t/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1x-gVrTxa5BNN2cLxh58p4TAKhqa2aA5b/view"
+        },
+        {
+          "company": "DoorDash",
+          "title": "Technical Operations Program Manager - Dot",
+          "track": "Supply Chain & Operations Management",
+          "tier": "Smart Stretch",
+          "match_score": 8.9,
+          "ats_match_pct": 88,
+          "location": "Tempe, AZ (Hybrid)",
+          "url": "https://job-boards.greenhouse.io/doordashusa/jobs/8441440",
+          "resume_drive_url": "https://drive.google.com/file/d/1wYdYbq08QO-1_UXqg0RZvQWkOjxr2tB9/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1m_gP8c3O3SurbG5IPpWL7CNkvyCfkiRy/view"
+        },
+        {
+          "company": "Fivetran",
+          "title": "Senior Product Operations Manager",
+          "track": "Product Management",
+          "tier": "Smart Stretch",
+          "match_score": 8.9,
+          "ats_match_pct": 100,
+          "location": "Oakland, CA (Hybrid)",
+          "url": "https://www.fivetran.com/careers/job?gh_jid=8217411003",
+          "resume_drive_url": "https://drive.google.com/file/d/1gGhbRmBg1RxzrKJ5rI-ePVuxJSPU8W02/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1eJpIwshTwe3RcpQMM0P2UkkOcpJ5yLhj/view"
+        },
+        {
+          "company": "OpenAI",
+          "title": "Public Sector Partnerships Program Manager",
+          "track": "Program & Project Management",
+          "tier": "Strong Fit",
+          "match_score": 8.8,
+          "ats_match_pct": 100,
+          "location": "Washington, DC (Hybrid)",
+          "url": "https://jobs.ashbyhq.com/openai/0ccaa00d-3255-4ec1-b29b-14a3d48f5fa4",
+          "resume_drive_url": "https://drive.google.com/file/d/1cXW8YS6aN6lZiHxQ2rc7GHMQ9_YUV4re/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1v90RelAXMrmIyZF1YUmw_C0lut9-vpW-/view"
+        },
+        {
+          "company": "Duolingo",
+          "title": "Senior Product Manager, Growth ML",
+          "track": "Product Management",
+          "tier": "Smart Stretch",
+          "match_score": 8.8,
+          "ats_match_pct": 67,
+          "location": "New York, NY; Pittsburgh, PA",
+          "url": "https://careers.duolingo.com/jobs/8962987002?gh_jid=8962987002",
+          "resume_drive_url": "https://drive.google.com/file/d/1WOHGSvcwefmbE46OnGPX-17A30ELLqMZ/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1bSZ5WnxqunnhoCPdvGSajuhcaLNXCJjT/view"
+        },
+        {
+          "company": "Toast",
+          "title": "Senior Product Manager, International Payments",
+          "track": "Product Management",
+          "tier": "Smart Stretch",
+          "match_score": 8.7,
+          "ats_match_pct": 100,
+          "location": "Remote, US (East Coast)",
+          "url": "https://careers.toasttab.com/jobs?gh_jid=8397045",
+          "resume_drive_url": "https://drive.google.com/file/d/1GpDZjtL541Lr9vKP2NXqGXJ3ZAKQoB8L/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/155VXso-qkVa9c4nfYM9FJz1i92r-vJXW/view"
+        },
+        {
+          "company": "OpenAI",
+          "title": "Corporate Security Program Manager, Office Technology & Design and Construction",
+          "track": "Supply Chain & Operations Management",
+          "tier": "Strong Fit",
+          "match_score": 8.6,
+          "ats_match_pct": 75,
+          "location": "San Francisco, CA | New York City, NY | Seattle, WA",
+          "url": "https://jobs.ashbyhq.com/openai/4ae7ed16-0ef3-4e64-bf90-fc7421ba3a3d",
+          "resume_drive_url": "https://drive.google.com/file/d/1r9M8u6Gie6f0-s7RJwD1_INLqyYNZATH/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1LiC6ieVM6R_ya26c8HRho27TmgvpjDrE/view"
+        },
+        {
+          "company": "Anthropic",
+          "title": "Workforce Transformation Program Manager",
+          "track": "Program & Project Management",
+          "tier": "Strong Fit",
+          "match_score": 8.5,
+          "ats_match_pct": 50,
+          "location": "San Francisco, CA",
+          "url": "https://job-boards.greenhouse.io/anthropic/jobs/5497737008",
+          "resume_drive_url": "https://drive.google.com/file/d/1MrUJTHPiWifqI1wp0IaTDFnknSHB_DnV/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1G0vCRZzmuOxNcE_kgj1yystYofyaK3_S/view"
+        },
+        {
+          "company": "Reddit",
+          "title": "Engineering Manager",
+          "track": "Adjacent Management Roles",
+          "tier": "Strong Fit",
+          "match_score": 8.4,
+          "ats_match_pct": 80,
+          "location": "San Francisco, CA (Full-time telecommuting option)",
+          "url": "https://job-boards.greenhouse.io/reddit/jobs/8433854",
+          "resume_drive_url": "https://drive.google.com/file/d/1Bwew2QI5uwoOSru19t1hSX9Du5sklMsn/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/1cyJ_1YXqalHCRhHNJozT7nxZm3WOOJ_N/view"
+        },
+        {
+          "company": "Toast",
+          "title": "Senior Program Manager, Talent Operations",
+          "track": "Program & Project Management",
+          "tier": "Smart Stretch",
+          "match_score": 8.0,
+          "ats_match_pct": 100,
+          "location": "Boston, MA (Hybrid)",
+          "url": "https://careers.toasttab.com/jobs?gh_jid=8414848",
+          "resume_drive_url": "https://drive.google.com/file/d/19xuvd-vtPYt8aKbBVEb6rpdx7G0Zl0RK/view",
+          "cover_letter_drive_url": "https://drive.google.com/file/d/18gbwTxGjXpr7x8kQGjoioc3qHPrl8UiB/view"
+        }
+      ],
+      "activity_log": [
+        {
+          "time": "2026-12-03T18:11:01.324140+00:00",
+          "state": "celebrating",
+          "message": "Packaged 15 roles (30 PDFs) for 2026-12-03"
+        }
+      ],
+      "updated_at": "2026-12-03T18:11:01.324140+00:00"
+    }
+  }
+}

@@ -504,8 +504,12 @@ def prepare_google_sheet_sync(
 
 
 def git_sync_repo(root_dir: Path, message: str) -> dict[str, Any]:
-    """Commit and push tracked JobAgent state (history, tracker, code) to GitHub origin main."""
-    add = _run_cli(["git", "add", "history/seen_jobs.json", "tracker/applications.csv"], timeout=20, cwd=root_dir)
+    """Commit and push tracked JobAgent state (history, tracker, 3D office telemetry) to GitHub origin main."""
+    add = _run_cli(
+        ["git", "add", "history/seen_jobs.json", "tracker/applications.csv", "office/state/agents.json"],
+        timeout=20,
+        cwd=root_dir,
+    )
     diff = _run_cli(["git", "diff", "--cached", "--name-only"], timeout=15, cwd=root_dir)
     changed = [line.strip() for line in (diff.stdout or "").splitlines() if line.strip()]
     if not changed:

@@ -1,8 +1,18 @@
-# JobAgent v2.0 — Daily 9 AM Autonomous Job Search, Tailoring & Outreach Agent
+# Nitin's Cozy Agent Loft (`JobAgent` Monorepo)
 
-Built on **Antigravity** for **Nitin Jeremiah Vedanand** (`nitinjvedanand@gmail.com`).
+A cozy 3D virtual workspace (`office/`) powered by real Antigravity agents — starting with **Lauren**, your daily 9:00 AM Job Search & Application Strategist!
 
-Every day at **9:00 AM (`America/New_York`)**, the `Daily JobAgent (9 AM)` scheduled automation runs end to end:
+## Live 3D Virtual Workspace (`office/`)
+- Built with zero-build-step pure ES Modules + **Three.js** (`office/`), deployable automatically via **GitHub Pages** (`.github/workflows/deploy-pages.yml`).
+- Features **Lauren** at Desk #1 with live animated states (`Coffee Break`, `Deep Search` radar, `Tailoring PDFs` floating pages, `9 AM Mail Run` pneumatic cloud chute, and `Celebrate!` confetti), **Mochi the Office Cat** (click to pet!), Morning/Sunset/Night lighting moods, a live analog clock, and Open Desks #2 & #3 ready for future agents.
+- **Run locally:** `python -m http.server 5173 --directory office` -> open `http://localhost:5173`.
+- **Live telemetry:** Every time Lauren runs, `scripts/telemetry.py` writes PII-free state & metrics into `office/state/agents.json` and pushes it to GitHub so the 3D loft stays in sync!
+
+---
+
+## Agent #1: Lauren (Daily 9 AM Job Search & Application Strategist)
+
+Every day at **9:00 AM (`America/New_York`)**, Lauren runs end to end:
 
 1. **6-Source 24-Hour US Discovery + Deep Web Search**: Queries live official feeds across **Greenhouse**, **Ashby**, **Lever**, **Workday (Fortune 500)**, **SmartRecruiters (Fortune 500)**, and **SimplifyJobs New-Grad** plus `search_web` across Product Management, Program/Project Management, Business Analytics/Strategy, Supply Chain/Operations, and Adjacent Management tracks.
 2. **Strict Auto-Filtering & Reachability Tiers**: Auto-skips already-seen URLs, roles requiring `8+ years`, US citizenship/security clearances, and explicit no-sponsorship postings. Classifies every match as **`Bullseye Fit`**, **`Strong Fit`**, or **`Smart Stretch`**.

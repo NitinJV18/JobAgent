@@ -52,6 +52,7 @@ from drive_and_tracker import (  # noqa: E402
     upload_day_to_drive,
     upsert_tracker_jobs,
 )
+from telemetry import emit_lauren_state  # noqa: E402
 
 ROOT_DIR = SCRIPT_DIR.parent
 HISTORY_FILE = ROOT_DIR / "history" / "seen_jobs.json"
@@ -397,8 +398,10 @@ def render_single_bundle(spec: dict[str, Any], out_dir: Path, candidate_bank: st
 # ---------------- Subcommands ---------------- #
 
 def cmd_fetch_live(args: argparse.Namespace) -> None:
+    emit_lauren_state("searching", "Scanning Greenhouse, Ashby, Lever, Workday, SmartRecruiters & New Grad feeds...", progress=0.2, log_entry="Started 6-source live 24h job scan")
     seen_urls = set(load_seen().get("seen", {}).keys())
     payload = fetch_all_live_jobs(hours=args.hours, seen_urls=seen_urls, only_new=args.only_new)
+    emit_lauren_state("searching", f"Found {payload['total_matched']} fresh US roles opened in the last {args.hours}h!", progress=0.45, log_entry=f"Discovered {payload['total_matched']} live roles")
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -451,6 +454,7 @@ def cmd_render_batch(args: argparse.Namespace) -> None:
     day_dir.mkdir(parents=True, exist_ok=True)
     raw = json.loads(Path(args.specs).read_text(encoding="utf-8"))
     items = raw if isinstance(raw, list) else raw.get("items", [])
+    emit_lauren_state("tailoring", f"Crafting {len(items)} tailored 1-page resumes and witty dash-free cover letters...", progress=0.65, log_entry=f"Tailoring {len(items)} roles in parallel")
     bank = load_candidate_bank(ROOT_DIR)
 
     def _run_one(pair: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
@@ -771,7 +775,7 @@ def cmd_package_day(args: argparse.Namespace) -> None:
 <body style="margin:0;padding:16px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#111827;">
   <div style="max-width:900px;margin:0 auto;background:#ffffff;border-radius:10px;overflow:hidden;border:1px solid #e5e7eb;">
     <div style="background:#0f172a;color:#ffffff;padding:20px 24px;">
-      <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:1px;color:#93c5fd;margin-bottom:4px;">Antigravity Daily JobAgent v2.0</div>
+      <div style="font-size:11.5px;text-transform:uppercase;letter-spacing:1px;color:#93c5fd;margin-bottom:4px;">Lauren &bull; Antigravity Daily JobAgent v2.0</div>
       <h1 style="margin:0;font-size:21px;font-weight:700;">{len(jobs)} New US Roles Opened in the Last 24 Hours ({esc(date_str)})</h1>
       <div style="font-size:13px;color:#cbd5e1;margin-top:6px;">
         1-page ATS Resumes + Researched Dash-Free Cover Letters ({pdf_count} PDFs){drive_cta}
@@ -807,6 +811,32 @@ def cmd_package_day(args: argparse.Namespace) -> None:
 """
     email_html_path = day_dir / "email_digest.html"
     email_html_path.write_text(email_html, encoding="utf-8")
+
+    # Emit Lauren's celebratory live telemetry snapshot for the 3D virtual workspace!
+    ats_vals = [int(j["ats_match_pct"]) for j in jobs if j.get("ats_match_pct") is not None]
+    avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 90
+    bullseye_cnt = sum(1 for j in jobs if "bullseye" in str(j.get("tier", "")).lower())
+    emit_lauren_state(
+        state="celebrating",
+        thought_bubble=f"Fresh batch ready! {len(jobs)} US roles, {pdf_count} tailored PDFs & Sheet updated.",
+        progress=1.0,
+        last_run_date=date_str,
+        metrics={
+            "jobs_today": len(jobs),
+            "pdfs_today": pdf_count,
+            "bullseye_count": bullseye_cnt,
+            "avg_ats_pct": avg_ats,
+            "total_tracked": len(tracker_rows),
+            "applied_count": st_counts.get("Applied", 0) + st_counts.get("Assessment", 0) + st_counts.get("Interview", 0) + st_counts.get("Offer", 0),
+            "interview_count": st_counts.get("Interview", 0),
+        },
+        links={
+            "tracker_sheet": TRACKER_SHEET_URL,
+            "drive_folder": day_drive_url or "https://drive.google.com/drive/folders/1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q",
+        },
+        recent_jobs=jobs,
+        log_entry=f"Packaged {len(jobs)} roles ({pdf_count} PDFs) for {date_str}",
+    )
 
     print(json.dumps({
         "date": date_str,

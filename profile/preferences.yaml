@@ -1,3 +1,9 @@
+agent:
+  name: "Lauren"
+  role: "Job Search & Application Strategist"
+  desk: "desk-1"
+  workspace_3d_dir: "office"
+
 candidate:
   name: "Nitin Jeremiah Vedanand"
   email: "nitinjvedanand@gmail.com"

@@ -67,6 +67,7 @@ let toastTimer = null;
 let localBridgeAvailable = false;
 let bridgeMode = 'static';
 let bridgeBaseUrl = '';
+let tobyLocalBridgeUrl = '';
 let liveRunActive = false;
 let demoSequenceTimers = [];
 
@@ -399,8 +400,12 @@ async function triggerAskToby(targetLabel = '', rowNum = 0) {
       });
       const data = await res.json();
       if (data.started) {
+        tobyLocalBridgeUrl = url.replace('/api/toby/run', '');
         setActiveCam('toby');
         tobyIdleOverride = null;
+        toby.state = 'filling';
+        toby.thought_bubble = `Opening Chrome and filling out ${targetLabel || 'your next role'}...`;
+        syncTobyThoughtBubble();
         showToast(data.message || '👨‍💻 Toby opened Chrome and is filling your application now!', 5500);
         playSoftChime(659.25);
         setTimeout(pollTelemetry, 700);
@@ -539,8 +544,8 @@ function renderDrawer() {
             <div class="job-title">${esc(job.title)}</div>
             <div class="job-actions">
               <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" data-row="${esc(job.row || 0)}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
-              <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:none;cursor:pointer;background:#d1fae5;color:#065f46;">✅ Applied</button>
-              ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Apply ↗</a>` : ''}
+              <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
+              ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open Form ↗</a>` : ''}
               ${job.resume_url ? `<a class="mini-link pdf" href="${esc(job.resume_url)}" target="_blank" rel="noreferrer">Resume</a>` : ''}
             </div>
           </div>
@@ -819,9 +824,29 @@ async function pollTelemetry() {
     }
     if (data?.agents?.toby) {
       toby = data.agents.toby;
+      if (toby.state && toby.state !== 'idle') tobyIdleOverride = null;
       sceneCtrl.updateTobyQueueCount(toby.metrics?.queue_count ?? (toby.queue_preview?.length || 0));
       syncTobyThoughtBubble();
       if (selectedDrawer === 'toby') renderDrawer();
+    }
+    // If Toby was launched on the local Windows bridge while viewing Render/GitHub Pages,
+    // also sync Toby's live filling/waiting_user state from the local bridge!
+    if (tobyLocalBridgeUrl && tobyLocalBridgeUrl !== bridgeBaseUrl) {
+      try {
+        const tRes = await fetch(`${tobyLocalBridgeUrl}/state/agents.json?t=${Date.now()}`);
+        if (tRes.ok) {
+          const tData = await tRes.json();
+          if (tData?.agents?.toby) {
+            toby = tData.agents.toby;
+            if (toby.state && toby.state !== 'idle') tobyIdleOverride = null;
+            sceneCtrl.updateTobyQueueCount(toby.metrics?.queue_count ?? (toby.queue_preview?.length || 0));
+            syncTobyThoughtBubble();
+            if (selectedDrawer === 'toby') renderDrawer();
+          }
+        }
+      } catch {
+        // Ignore if local bridge closed
+      }
     }
   } catch {
     // Fallback already active

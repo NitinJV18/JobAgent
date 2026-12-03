@@ -1,6 +1,6 @@
 {
   "workspace_name": "Nitin's Cozy Agent Loft",
-  "updated_at": "2026-12-03T22:06:35.907153+00:00",
+  "updated_at": "2026-12-03T22:29:52.453657+00:00",
   "agents": {
     "lauren": {
       "id": "lauren",
@@ -292,9 +292,9 @@
       "state": "idle",
       "animation": "sip_coffee",
       "thought_bubble": "All 22 refreshed resumes and cover letters are ready in Lauren's sheet!",
-      "progress": 1.0,
+      "progress": 0.5,
       "schedule": "On-Demand Copilot",
-      "current_job": "",
+      "current_job": "DoorDash — Associate Manager, Strategy & Operations, DoorDash for Business",
       "metrics": {
         "queue_count": 22,
         "prepped_today": 0,
@@ -489,6 +489,56 @@
       ],
       "activity_log": [
         {
+          "time": "2026-12-03T22:29:52.453657+00:00",
+          "state": "idle",
+          "message": "All 22 refreshed resumes and cover letters are ready in Lauren's sheet!"
+        },
+        {
+          "time": "2026-12-03T22:27:45.165844+00:00",
+          "state": "waiting_user",
+          "message": "Filled 13 fields (Resume attached) for DoorDash (CAPTCHA check)! Check the open browser window and hit Submit."
+        },
+        {
+          "time": "2026-12-03T22:27:32.801351+00:00",
+          "state": "waiting_user",
+          "message": "Filled 13 fields (Resume attached) for DoorDash (CAPTCHA check)! Check the open browser window and hit Submit."
+        },
+        {
+          "time": "2026-12-03T22:27:05.755690+00:00",
+          "state": "filling",
+          "message": "Started filling: DoorDash — Associate Manager, Strategy & Operations, DoorDash for Business"
+        },
+        {
+          "time": "2026-12-03T22:27:05.273338+00:00",
+          "state": "filling",
+          "message": "Launching live browser autofill (DoorDash — Associate Manager, Strategy & Operations, DoorDash for Business)"
+        },
+        {
+          "time": "2026-12-03T22:26:53.389713+00:00",
+          "state": "filling",
+          "message": "Started filling: DoorDash — Associate Manager, Strategy & Operations, DoorDash for Business"
+        },
+        {
+          "time": "2026-12-03T22:26:52.960469+00:00",
+          "state": "filling",
+          "message": "Launching live browser autofill (DoorDash — Associate Manager, Strategy & Operations, DoorDash for Business)"
+        },
+        {
+          "time": "2026-12-03T22:26:41.237492+00:00",
+          "state": "waiting_user",
+          "message": "Filled 13 fields (Resume attached) for DoorDash (CAPTCHA check)! Check the open browser window and hit Submit."
+        },
+        {
+          "time": "2026-12-03T22:25:56.983631+00:00",
+          "state": "filling",
+          "message": "Started filling: DoorDash — Associate Manager, Strategy & Operations, DoorDash for Business"
+        },
+        {
+          "time": "2026-12-03T22:25:56.553988+00:00",
+          "state": "filling",
+          "message": "Launching live browser autofill (DoorDash — Associate Manager, Strategy & Operations, DoorDash for Business)"
+        },
+        {
           "time": "2026-12-03T22:06:35.907153+00:00",
           "state": "idle",
           "message": "Loaded 15 unticked roles (local_tracker)"
@@ -499,7 +549,7 @@
           "message": "Loaded 15 unticked roles (local_tracker)"
         }
       ],
-      "updated_at": "2026-12-03T22:06:35.907153+00:00"
+      "updated_at": "2026-12-03T22:29:52.453657+00:00"
     }
   }
 }

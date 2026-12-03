@@ -221,7 +221,12 @@ def _fill_frame(frame, resume_pdf: Path | None, cl_pdf: Path | None) -> dict[str
                 hint = _get_field_hint(frame, el)
                 val = _match_text_value(hint)
                 if val:
+                    try:
+                        loc.scroll_into_view_if_needed(timeout=1500)
+                    except Exception:
+                        pass
                     loc.fill(val)
+                    time.sleep(0.14)
                     filled_fields.append(hint.split("|")[0].strip()[:30] or "field")
             except Exception:
                 continue
@@ -289,6 +294,72 @@ def _fill_frame(frame, resume_pdf: Path | None, cl_pdf: Path | None) -> dict[str
     }
 
 
+def _bring_chrome_to_front_windows() -> None:
+    """Bring the newly opened Chrome window to the foreground on Windows so Nitin sees Toby filling live."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        # Allow any process to set foreground and nudge newly spawned Chrome window
+        EnumWindows = user32.EnumWindows
+        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        GetWindowTextW = user32.GetWindowTextW
+        IsWindowVisible = user32.IsWindowVisible
+        matches = []
+
+        def _cb(h, _):
+            if IsWindowVisible(h):
+                buf = ctypes.create_unicode_buffer(256)
+                GetWindowTextW(h, buf, 256)
+                title = buf.value or ""
+                if "Chrome" in title or "Edge" in title or "Greenhouse" in title or "Ashby" in title or "Lever" in title:
+                    matches.append((h, title))
+            return True
+
+        EnumWindows(EnumWindowsProc(_cb), 0)
+        for h, title in matches:
+            if h != hwnd and ("Chrome" in title or "Edge" in title):
+                user32.ShowWindow(h, 3)  # SW_MAXIMIZE
+                user32.SetForegroundWindow(h)
+                break
+    except Exception:
+        pass
+
+
+def _show_toby_overlay(page, message: str, ready: bool = False) -> None:
+    try:
+        bg = "#065f46" if ready else "#0f172a"
+        border = "#34d399" if ready else "#38bdf8"
+        page.evaluate(
+            """([msg, bg, border]) => {
+                let el = document.getElementById('toby-copilot-banner');
+                if (!el) {
+                    el = document.createElement('div');
+                    el.id = 'toby-copilot-banner';
+                    Object.assign(el.style, {
+                        position: 'fixed', top: '14px', right: '14px', zIndex: '2147483647',
+                        padding: '12px 16px', borderRadius: '14px', color: '#ffffff',
+                        fontFamily: 'system-ui, -apple-system, sans-serif', fontSize: '13px',
+                        fontWeight: '700', boxShadow: '0 10px 30px rgba(0,0,0,0.35)',
+                        maxWidth: '360px', lineHeight: '1.35', cursor: 'pointer',
+                    });
+                    el.title = 'Click to dismiss';
+                    el.onclick = () => el.remove();
+                    document.body.appendChild(el);
+                }
+                el.style.background = bg;
+                el.style.border = '2px solid ' + border;
+                el.textContent = msg;
+            }""",
+            [message, bg, border],
+        )
+    except Exception:
+        pass
+
+
 def run_toby_autofill(target: str = "", row: int = 0) -> dict[str, Any]:
     """Open visible Chrome/Edge, fill application form, and wait for Nitin to review & submit."""
     source, queue = load_apply_queue()
@@ -350,8 +421,13 @@ def run_toby_autofill(target: str = "", row: int = 0) -> dict[str, Any]:
         page = context.new_page()
 
         try:
+            page.bring_to_front()
+            _bring_chrome_to_front_windows()
             page.goto(job["url"], wait_until="domcontentloaded", timeout=35000)
-            time.sleep(2.2)
+            page.bring_to_front()
+            _bring_chrome_to_front_windows()
+            _show_toby_overlay(page, f"👨‍💻 Toby is filling out {job['company']} — watch live...", ready=False)
+            time.sleep(1.8)
 
             # Click "Apply" / "Apply for this job" / "Application" tab if we landed on an overview page
             for sel in (
@@ -403,6 +479,9 @@ def run_toby_autofill(target: str = "", row: int = 0) -> dict[str, Any]:
                 f"Filled {total_filled} fields ({pdf_note}) for {job['company']}{attn_note}! "
                 f"Check the open browser window and hit Submit."
             )
+            _show_toby_overlay(page, f"✅ Toby filled {total_filled} fields ({pdf_note}){attn_note}. Review below & click Submit!", ready=True)
+            page.bring_to_front()
+            _bring_chrome_to_front_windows()
 
             emit_toby_state(
                 state="waiting_user",

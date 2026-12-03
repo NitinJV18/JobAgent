@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f472b6" />
+      <stop offset="100%" stop-color="#fb923c" />
+    </linearGradient>
+    <linearGradient id="glow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <!-- Rounded Cozy Loft Badge -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)" />
+  <rect x="4" y="4" width="56" height="28" rx="13" fill="url(#glow)" />
+
+  <!-- Cute Mochi Cat Ears -->
+  <path d="M15 31 L18 14 L30 24 Z" fill="#fb923c" stroke="#fff7ed" stroke-width="2.2" stroke-linejoin="round" />
+  <path d="M49 31 L46 14 L34 24 Z" fill="#fff7ed" stroke="#fff7ed" stroke-width="2.2" stroke-linejoin="round" />
+  <path d="M45 27 L44.2 19 L38 24.5 Z" fill="#fbcfe8" />
+
+  <!-- Cute Mochi Face -->
+  <ellipse cx="32" cy="37" rx="19.5" ry="16" fill="#fff7ed" />
+  <!-- Ginger Forehead Patch -->
+  <path d="M18 27 Q25 22 30 28 Q26 32 19 31 Z" fill="#fb923c" opacity="0.92" />
+
+  <!-- Rosy Cheeks -->
+  <ellipse cx="20.5" cy="40.5" rx="3.4" ry="2" fill="#f9a8d4" opacity="0.85" />
+  <ellipse cx="43.5" cy="40.5" rx="3.4" ry="2" fill="#f9a8d4" opacity="0.85" />
+
+  <!-- Bright Eyes + Sparkles -->
+  <circle cx="24.5" cy="36" r="2.9" fill="#2b2434" />
+  <circle cx="39.5" cy="36" r="2.9" fill="#2b2434" />
+  <circle cx="25.5" cy="35" r="1.05" fill="#ffffff" />
+  <circle cx="40.5" cy="35" r="1.05" fill="#ffffff" />
+
+  <!-- Tiny Pink Nose & Smile -->
+  <ellipse cx="32" cy="39.2" rx="2.1" ry="1.5" fill="#f472b6" />
+  <path d="M28.5 42.2 Q32 45 32 41.2 Q32 45 35.5 42.2" fill="none" stroke="#2b2434" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Little Gold Sparkle Star (Top Right) -->
+  <path d="M51 9 L52.6 13.4 L57 15 L52.6 16.6 L51 21 L49.4 16.6 L45 15 L49.4 13.4 Z" fill="#fef08a" />
+</svg>

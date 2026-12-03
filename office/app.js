@@ -426,24 +426,26 @@ async function triggerAskToby(targetLabel = '', rowNum = 0) {
 }
 
 async function markTobyApplied(rowNum, company, title, jobUrl) {
-  const base = localBridgeAvailable ? bridgeBaseUrl : 'http://127.0.0.1:5173';
-  try {
-    const res = await fetch(`${base}/api/toby/mark-applied`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ row: Number(rowNum), company, title, url: jobUrl }),
-    });
-    const data = await res.json();
-    if (data.ok) {
-      showToast(`✅ Marked ${company} as Applied!`, 3500);
-      playSoftChime(783.99);
-      setTimeout(pollTelemetry, 900);
-      return;
+  const bases = [tobyLocalBridgeUrl, 'http://127.0.0.1:5173', 'http://localhost:5173', bridgeBaseUrl].filter(Boolean);
+  for (const base of bases) {
+    try {
+      const res = await fetch(`${base}/api/toby/mark-applied`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ row: Number(rowNum), company, title, url: jobUrl }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast(`✅ Marked ${company} as Applied!`, 3500);
+        playSoftChime(783.99);
+        setTimeout(pollTelemetry, 900);
+        return;
+      }
+    } catch {
+      // Try next bridge
     }
-  } catch {
-    // Ignore
   }
-  showToast('⚠️ Could not reach local loft server to mark Applied.', 3500);
+  showToast('⚠️ Could not reach local Toby bridge to mark Applied.', 3500);
 }
 
 function renderDrawer() {

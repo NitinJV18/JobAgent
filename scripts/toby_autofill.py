@@ -225,8 +225,15 @@ def _fill_frame(frame, resume_pdf: Path | None, cl_pdf: Path | None) -> dict[str
                         loc.scroll_into_view_if_needed(timeout=1500)
                     except Exception:
                         pass
+                    role = (loc.get_attribute("role") or "").lower()
                     loc.fill(val)
-                    time.sleep(0.14)
+                    if role == "combobox":
+                        time.sleep(0.35)
+                        try:
+                            loc.press("Enter")
+                        except Exception:
+                            pass
+                    time.sleep(0.12)
                     filled_fields.append(hint.split("|")[0].strip()[:30] or "field")
             except Exception:
                 continue
@@ -295,7 +302,7 @@ def _fill_frame(frame, resume_pdf: Path | None, cl_pdf: Path | None) -> dict[str
 
 
 def _bring_chrome_to_front_windows(company_hint: str = "") -> None:
-    """Bring Toby's newly opened Chrome window to the foreground on Windows."""
+    """Force Toby's Chrome window visible and into the foreground on Windows (even if spawned from a hidden shell)."""
     if sys.platform != "win32":
         return
     try:
@@ -305,29 +312,24 @@ def _bring_chrome_to_front_windows(company_hint: str = "") -> None:
         EnumWindows = user32.EnumWindows
         EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
         GetWindowTextW = user32.GetWindowTextW
-        IsWindowVisible = user32.IsWindowVisible
         matches = []
 
         def _cb(h, _):
-            if IsWindowVisible(h):
-                buf = ctypes.create_unicode_buffer(256)
-                GetWindowTextW(h, buf, 256)
-                title = buf.value or ""
-                if title and ("Chrome" in title or "Edge" in title):
-                    matches.append((h, title))
+            buf = ctypes.create_unicode_buffer(256)
+            GetWindowTextW(h, buf, 256)
+            title = buf.value or ""
+            if title and ("Chrome" in title or "Edge" in title or "Job Application" in title):
+                matches.append((h, title))
             return True
 
         EnumWindows(EnumWindowsProc(_cb), 0)
         hint_l = (company_hint or "").strip().lower()
-        target_h = None
-        if hint_l:
-            for h, title in matches:
-                if hint_l in title.lower():
-                    target_h = h
-                    break
-        if target_h:
-            user32.ShowWindow(target_h, 9)  # SW_RESTORE
-            user32.SetForegroundWindow(target_h)
+        for h, title in matches:
+            if hint_l and hint_l in title.lower():
+                user32.ShowWindow(h, 5)  # SW_SHOW (un-hide if inherited SW_HIDE!)
+                user32.ShowWindow(h, 3)  # SW_MAXIMIZE
+                user32.SetForegroundWindow(h)
+                return
     except Exception:
         pass
 

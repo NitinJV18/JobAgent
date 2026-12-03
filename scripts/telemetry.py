@@ -119,6 +119,7 @@ def emit_lauren_state(
                 "match_score": j.get("match_score", 0),
                 "ats_match_pct": j.get("ats_match_pct"),
                 "location": j.get("location", ""),
+                "nc_local": bool(j.get("nc_local")),
                 "url": j.get("url", ""),
                 "resume_drive_url": j.get("resume_drive_url", ""),
                 "cover_letter_drive_url": j.get("cover_letter_drive_url", ""),

@@ -39,6 +39,9 @@ GREENHOUSE_BOARDS = [
     "project44", "coursera", "udemy", "block", "sofi", "mercury",
     "gong", "fivetran", "dbt", "retool", "webflow", "canva",
     "shipbob", "flockfreight", "procore", "symbotic", "wayfair", "chewy",
+    # North Carolina / Research Triangle / Charlotte employers
+    "pendo", "bandwidth", "epicgames", "sas", "redventures", "lendingtree",
+    "relativity", "druva",
 ]
 
 ASHBY_BOARDS = [
@@ -51,7 +54,7 @@ ASHBY_BOARDS = [
 LEVER_BOARDS = [
     "spotify", "netflix", "zoox", "nuro", "weride", "ro",
     "healthedge", "whoop", "peloton", "highspot", "outreach",
-    "coupa", "smartsheet", "box", "docusign",
+    "coupa", "smartsheet", "box", "docusign", "spreetail",
 ]
 
 # Verified Workday CXS Fortune 500 portals (fast, non-429 JSON endpoints)
@@ -95,6 +98,12 @@ COMPANY_DISPLAY_NAMES = {
     "cloudflare": "Cloudflare",
     "instacart": "Instacart",
     "airtable": "Airtable",
+    "epicgames": "Epic Games",
+    "redventures": "Red Ventures",
+    "lendingtree": "LendingTree",
+    "sas": "SAS",
+    "pendo": "Pendo",
+    "bandwidth": "Bandwidth",
 }
 
 ROLE_PATTERNS = [
@@ -152,7 +161,12 @@ HARD_EXCLUDE_JD_REGEX = re.compile(
 )
 
 US_LOCATION_HINT = re.compile(
-    r"\b(united\s+states|usa|u\.s\.|us\b|remote\s*[-–—(]?\s*us|remote\s+us|new\s+york|nyc|san\s+francisco|seattle|austin|boston|chicago|raleigh|durham|atlanta|denver|los\s+angeles|san\s+jose|palo\s+alto|mountain\s+view|menlo\s+park|redmond|bellevue|dallas|houston|miami|washington,?\s*dc|charlotte|phoenix|minneapolis|detroit|pittsburgh|philadelphia|san\s+diego|portland|salt\s+lake|santa\s+clara|sunnyvale|tempe|oakland|ca|ny|tx|wa|ma|il|nc|ga|co|va|md|nj|pa|fl|oh|mi|mn|az|or|ut|tn|in|wi|mo)\b",
+    r"\b(united\s+states|usa|u\.s\.|us\b|remote\s*[-–—(]?\s*us|remote\s+us|new\s+york|nyc|san\s+francisco|seattle|austin|boston|chicago|raleigh|durham|chapel\s+hill|cary|morrisville|research\s+triangle|rtp|atlanta|denver|los\s+angeles|san\s+jose|palo\s+alto|mountain\s+view|menlo\s+park|redmond|bellevue|dallas|houston|miami|washington,?\s*dc|charlotte|greensboro|winston[- ]salem|asheville|wilmington|north\s+carolina|phoenix|minneapolis|detroit|pittsburgh|philadelphia|san\s+diego|portland|salt\s+lake|santa\s+clara|sunnyvale|tempe|oakland|ca|ny|tx|wa|ma|il|nc|ga|co|va|md|nj|pa|fl|oh|mi|mn|az|or|ut|tn|in|wi|mo)\b",
+    re.IGNORECASE,
+)
+
+NC_LOCAL_REGEX = re.compile(
+    r"\b(raleigh|durham|chapel\s+hill|cary|morrisville|apex|wake\s+forest|research\s+triangle|rtp|charlotte|greensboro|winston[- ]salem|asheville|wilmington|north\s+carolina)\b|,\s*nc\b",
     re.IGNORECASE,
 )
 
@@ -289,11 +303,13 @@ def make_job_record(
     if not keep:
         return None
 
+    is_nc = bool(NC_LOCAL_REGEX.search(location or "") or NC_LOCAL_REGEX.search((desc or "")[:500]))
     return {
         "source": source,
         "company": company,
         "title": title.strip(),
         "location": location.strip(),
+        "nc_local": is_nc,
         "url": url.strip(),
         "published_at": published_at,
         "min_yoe_detected": min_yoe,

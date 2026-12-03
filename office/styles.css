@@ -262,6 +262,49 @@ body,
   filter: brightness(1.06);
 }
 
+.ctrl-btn.run-now {
+  background: linear-gradient(135deg, #10b981, #0d9488);
+  color: #ffffff;
+  padding: 7px 13px;
+  border-radius: 12px;
+  box-shadow: 0 5px 14px rgba(16, 185, 129, 0.32);
+}
+
+.ctrl-btn.run-now:hover {
+  filter: brightness(1.07);
+}
+
+.ctrl-btn.run-now.working {
+  background: linear-gradient(135deg, #f59e0b, #ea580c);
+  animation: pulseGlow 1.5s ease-in-out infinite;
+}
+
+@keyframes pulseGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.45); }
+  50% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); }
+}
+
+.run-now-banner {
+  background: linear-gradient(135deg, #ecfdf5, #f0fdfa);
+  border: 1.5px solid #6ee7b7;
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nc-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #fef2f2;
+  color: #b91c1c;
+  margin-left: 4px;
+}
+
 /* Bottom State Preview Dock */
 .hud-bottom {
   position: absolute;

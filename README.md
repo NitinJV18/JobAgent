@@ -5,7 +5,7 @@ A cozy 3D virtual workspace (`office/`) powered by real Antigravity agents — s
 ## Live 3D Virtual Workspace (`office/`)
 - Built with zero-build-step pure ES Modules + **Three.js** (`office/`), deployable automatically via **GitHub Pages** (`.github/workflows/deploy-pages.yml`).
 - Features **Lauren** at Desk #1 with live animated states (`Coffee Break`, `Deep Search` radar, `Tailoring PDFs` floating pages, `9 AM Mail Run` pneumatic cloud chute, and `Celebrate!` confetti), **Mochi the Office Cat** (click to pet!), Morning/Sunset/Night lighting moods, a live analog clock, and Open Desks #2 & #3 ready for future agents.
-- **Run locally:** `python -m http.server 5173 --directory office` -> open `http://localhost:5173`.
+- **Run locally with live "▶ Run Lauren Now" button:** Double-click `start_loft.bat` (or run `python scripts/loft_server.py --port 5173 --open`) -> open `http://localhost:5173`. Clicking **▶ Run Lauren Now** spawns a real Antigravity run for Lauren, animates her live across every stage, updates your Google Sheet & Drive, and emails your Gmail digest!
 - **Live telemetry:** Every time Lauren runs, `scripts/telemetry.py` writes PII-free state & metrics into `office/state/agents.json` and pushes it to GitHub so the 3D loft stays in sync!
 
 ---

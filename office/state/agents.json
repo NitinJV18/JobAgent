@@ -1,6 +1,6 @@
 {
   "workspace_name": "Nitin's Cozy Agent Loft",
-  "updated_at": "2026-12-03T18:11:01.324140+00:00",
+  "updated_at": "2026-12-03T18:28:55.863540+00:00",
   "agents": {
     "lauren": {
       "id": "lauren",
@@ -8,10 +8,10 @@
       "role": "Job Search & Application Strategist",
       "desk": "desk-1",
       "accent": "#f472b6",
-      "state": "celebrating",
-      "animation": "celebrate_bounce",
-      "thought_bubble": "Fresh batch ready! 15 US roles, 30 tailored PDFs & Sheet updated.",
-      "progress": 1.0,
+      "state": "tailoring",
+      "animation": "typing_fast",
+      "thought_bubble": "Crafting 15 tailored 1-page resumes and witty dash-free cover letters...",
+      "progress": 0.65,
       "schedule": "Daily at 9:00 AM ET",
       "last_run_date": "2026-12-03",
       "metrics": {
@@ -211,12 +211,17 @@
       ],
       "activity_log": [
         {
+          "time": "2026-12-03T18:28:55.863540+00:00",
+          "state": "tailoring",
+          "message": "Tailoring 15 roles in parallel"
+        },
+        {
           "time": "2026-12-03T18:11:01.324140+00:00",
           "state": "celebrating",
           "message": "Packaged 15 roles (30 PDFs) for 2026-12-03"
         }
       ],
-      "updated_at": "2026-12-03T18:11:01.324140+00:00"
+      "updated_at": "2026-12-03T18:28:55.863540+00:00"
     }
   }
 }

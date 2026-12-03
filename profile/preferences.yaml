@@ -19,6 +19,15 @@ search_criteria:
   freshness_window_hours: 24
   locations:
     - "United States (Anywhere — Remote, Hybrid, or Onsite)"
+  preferred_local_regions:
+    regions:
+      - "Raleigh, NC"
+      - "Durham, NC"
+      - "Cary / Morrisville / Chapel Hill / Research Triangle Park (RTP), NC"
+      - "Charlotte, NC"
+      - "North Carolina (Statewide)"
+    fit_score_boost: 0.4
+    note: "Minor preference for jobs local to Raleigh, Research Triangle, Charlotte, and North Carolina (+0.4 fit score boost and NC Local badge), while continuing to capture top nationwide US and Remote roles."
   experience_levels:
     - "New Grad (2027 / May 2027)"
     - "Entry / Associate"

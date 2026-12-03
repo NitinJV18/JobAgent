@@ -36,7 +36,7 @@ python c:/Users/nitin/OneDrive/Desktop/JobAgent/scripts/jobagent.py sync-tracker
    ```powershell
    python c:/Users/nitin/OneDrive/Desktop/JobAgent/scripts/jobagent.py fetch-live --hours 24 --only-new --out c:/Users/nitin/OneDrive/Desktop/JobAgent/output/YYYY-MM-DD/live_ats_jobs.json
    ```
-2. **Deep Web Search (`search_web`)** across the broader US market for roles opened in the last 24 hours across Product Management, Program/Project Management, Business Analytics/Strategy, Supply Chain/Operations, and Rotational/LDP tracks.
+2. **Deep Web Search (`search_web`)** across the broader US market for roles opened in the last 24 hours across Product Management, Program/Project Management, Business Analytics/Strategy, Supply Chain/Operations, and Rotational/LDP tracks — including a dedicated **Raleigh / Durham / Research Triangle / Charlotte / North Carolina** local sweep. Give North Carolina local roles a minor **+0.4 fit score preference** and tag them `nc_local: true` (while keeping all strong nationwide US & Remote roles).
 3. **Merge & Deduplicate**:
    Combine qualified matches into `output/YYYY-MM-DD/candidates_raw.json` and deduplicate via:
    ```powershell

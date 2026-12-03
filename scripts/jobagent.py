@@ -700,6 +700,7 @@ def cmd_package_day(args: argparse.Namespace) -> None:
         score = j.get("match_score", "-")
         tier = j.get("tier") or "Strong Fit"
         t_bg, t_fg = _tier_badge(tier)
+        nc_pill = '<span style="display:inline-block;padding:1px 6px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-weight:700;font-size:10.5px;margin-left:5px;">NC Local</span>' if j.get("nc_local") else ""
         ats_str = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else "—"
         action_btns = [
             f'<a href="{esc(j.get("url"))}" style="display:inline-block;padding:5px 10px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:5px;font-size:11.5px;font-weight:600;margin:2px;">Apply</a>'
@@ -723,7 +724,7 @@ def cmd_package_day(args: argparse.Namespace) -> None:
               </td>
               <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;text-align:center;font-size:12px;font-weight:700;color:#1e3a8a;">{esc(ats_str)}</td>
               <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;font-size:13px;font-weight:700;color:#111827;">{esc(j.get('company'))}</td>
-              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#111827;">{esc(j.get('title'))}<br><span style="font-size:11px;color:#6b7280;">{esc(j.get('location'))}</span></td>
+              <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;font-size:12.5px;color:#111827;">{esc(j.get('title'))}<br><span style="font-size:11px;color:#6b7280;">{esc(j.get('location'))}</span>{nc_pill}</td>
               <td style="padding:10px 6px;border-bottom:1px solid #e5e7eb;text-align:center;white-space:nowrap;">{"".join(action_btns)}</td>
             </tr>
             """

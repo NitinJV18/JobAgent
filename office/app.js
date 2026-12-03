@@ -35,6 +35,9 @@ let selectedDrawer = null;
 let mochiPets = 0;
 let soundOn = true;
 let toastTimer = null;
+let localBridgeAvailable = false;
+let liveRunActive = false;
+let demoSequenceTimers = [];
 
 function esc(str) {
   return String(str ?? '')
@@ -78,18 +81,87 @@ function updateCountdown() {
   if (el) el.textContent = `⏱ Next 9 AM run: ${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
 }
 
-function showMochiToast() {
-  mochiPets += 1;
-  const btn = document.getElementById('pet-mochi-btn');
-  if (btn) btn.textContent = `🐱 Mochi (${mochiPets})`;
+function showToast(msg, durationMs = 3200) {
   const toast = document.getElementById('mochi-toast');
   if (!toast) return;
-  toast.textContent = `🐾 Mochi purrs happily! (${mochiPets} ${mochiPets === 1 ? 'pet' : 'pets'})`;
+  toast.textContent = msg;
   toast.style.display = 'block';
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toast.style.display = 'none';
-  }, 2400);
+  }, durationMs);
+}
+
+function showMochiToast() {
+  mochiPets += 1;
+  const btn = document.getElementById('pet-mochi-btn');
+  if (btn) btn.textContent = `🐱 Mochi (${mochiPets})`;
+  showToast(`🐾 Mochi purrs happily! (${mochiPets} ${mochiPets === 1 ? 'pet' : 'pets'})`, 2400);
+}
+
+function updateRunButtonUI(running, elapsedSec = 0) {
+  const btn = document.getElementById('run-lauren-btn');
+  if (!btn) return;
+  if (running) {
+    const mins = Math.floor(elapsedSec / 60);
+    const secs = String(elapsedSec % 60).padStart(2, '0');
+    btn.textContent = `⏳ Lauren Working (${mins}:${secs})`;
+    btn.classList.add('working');
+  } else {
+    btn.textContent = localBridgeAvailable ? '▶ Run Lauren Now' : '▶ Watch Lauren Work';
+    btn.classList.remove('working');
+  }
+}
+
+async function triggerRunLaurenNow() {
+  // Cancel any demo sequence timers
+  demoSequenceTimers.forEach((id) => clearTimeout(id));
+  demoSequenceTimers = [];
+
+  if (localBridgeAvailable) {
+    try {
+      const res = await fetch('./api/lauren/run', { method: 'POST' });
+      const data = await res.json();
+      if (res.status === 202 || data.started) {
+        liveRunActive = true;
+        previewState = null; // Follow REAL live telemetry!
+        updateRunButtonUI(true, 0);
+        setActiveCam('lauren');
+        showToast('🚀 Lauren started a REAL job hunt! Watch her work — your Gmail digest is on the way.', 5000);
+        playSoftChime(659.25);
+        pollTelemetry();
+        return;
+      }
+      showToast(data.message || data.error || 'Lauren is already working!', 3500);
+      return;
+    } catch {
+      // Fall through to hosted demo walkthrough
+    }
+  }
+
+  // Hosted GitHub Pages mode (no local PC bridge): play an interactive choreographed walkthrough
+  // AND show the 1-click local command hint!
+  showToast('✨ Playing live workflow preview! (Double-click start_loft.bat on your PC to trigger real Gmail runs)', 5500);
+  playSoftChime(659.25);
+  const steps = [
+    { delay: 0, state: 'searching', cam: 'lauren' },
+    { delay: 4500, state: 'tailoring', cam: 'lauren' },
+    { delay: 9500, state: 'delivering', cam: 'mail' },
+    { delay: 14500, state: 'celebrating', cam: 'overview' },
+  ];
+  updateRunButtonUI(true, 0);
+  steps.forEach((step, idx) => {
+    const tid = setTimeout(() => {
+      previewState = step.state;
+      syncThoughtBubble();
+      sceneCtrl.setCameraPreset(step.cam);
+      if (idx === steps.length - 1) {
+        updateRunButtonUI(false);
+        playSoftChime(783.99);
+      }
+    }, step.delay);
+    demoSequenceTimers.push(tid);
+  });
 }
 
 function syncThoughtBubble() {
@@ -122,7 +194,7 @@ function renderDrawer() {
         return `
           <div class="job-item">
             <div class="job-top">
-              <span class="job-company">${esc(job.company)}</span>
+              <span class="job-company">${esc(job.company)}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
               <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(atsLabel)}</span>
             </div>
             <div class="job-title">${esc(job.title)}</div>
@@ -145,6 +217,12 @@ function renderDrawer() {
         <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
       </div>
       <div class="drawer-body">
+        <div class="run-now-banner">
+          <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.3;">
+            ${localBridgeAvailable ? '🟢 Live Local Bridge Connected<br><span style="font-weight:600;color:#047857;">Click to run &amp; email digest now</span>' : '☁️ GitHub Pages View<br><span style="font-weight:600;color:#047857;">Run start_loft.bat locally for real triggers</span>'}
+          </div>
+          <button id="drawer-run-btn" class="ctrl-btn run-now">${liveRunActive ? '⏳ Working...' : '▶ Run Now'}</button>
+        </div>
         <div class="metrics-grid">
           <div class="metric-tile">
             <div class="metric-val">${esc(m.jobs_today ?? 0)}</div>
@@ -200,6 +278,9 @@ function renderDrawer() {
   document.getElementById('drawer-close')?.addEventListener('click', () => {
     selectedDrawer = null;
     renderDrawer();
+  });
+  document.getElementById('drawer-run-btn')?.addEventListener('click', () => {
+    triggerRunLaurenNow();
   });
 }
 
@@ -298,9 +379,44 @@ document.getElementById('inspect-btn').addEventListener('click', () => {
   playSoftChime(587.33);
 });
 
+document.getElementById('run-lauren-btn').addEventListener('click', () => {
+  triggerRunLaurenNow();
+});
+
+async function checkLocalBridge() {
+  try {
+    const res = await fetch(`./api/health?t=${Date.now()}`);
+    if (!res.ok) return;
+    const info = await res.json();
+    if (info?.mode === 'live_local') {
+      localBridgeAvailable = true;
+      const st = info.lauren || {};
+      liveRunActive = Boolean(st.running);
+      updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
+      if (selectedDrawer === 'lauren') renderDrawer();
+    }
+  } catch {
+    localBridgeAvailable = false;
+    updateRunButtonUI(false);
+  }
+}
+
 // Load & poll live telemetry JSON
 async function pollTelemetry() {
   try {
+    if (localBridgeAvailable) {
+      const sRes = await fetch(`./api/lauren/status?t=${Date.now()}`);
+      if (sRes.ok) {
+        const st = await sRes.json();
+        const wasRunning = liveRunActive;
+        liveRunActive = Boolean(st.running);
+        updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
+        if (wasRunning && !liveRunActive && st.last_exit_code === 0) {
+          showToast('🎉 Lauren finished! Check your Gmail inbox & Live Sheet Tracker.', 6000);
+          playSoftChime(783.99);
+        }
+      }
+    }
     const res = await fetch(`./state/agents.json?t=${Date.now()}`);
     if (!res.ok) return;
     const data = await res.json();
@@ -318,5 +434,5 @@ async function pollTelemetry() {
 updateCountdown();
 setInterval(updateCountdown, 1000);
 syncThoughtBubble();
-pollTelemetry();
-setInterval(pollTelemetry, 8000);
+checkLocalBridge().then(pollTelemetry);
+setInterval(pollTelemetry, 2500);

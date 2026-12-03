@@ -44,37 +44,38 @@
       <!-- Top HUD -->
       <header class="hud-top">
         <div class="brand-card">
-          <div class="brand-badge">✨</div>
+          <div class="brand-badge">🎄</div>
           <div>
             <div class="brand-title">Nitin's Cozy Agent Loft</div>
             <div class="brand-sub">
-              <span class="pill-live">1/3 Agents Active • Lauren</span>
-              <span id="countdown-el">⏱ Next 9 AM run: --</span>
+              <span class="pill-live">1/3 Active • Lauren</span>
+              <span id="countdown-el">⏱ 9 AM run: --</span>
             </div>
           </div>
         </div>
 
         <div class="controls-dock">
-          <div class="ctrl-group" title="Loft Lighting">
-            <button class="ctrl-btn active" data-mood="morning">☀️ Morning</button>
-            <button class="ctrl-btn" data-mood="sunset">🌅 Sunset</button>
-            <button class="ctrl-btn" data-mood="night">🌙 Night</button>
+          <div class="ctrl-group" title="Loft Lighting (Auto-synced to ET)">
+            <button class="ctrl-btn active" data-mood="morning" title="Morning">☀️<span>Morning</span></button>
+            <button class="ctrl-btn" data-mood="sunset" title="Sunset">🌅<span>Sunset</span></button>
+            <button class="ctrl-btn" data-mood="night" title="Night">🌙<span>Night</span></button>
           </div>
 
           <div class="ctrl-group" title="Camera Focus">
-            <button class="ctrl-btn active" data-cam="overview">🏠 Loft</button>
-            <button class="ctrl-btn" data-cam="lauren">👩‍💻 Lauren</button>
-            <button class="ctrl-btn" data-cam="lounge">☕ Lounge</button>
+            <button class="ctrl-btn active" data-cam="overview" title="Loft Overview">🏠<span>Loft</span></button>
+            <button class="ctrl-btn" data-cam="lauren" title="Focus Lauren">👩‍💻<span>Lauren</span></button>
+            <button class="ctrl-btn" data-cam="lounge" title="Focus Lounge">☕<span>Lounge</span></button>
           </div>
 
-          <button id="pet-mochi-btn" class="ctrl-btn" title="Pet Mochi the Office Cat">🐱 Pet Mochi</button>
-          <button id="sound-btn" class="ctrl-btn" title="Toggle Chimes">🔊</button>
-          <button id="run-lauren-btn" class="ctrl-btn run-now" title="Make Lauren run a fresh 24h job search & email you now">▶ Run Lauren Now</button>
-          <button id="inspect-btn" class="ctrl-btn cta">Inspect Lauren</button>
+          <button id="pet-mochi-btn" class="ctrl-btn" title="Pet Mochi the Office Cat">🐱<span>Mochi</span></button>
+          <button id="lofi-btn" class="ctrl-btn" title="Toggle Cozy Winter Lo-Fi Music">🎵<span>Lo-Fi</span></button>
+          <button id="sound-btn" class="ctrl-btn icon-only" title="Toggle Click Chimes">🔊</button>
+          <button id="run-lauren-btn" class="ctrl-btn run-now" title="Run Lauren now & email digest">▶ Run Lauren</button>
+          <button id="inspect-btn" class="ctrl-btn cta" title="Open Lauren's Inspector">Inspect</button>
         </div>
       </header>
 
-      <div class="hint-corner">Drag to orbit • Scroll to zoom • Click Lauren, Mochi, or the Vinyl Player</div>
+      <div class="hint-corner">❄️ Drag to orbit • Scroll to zoom • Click Lauren, Mochi, Tree, or Vinyl Player</div>
 
       <!-- Slide-Over Drawer (Lauren / Future Agent Desks) -->
       <aside id="drawer" class="drawer" style="display: none"></aside>

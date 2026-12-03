@@ -36,6 +36,11 @@ let celebrateHoldUntil = 0;
 let selectedDrawer = null;
 let mochiPets = 0;
 let soundOn = true;
+let lofiOn = false;
+let lofiCtx = null;
+let lofiTimer = null;
+let lofiMaster = null;
+let lofiNoiseSrc = null;
 let toastTimer = null;
 let localBridgeAvailable = false;
 let bridgeMode = 'static';
@@ -99,8 +104,137 @@ function showToast(msg, durationMs = 3200) {
 function showMochiToast() {
   mochiPets += 1;
   const btn = document.getElementById('pet-mochi-btn');
-  if (btn) btn.textContent = `🐱 Mochi (${mochiPets})`;
+  if (btn) btn.innerHTML = `🐱<span>Mochi (${mochiPets})</span>`;
   showToast(`🐾 Mochi purrs happily! (${mochiPets} ${mochiPets === 1 ? 'pet' : 'pets'})`, 2400);
+}
+
+// Gentle procedural Cozy Winter Lo-Fi Web Audio generator (zero external MP3s!)
+const LOFI_CHORDS = [
+  [261.63, 329.63, 392.0, 493.88], // Cmaj7
+  [220.0, 261.63, 329.63, 392.0],  // Am7
+  [174.61, 220.0, 261.63, 329.63], // Fmaj7
+  [196.0, 246.94, 293.66, 349.23], // G7
+];
+
+function startLofiAudio() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!lofiCtx) lofiCtx = new AudioCtx();
+    if (lofiCtx.state === 'suspended') lofiCtx.resume();
+
+    lofiMaster = lofiCtx.createGain();
+    lofiMaster.gain.setValueAtTime(0.001, lofiCtx.currentTime);
+    lofiMaster.gain.linearRampToValueAtTime(0.085, lofiCtx.currentTime + 1.2);
+
+    const lp = lofiCtx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1150;
+    lofiMaster.connect(lp);
+    lp.connect(lofiCtx.destination);
+
+    // Subtle warm vinyl / winter rain hush
+    const bufSize = lofiCtx.sampleRate * 2;
+    const noiseBuf = lofiCtx.createBuffer(1, bufSize, lofiCtx.sampleRate);
+    const ch = noiseBuf.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) {
+      ch[i] = (Math.random() * 2 - 1) * (Math.random() > 0.997 ? 0.35 : 0.04);
+    }
+    lofiNoiseSrc = lofiCtx.createBufferSource();
+    lofiNoiseSrc.buffer = noiseBuf;
+    lofiNoiseSrc.loop = true;
+    const nGain = lofiCtx.createGain();
+    nGain.gain.value = 0.05;
+    lofiNoiseSrc.connect(nGain);
+    nGain.connect(lofiMaster);
+    lofiNoiseSrc.start();
+
+    let step = 0;
+    const playChord = () => {
+      if (!lofiOn || !lofiCtx || !lofiMaster) return;
+      const now = lofiCtx.currentTime;
+      const chord = LOFI_CHORDS[step % LOFI_CHORDS.length];
+      chord.forEach((freq, idx) => {
+        const osc = lofiCtx.createOscillator();
+        const g = lofiCtx.createGain();
+        osc.type = idx === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.04);
+        g.gain.setValueAtTime(0.0001, now + idx * 0.04);
+        g.gain.linearRampToValueAtTime(0.2 / chord.length, now + idx * 0.04 + 0.14);
+        g.gain.exponentialRampToValueAtTime(0.0005, now + 3.4);
+        osc.connect(g);
+        g.connect(lofiMaster);
+        osc.start(now + idx * 0.04);
+        osc.stop(now + 3.5);
+      });
+      step += 1;
+    };
+    playChord();
+    lofiTimer = setInterval(playChord, 3400);
+  } catch {
+    // AudioContext blocked until gesture
+  }
+}
+
+function stopLofiAudio() {
+  clearInterval(lofiTimer);
+  lofiTimer = null;
+  try {
+    if (lofiNoiseSrc) {
+      lofiNoiseSrc.stop();
+      lofiNoiseSrc.disconnect();
+      lofiNoiseSrc = null;
+    }
+    if (lofiMaster && lofiCtx) {
+      lofiMaster.gain.cancelScheduledValues(lofiCtx.currentTime);
+      lofiMaster.gain.linearRampToValueAtTime(0.0001, lofiCtx.currentTime + 0.25);
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function toggleLofiMusic() {
+  lofiOn = !lofiOn;
+  const btn = document.getElementById('lofi-btn');
+  if (btn) btn.classList.toggle('active', lofiOn);
+  sceneCtrl.setVinylPlaying(lofiOn);
+  if (lofiOn) {
+    startLofiAudio();
+    showToast('🎵 Cozy winter lo-fi playing on the vinyl player!', 2600);
+  } else {
+    stopLofiAudio();
+    showToast('⏸️ Paused the loft vinyl player.', 2000);
+  }
+}
+
+function getAutoEasternMood() {
+  try {
+    const hr = Number(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        hour: 'numeric',
+        hour12: false,
+      }).format(new Date()),
+    );
+    if (hr >= 6 && hr < 17) return 'morning';
+    if (hr >= 17 && hr < 20) return 'sunset';
+    return 'night';
+  } catch {
+    const hr = new Date().getHours();
+    if (hr >= 6 && hr < 17) return 'morning';
+    if (hr >= 17 && hr < 20) return 'sunset';
+    return 'night';
+  }
+}
+
+function applyMood(moodKey, withChime = false) {
+  const m = ['morning', 'sunset', 'night'].includes(moodKey) ? moodKey : 'morning';
+  document.querySelectorAll('[data-mood]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mood === m);
+  });
+  document.body.classList.toggle('theme-night', m === 'night');
+  sceneCtrl.setMood(m);
+  if (withChime) playSoftChime(m === 'night' ? 440 : 587.33);
 }
 
 function updateRunButtonUI(running, elapsedSec = 0) {
@@ -109,10 +243,10 @@ function updateRunButtonUI(running, elapsedSec = 0) {
   if (running) {
     const mins = Math.floor(elapsedSec / 60);
     const secs = String(elapsedSec % 60).padStart(2, '0');
-    btn.textContent = `⏳ Lauren Working (${mins}:${secs})`;
+    btn.textContent = `⏳ Working (${mins}:${secs})`;
     btn.classList.add('working');
   } else {
-    btn.textContent = localBridgeAvailable ? '▶ Run Lauren Now' : '▶ Watch Lauren Work';
+    btn.textContent = localBridgeAvailable ? '▶ Run Lauren' : '▶ Watch Lauren';
     btn.classList.remove('working');
   }
 }
@@ -333,7 +467,7 @@ const thoughtAnchor = document.getElementById('thought-anchor');
 const sceneCtrl = createCozyOfficeScene({
   container: document.getElementById('canvas-mount'),
   initialJobsCount: lauren.metrics.jobs_today,
-  onSelectObject(id) {
+  onSelectObject(id, info) {
     if (id === 'mochi') {
       showMochiToast();
       playSoftChime(698.46);
@@ -348,8 +482,11 @@ const sceneCtrl = createCozyOfficeScene({
       renderDrawer();
       playSoftChime(659.25);
     } else if (id === 'vinyl') {
-      showToast('🎵 Toggled the loft vinyl record player!', 2200);
-      playSoftChime(523.25);
+      toggleLofiMusic();
+    } else if (id === 'tree') {
+      const mode = info?.mode || 'twinkle';
+      showToast(`🎄 Tree lights switched to ${mode} mode!`, 2300);
+      playSoftChime(880);
     } else if (id === 'slot-2' || id === 'slot-3') {
       selectedDrawer = id;
       renderDrawer();
@@ -379,10 +516,7 @@ thoughtAnchor.addEventListener('click', () => {
 
 document.querySelectorAll('[data-mood]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const m = btn.dataset.mood;
-    document.querySelectorAll('[data-mood]').forEach((b) => b.classList.toggle('active', b === btn));
-    sceneCtrl.setMood(m);
-    playSoftChime(m === 'night' ? 440 : 587.33);
+    applyMood(btn.dataset.mood, true);
   });
 });
 
@@ -398,6 +532,10 @@ document.getElementById('pet-mochi-btn').addEventListener('click', () => {
   setActiveCam('lounge');
   showMochiToast();
   playSoftChime(740);
+});
+
+document.getElementById('lofi-btn')?.addEventListener('click', () => {
+  toggleLofiMusic();
 });
 
 document.getElementById('sound-btn').addEventListener('click', (e) => {
@@ -485,6 +623,7 @@ async function pollTelemetry() {
   }
 }
 
+applyMood(getAutoEasternMood(), false);
 updateCountdown();
 setInterval(updateCountdown, 1000);
 syncThoughtBubble();

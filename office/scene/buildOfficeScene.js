@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
+import { createFestiveDecor, makeTartanRugTexture, makeCreamRugTexture } from './festiveDecor.js';
 
 const MOODS = {
   morning: {
@@ -172,18 +173,51 @@ function makeWindowSkyTexture(topHex, botHex, isNight = false) {
     ctx.beginPath();
     ctx.arc(204, 52, 19, 0, Math.PI * 2);
     ctx.fill();
-  } else {
-    // Fluffy pastel clouds
-    ctx.fillStyle = 'rgba(255,255,255,0.78)';
-    [
-      [60, 82, 22], [82, 76, 26], [105, 84, 20],
-      [170, 128, 18], [190, 122, 24], [212, 129, 17],
-    ].forEach(([cx, cy, r]) => {
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fill();
-    });
   }
+
+  // Snowy winter hills, pine trees, and a tiny cabin (drifting clouds + falling snow are animated on top)
+  ctx.fillStyle = isNight ? '#c7d2fe' : '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(0, 256);
+  ctx.lineTo(0, 200);
+  ctx.quadraticCurveTo(70, 168, 140, 198);
+  ctx.quadraticCurveTo(200, 176, 256, 192);
+  ctx.lineTo(256, 256);
+  ctx.fill();
+  const pineCol = isNight ? '#1e3a5f' : '#2f855a';
+  [[34, 200, 28], [62, 193, 36], [196, 188, 32], [226, 194, 24]].forEach(([px, py, ph]) => {
+    ctx.fillStyle = pineCol;
+    ctx.beginPath();
+    ctx.moveTo(px, py - ph);
+    ctx.lineTo(px - ph * 0.42, py);
+    ctx.lineTo(px + ph * 0.42, py);
+    ctx.fill();
+    ctx.fillStyle = isNight ? '#e0e7ff' : '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(px, py - ph);
+    ctx.lineTo(px - ph * 0.16, py - ph * 0.62);
+    ctx.lineTo(px + ph * 0.16, py - ph * 0.62);
+    ctx.fill();
+  });
+  // Little cabin with a warm window
+  ctx.fillStyle = isNight ? '#7c4a2a' : '#a0623a';
+  ctx.fillRect(122, 196, 30, 20);
+  ctx.fillStyle = isNight ? '#dbe4ff' : '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(117, 198);
+  ctx.lineTo(137, 182);
+  ctx.lineTo(157, 198);
+  ctx.fill();
+  ctx.fillStyle = isNight ? '#fde047' : '#fde68a';
+  ctx.fillRect(130, 202, 8, 7);
+  ctx.fillStyle = isNight ? '#dbe4ff' : '#f8fbff';
+  ctx.beginPath();
+  ctx.moveTo(0, 256);
+  ctx.lineTo(0, 226);
+  ctx.quadraticCurveTo(128, 206, 256, 228);
+  ctx.lineTo(256, 256);
+  ctx.fill();
+
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -809,10 +843,10 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
   clockGroup.add(minHandPivot);
   loft.add(clockGroup);
 
-  // Soft Woven Center Rug
+  // Soft Woven Holiday Rug (tartan border + cream snowflake center)
   const rug = new THREE.Mesh(
-    new THREE.CylinderGeometry(2.25, 2.25, 0.035, 36),
-    new THREE.MeshStandardMaterial({ color: '#d8e2dc', roughness: 0.95 }),
+    new THREE.CylinderGeometry(2.25, 2.25, 0.035, 48),
+    new THREE.MeshStandardMaterial({ map: makeTartanRugTexture(), roughness: 0.95 }),
   );
   rug.scale.set(1.25, 1, 0.9);
   rug.position.set(0.3, 0.02, 0.7);
@@ -820,8 +854,8 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
   loft.add(rug);
 
   const rugInner = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.75, 1.75, 0.04, 36),
-    new THREE.MeshStandardMaterial({ color: '#ffe5d9', roughness: 0.95 }),
+    new THREE.CylinderGeometry(1.75, 1.75, 0.04, 48),
+    new THREE.MeshStandardMaterial({ map: makeCreamRugTexture(), roughness: 0.95 }),
   );
   rugInner.scale.set(1.25, 1, 0.9);
   rugInner.position.set(0.3, 0.022, 0.7);
@@ -1197,7 +1231,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
   // ---------------- CUTE ROOM DECORATIONS ----------------
   // 1. Warm Twinkling Fairy String Lights draped along Back & Left Top Beams
   const fairyBulbs = [];
-  const fairyColors = ['#fef08a', '#fde68a', '#fbcfe8', '#fed7aa'];
+  const fairyColors = ['#ef4444', '#22c55e', '#facc15', '#fde68a', '#60a5fa'];
   const wireMat = new THREE.MeshBasicMaterial({ color: '#8b6f5c' });
   for (let i = 0; i < 11; i++) {
     const tNorm = i / 10;
@@ -1206,7 +1240,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     const y = 4.22 - Math.abs(sag);
     const mat = new THREE.MeshStandardMaterial({
       color: fairyColors[i % fairyColors.length],
-      emissive: '#fbbf24',
+      emissive: fairyColors[i % fairyColors.length],
       emissiveIntensity: 0.55,
       roughness: 0.2,
     });
@@ -1223,7 +1257,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     const y = 4.22 - Math.abs(sag);
     const mat = new THREE.MeshStandardMaterial({
       color: fairyColors[(i + 1) % fairyColors.length],
-      emissive: '#fbbf24',
+      emissive: fairyColors[(i + 1) % fairyColors.length],
       emissiveIntensity: 0.55,
       roughness: 0.2,
     });
@@ -1542,13 +1576,10 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     heartParticles.push(h);
   }
 
-  // Corner Potted Plants
+  // Corner Potted Plants (front-left corner now holds the Christmas tree!)
   const p1 = makePlant(1.35, '#e07a5f');
   p1.position.set(-3.9, 0, -3.9);
   loft.add(p1);
-  const p2 = makePlant(1.1, '#81b29a');
-  p2.position.set(-3.8, 0, 3.7);
-  loft.add(p2);
   const p3 = makePlant(0.95, '#f2cc8f');
   p3.position.set(3.8, 0, 3.6);
   loft.add(p3);
@@ -1574,6 +1605,41 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     scene.add(cg);
     clouds.push(cg);
   });
+
+  // ---------------- Christmas Decor, Sky Dome, Snow & Atmosphere ----------------
+  const festive = createFestiveDecor({
+    scene,
+    loft,
+    lauren,
+    mochi,
+    fairyBulbs,
+    markClickable,
+    trimMat,
+    skyPlaneMat,
+  });
+
+  // Soft pulsing hover ring under clickable characters & objects
+  const hoverRingMat = new THREE.MeshBasicMaterial({
+    color: '#f472b6',
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const hoverRing = new THREE.Mesh(new THREE.RingGeometry(0.82, 1.0, 40), hoverRingMat);
+  hoverRing.rotation.x = -Math.PI / 2;
+  hoverRing.position.y = 0.05;
+  loft.add(hoverRing);
+  let hoveredId = null;
+  const HOVER_TARGETS = {
+    lauren: { obj: () => lauren.root, r: 0.55 },
+    mochi: { obj: () => mochi.root, r: 0.42 },
+    vinyl: { obj: () => vinylGroup, r: 0.62 },
+    tree: { obj: () => festive.treeGroup, r: 0.95 },
+    mail: { obj: () => mailStation, r: 0.85 },
+    'slot-2': { obj: () => desk2Group, r: 1.3 },
+    'slot-3': { obj: () => desk3Group, r: 1.3 },
+  };
 
   // ---------------- Interactive State, Autonomous Life & Camera Lerp ----------------
   let currentLaurenState = 'idle';
@@ -1767,6 +1833,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     sunbeamMat.opacity = currentMoodKey === 'night' ? 0.0 : currentMoodKey === 'sunset' ? 0.22 : 0.28;
     skyPlaneMat.map = makeWindowSkyTexture(m.windowSkyTop, m.windowSkyBot, currentMoodKey === 'night');
     skyPlaneMat.needsUpdate = true;
+    festive.setMood(currentMoodKey);
   }
 
   function setCameraPreset(presetKey) {
@@ -1807,6 +1874,10 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     return vinylPlaying;
   }
 
+  function setVinylPlaying(playing) {
+    vinylPlaying = Boolean(playing);
+  }
+
   // Pointer raycasting for clicking desks, Lauren, Mail Chute, Vinyl Player, or Mochi
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
@@ -1825,6 +1896,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     raycaster.setFromCamera(pointer, camera);
     const hits = raycaster.intersectObjects(clickables, false);
     renderer.domElement.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+    hoveredId = hits.length > 0 ? hits[0].object.userData.interactId : null;
   }
 
   function onPointerUp(e) {
@@ -1837,12 +1909,13 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     const hits = raycaster.intersectObjects(clickables, false);
     if (hits.length > 0) {
       const id = hits[0].object.userData.interactId;
+      let info = null;
       if (id === 'mochi') {
         triggerPetMochi();
-      } else if (id === 'vinyl') {
-        toggleVinyl();
+      } else if (id === 'tree') {
+        info = { mode: festive.onTreeClick() };
       }
-      if (onSelectObject) onSelectObject(id);
+      if (onSelectObject) onSelectObject(id, info);
     }
   }
 
@@ -2236,6 +2309,31 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
       }
     }
 
+    // Update festive Christmas decor, sky dome, snowfall, sunrays, tree lights & Mochi nap Zzz
+    const mochiNappingNow =
+      !laurenPettingMochiNow &&
+      mochiPhase === 'acting' &&
+      (mochiTask === 'nap_bed' || mochiTask === 'sunbeam_nap');
+    festive.update({
+      t,
+      dt,
+      mochiNapping: mochiNappingNow,
+      mochiPos: mochi.root.position,
+    });
+
+    // Subtle pulsing ground highlight ring when hovering interactive objects
+    const hoverCfg = hoveredId ? HOVER_TARGETS[hoveredId] : null;
+    if (hoverCfg) {
+      const obj = hoverCfg.obj();
+      hoverRing.position.x += (obj.position.x - hoverRing.position.x) * 0.25;
+      hoverRing.position.z += (obj.position.z - hoverRing.position.z) * 0.25;
+      const pulse = hoverCfg.r * (1 + Math.sin(t * 4.5) * 0.05);
+      hoverRing.scale.set(pulse, pulse, 1);
+      hoverRingMat.opacity += (0.55 - hoverRingMat.opacity) * 0.2;
+    } else {
+      hoverRingMat.opacity += (0 - hoverRingMat.opacity) * 0.2;
+    }
+
     // Smooth camera preset glide
     if (desiredCamPos && desiredCamTarget) {
       camera.position.lerp(desiredCamPos, 0.07);
@@ -2269,6 +2367,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     updateJobsCount,
     triggerPetMochi,
     toggleVinyl,
+    setVinylPlaying,
     dispose() {
       cancelAnimationFrame(animFrameId);
       window.removeEventListener('resize', onResize);

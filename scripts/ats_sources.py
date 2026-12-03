@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import datetime as dt
+import gc
 import html
 import json
 import re
@@ -320,24 +321,40 @@ def make_job_record(
 
 
 def fetch_greenhouse(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
-    url = f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true"
+    # Phase 1: Lightweight listing WITHOUT ?content=true (~50x smaller RAM!)
+    url = f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs"
     try:
         data = http_get_json(url)
     except Exception:
         return []
     results = []
     for job in data.get("jobs", []):
+        title = job.get("title") or ""
+        if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+            continue
+        loc = (job.get("location") or {}).get("name") or ""
+        if not is_us_location(loc):
+            continue
         pub_dt = parse_iso_dt(job.get("first_published")) or parse_iso_dt(job.get("updated_at"))
         if not pub_dt or pub_dt < cutoff:
             continue
+        # Phase 2: Fetch full JD ONLY for matched <24h US roles!
+        desc = ""
+        jid = job.get("id")
+        if jid:
+            try:
+                det = http_get_json(f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{jid}", timeout=8)
+                desc = strip_html(det.get("content") or "")
+            except Exception:
+                pass
         rec = make_job_record(
             source="greenhouse",
             company=display_company(board),
-            title=job.get("title") or "",
-            location=(job.get("location") or {}).get("name") or "",
+            title=title,
+            location=loc,
             url=job.get("absolute_url") or "",
             published_at=pub_dt.isoformat(),
-            desc=strip_html(job.get("content") or ""),
+            desc=desc,
         )
         if rec:
             results.append(rec)
@@ -534,6 +551,8 @@ def fetch_simplify_new_grad(cutoff: dt.datetime) -> list[dict[str, Any]]:
         if rec:
             rec["tier"] = "Bullseye Fit"
             results.append(rec)
+    del listings
+    gc.collect()
     return results
 
 
@@ -542,8 +561,9 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
     cutoff = now - dt.timedelta(hours=hours)
     seen_set = seen_urls or set()
 
+    # Keep concurrency modest (5 workers) so peak RAM stays tiny (<120MB) on 512MB Render Free instances
     tasks = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
         for b in sorted(set(GREENHOUSE_BOARDS)):
             tasks.append(pool.submit(fetch_greenhouse, b, cutoff))
         for b in sorted(set(ASHBY_BOARDS)):

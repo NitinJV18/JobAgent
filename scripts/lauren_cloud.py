@@ -64,7 +64,7 @@ DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
 DEFAULT_RECIPIENT = os.environ.get("RECIPIENT_EMAIL", "nitinjvedanand@gmail.com")
 DEFAULT_DRIVE_ROOT_ID = os.environ.get("DRIVE_ROOT_FOLDER_ID", "1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q")
 DEFAULT_TRACKER_SHEET_ID = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
-MAX_JOBS_PER_RUN = int(os.environ.get("MAX_JOBS_PER_RUN", "15"))
+MAX_JOBS_PER_RUN = int(os.environ.get("MAX_JOBS_PER_RUN", "10"))
 
 HEADER_INFO = {
     "name": "Nitin Jeremiah Vedanand",
@@ -477,8 +477,19 @@ def _sync_google_workspace_service_account(
     }
 
 
+def _mem_mb() -> float:
+    try:
+        import resource  # Linux / Render
+
+        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+    except Exception:
+        return 0.0
+
+
 def _log(msg: str) -> None:
-    print(f"[LAUREN] {msg}", flush=True)
+    mb = _mem_mb()
+    tag = f" | peak_ram={mb}MB" if mb > 0 else ""
+    print(f"[LAUREN{tag}] {msg}", flush=True)
 
 
 def _send_email_https_or_smtp(subject: str, html_body: str, zip_path: Path | None = None) -> dict[str, Any]:
@@ -666,16 +677,37 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         bank = load_candidate_bank(ROOT_DIR)
         daily_jobs: list[dict[str, Any]] = []
 
-        def _process_one(pair: tuple[int, dict[str, Any]]) -> tuple[int, dict[str, Any]]:
-            idx, job = pair
-            tailored = _tailor_one_job(
-                client,
-                job,
-                research_map.get(job["company"], ""),
-                ctx,
-                date_human,
-                include_dm=(idx <= 5),
-            )
+        results: list[tuple[int, dict[str, Any]]] = []
+        # Step 3a: Tailor via Gemini API (2 lightweight HTTP threads), then Step 3b: render PDFs 1-by-1
+        # so WeasyPrint/Pango never holds two PDF render heaps in memory at once on 512MB Render Free!
+        tailored_map: dict[int, dict[str, Any]] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futs = {
+                pool.submit(
+                    _tailor_one_job,
+                    client,
+                    j,
+                    research_map.get(j["company"], ""),
+                    ctx,
+                    date_human,
+                    i <= 5,
+                ): (i, j)
+                for i, j in enumerate(selected, 1)
+            }
+            done_ai = 0
+            for fut in concurrent.futures.as_completed(futs):
+                i, j = futs[fut]
+                tailored_map[i] = fut.result()
+                done_ai += 1
+                emit_lauren_state(
+                    "tailoring",
+                    f"Written {done_ai}/{len(selected)} tailored resumes & witty zero-dash cover letters...",
+                    progress=0.58 + 0.14 * (done_ai / len(selected)),
+                )
+        gc.collect()
+
+        for idx, job in enumerate(selected, 1):
+            tailored = tailored_map[idx]
             slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
             job_dir = day_dir / slug
             job_dir.mkdir(parents=True, exist_ok=True)
@@ -693,22 +725,17 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             meta["cover_letter_pages"] = rendered["cover_letter_pages"]
             if "ats_audit" in rendered:
                 meta["ats_match_pct"] = rendered["ats_audit"]["ats_match_pct"]
+            results.append((idx, meta))
             _log(f"  Rendered [{idx}/{len(selected)}] {job['company']} - {job['title']} ({rendered['resume_pages']}p/{rendered['cover_letter_pages']}p)")
-            return idx, meta
+            emit_lauren_state(
+                "tailoring",
+                f"Rendered {idx}/{len(selected)} crisp 1-page PDFs...",
+                progress=0.72 + 0.12 * (idx / len(selected)),
+            )
+            if idx % 3 == 0:
+                gc.collect()
 
-        results: list[tuple[int, dict[str, Any]]] = []
-        # Keep concurrency at 2 to stay well under Render Free tier's 512 MB RAM ceiling
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            futs = [pool.submit(_process_one, (i, j)) for i, j in enumerate(selected, 1)]
-            for fut in concurrent.futures.as_completed(futs):
-                results.append(fut.result())
-                pct = 0.60 + 0.22 * (len(results) / len(selected))
-                emit_lauren_state(
-                    "tailoring",
-                    f"Rendered {len(results)}/{len(selected)} tailored 1-page resume + cover letter pairs...",
-                    progress=pct,
-                )
-
+        del tailored_map
         gc.collect()
         results.sort(key=lambda x: x[0])
         daily_jobs = [m for _, m in results]

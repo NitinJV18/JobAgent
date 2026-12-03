@@ -30,7 +30,9 @@ const FALLBACK_LAUREN = {
 };
 
 let lauren = structuredClone(FALLBACK_LAUREN);
-let previewState = null;
+let demoState = null;
+let idleActivityOverride = null;
+let celebrateHoldUntil = 0;
 let selectedDrawer = null;
 let mochiPets = 0;
 let soundOn = true;
@@ -126,10 +128,11 @@ async function triggerRunLaurenNow() {
       const data = await res.json();
       if (res.status === 202 || data.started) {
         liveRunActive = true;
-        previewState = null; // Follow REAL live telemetry!
+        demoState = null;
+        idleActivityOverride = null;
         updateRunButtonUI(true, 0);
         setActiveCam('lauren');
-        showToast('🚀 Lauren started a REAL job hunt! Watch her work — your Gmail digest is on the way.', 5500);
+        showToast('🚀 Lauren started a fresh job scan! Watch her work — your email digest is on the way.', 5500);
         playSoftChime(659.25);
         pollTelemetry();
         return;
@@ -141,23 +144,24 @@ async function triggerRunLaurenNow() {
     }
   }
 
-  // Hosted GitHub Pages mode (no local PC bridge): play an interactive choreographed walkthrough
-  // AND show the 1-click local command hint!
-  showToast('✨ Playing live workflow preview! (Double-click start_loft.bat on your PC to trigger real Gmail runs)', 5500);
+  // Hosted static preview fallback (no Render/local bridge): brief walkthrough then return to idle roaming
+  showToast('✨ Playing workflow preview! (Open on Render or run start_loft.bat for live runs)', 5500);
   playSoftChime(659.25);
   const steps = [
     { delay: 0, state: 'searching', cam: 'lauren' },
     { delay: 4500, state: 'tailoring', cam: 'lauren' },
     { delay: 9500, state: 'delivering', cam: 'mail' },
     { delay: 14500, state: 'celebrating', cam: 'overview' },
+    { delay: 20500, state: null, cam: 'overview' },
   ];
   updateRunButtonUI(true, 0);
   steps.forEach((step, idx) => {
     const tid = setTimeout(() => {
-      previewState = step.state;
+      demoState = step.state;
+      if (step.state) idleActivityOverride = null;
       syncThoughtBubble();
       sceneCtrl.setCameraPreset(step.cam);
-      if (idx === steps.length - 1) {
+      if (step.state === 'celebrating') {
         updateRunButtonUI(false);
         playSoftChime(783.99);
       }
@@ -166,15 +170,40 @@ async function triggerRunLaurenNow() {
   });
 }
 
-function syncThoughtBubble() {
-  const activeState = previewState || lauren.state || 'idle';
-  const bubble = (previewState && STATE_BUBBLES[previewState]) || lauren.thought_bubble;
-  document.getElementById('bubble-state').textContent = `• ${activeState}`;
-  document.getElementById('bubble-text').textContent = bubble;
+function getEffectiveLaurenState() {
+  if (demoState) return demoState;
+  const raw = lauren.state || 'idle';
+  // After a real run finishes celebrating, let Lauren relax and roam the room after 18s
+  if (raw === 'celebrating' && !liveRunActive) {
+    if (celebrateHoldUntil === 0) {
+      // If page loaded on an older celebrating timestamp (>25s old), go straight to cozy idle roaming
+      const updatedMs = Date.parse(lauren.updated_at || '');
+      if (!Number.isNaN(updatedMs) && Date.now() - updatedMs > 25000) {
+        return 'idle';
+      }
+      celebrateHoldUntil = Date.now() + 18000;
+    }
+    if (Date.now() > celebrateHoldUntil) {
+      return 'idle';
+    }
+  } else if (raw !== 'celebrating') {
+    celebrateHoldUntil = 0;
+  }
+  return raw;
+}
 
-  document.querySelectorAll('[data-state]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.state === activeState);
-  });
+function syncThoughtBubble() {
+  const activeState = getEffectiveLaurenState();
+  let stateLabel = activeState;
+  let bubble = (demoState && STATE_BUBBLES[demoState]) || lauren.thought_bubble;
+
+  if (activeState === 'idle') {
+    stateLabel = idleActivityOverride?.label || 'relaxing';
+    bubble = idleActivityOverride?.bubble || STATE_BUBBLES.idle;
+  }
+
+  document.getElementById('bubble-state').textContent = `• ${stateLabel}`;
+  document.getElementById('bubble-text').textContent = bubble;
   sceneCtrl.setLaurenState(activeState);
 }
 
@@ -314,16 +343,23 @@ const sceneCtrl = createCozyOfficeScene({
       renderDrawer();
       playSoftChime(587.33);
     } else if (id === 'mail') {
-      previewState = 'delivering';
-      syncThoughtBubble();
       sceneCtrl.setCameraPreset('mail');
       selectedDrawer = 'lauren';
       renderDrawer();
       playSoftChime(659.25);
+    } else if (id === 'vinyl') {
+      showToast('🎵 Toggled the loft vinyl record player!', 2200);
+      playSoftChime(523.25);
     } else if (id === 'slot-2' || id === 'slot-3') {
       selectedDrawer = id;
       renderDrawer();
       playSoftChime(523.25);
+    }
+  },
+  onIdleActivity(info) {
+    idleActivityOverride = info;
+    if (getEffectiveLaurenState() === 'idle') {
+      syncThoughtBubble();
     }
   },
   onBubbleProject({ x, y, visible }) {
@@ -354,17 +390,6 @@ document.querySelectorAll('[data-cam]').forEach((btn) => {
   btn.addEventListener('click', () => {
     setActiveCam(btn.dataset.cam);
     playSoftChime(523.25);
-  });
-});
-
-document.querySelectorAll('[data-state]').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    previewState = btn.dataset.state;
-    syncThoughtBubble();
-    playSoftChime(622.25);
-    if (previewState === 'delivering') {
-      sceneCtrl.setCameraPreset('mail');
-    }
   });
 });
 
@@ -429,12 +454,14 @@ async function pollTelemetry() {
         const st = await sRes.json();
         const wasRunning = liveRunActive;
         liveRunActive = Boolean(st.running);
-        if (liveRunActive && previewState) {
-          previewState = null; // Always follow live run progress automatically
+        if (liveRunActive && demoState) {
+          demoState = null;
+          idleActivityOverride = null;
         }
         updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
         if (wasRunning && !liveRunActive) {
           if (st.last_exit_code === 0) {
+            celebrateHoldUntil = Date.now() + 18000;
             showToast('🎉 Lauren finished! Check your inbox & Live Sheet Tracker.', 6000);
             playSoftChime(783.99);
           } else if (st.last_error) {

@@ -114,7 +114,7 @@ body,
 .mochi-toast {
   position: absolute;
   left: 50%;
-  top: 84px;
+  bottom: 22px;
   transform: translateX(-50%);
   background: var(--cream-strong);
   border: 2px solid rgba(251, 146, 60, 0.45);
@@ -305,68 +305,12 @@ body,
   margin-left: 4px;
 }
 
-/* Bottom State Preview Dock */
-.hud-bottom {
-  position: absolute;
-  bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  background: var(--cream);
-  backdrop-filter: blur(14px);
-  border: 1.5px solid var(--border);
-  border-radius: 999px;
-  box-shadow: var(--shadow);
-  z-index: 20;
-  max-width: calc(100vw - 24px);
-  overflow-x: auto;
-}
-
-.bottom-label {
-  font-family: 'Fredoka', sans-serif;
-  font-size: 12px;
-  color: var(--muted);
-  padding: 0 6px 0 8px;
-  white-space: nowrap;
-}
-
-.state-chip {
-  border: 1.5px solid transparent;
-  background: rgba(255, 255, 255, 0.65);
-  color: #3f354a;
-  font-family: 'Nunito', sans-serif;
-  font-size: 12px;
-  font-weight: 800;
-  padding: 6px 12px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: all 0.18s ease;
-}
-
-.state-chip:hover {
-  background: #ffffff;
-  transform: translateY(-1px);
-}
-
-.state-chip.active {
-  background: #2b2434;
-  color: #ffffff;
-  box-shadow: 0 4px 12px rgba(43, 36, 52, 0.25);
-}
-
 /* Slide-Over Agent Drawer */
 .drawer {
   position: absolute;
   top: 84px;
   right: 16px;
-  bottom: 80px;
+  bottom: 20px;
   width: 390px;
   max-width: calc(100vw - 32px);
   background: var(--cream-strong);

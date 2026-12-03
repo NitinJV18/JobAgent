@@ -263,6 +263,69 @@ function makeDeskBase(accentColor = '#f472b6') {
   return g;
 }
 
+function lerpAngle(current, target, alpha) {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * alpha;
+}
+
+function makeFramedArtTexture(kind) {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 160;
+  const ctx = c.getContext('2d');
+  if (kind === 'sunset') {
+    const grad = ctx.createLinearGradient(0, 0, 0, 160);
+    grad.addColorStop(0, '#fbcfe8');
+    grad.addColorStop(0.55, '#fed7aa');
+    grad.addColorStop(1, '#fef3c7');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 160);
+    ctx.fillStyle = '#fb7185';
+    ctx.beginPath();
+    ctx.arc(64, 68, 22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#a78bfa';
+    ctx.beginPath();
+    ctx.moveTo(0, 160);
+    ctx.lineTo(42, 92);
+    ctx.lineTo(94, 160);
+    ctx.fill();
+    ctx.fillStyle = '#7c3aed';
+    ctx.beginPath();
+    ctx.moveTo(46, 160);
+    ctx.lineTo(96, 86);
+    ctx.lineTo(128, 134);
+    ctx.lineTo(128, 160);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = '#fefce8';
+    ctx.fillRect(0, 0, 128, 160);
+    ctx.strokeStyle = '#15803d';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(64, 142);
+    ctx.quadraticCurveTo(58, 86, 66, 26);
+    ctx.stroke();
+    ctx.fillStyle = '#4ade80';
+    [
+      [48, 108, -0.6], [80, 96, 0.6], [46, 76, -0.5],
+      [82, 64, 0.55], [50, 46, -0.4], [76, 40, 0.45],
+    ].forEach(([lx, ly, rot]) => {
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(rot);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 16, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function makeLaurenCharacter() {
   const root = new THREE.Group();
   const skinMat = new THREE.MeshStandardMaterial({ color: '#f2c6a0', roughness: 0.55 });
@@ -270,23 +333,40 @@ function makeLaurenCharacter() {
   const cardiganMat = new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.55 });
   const shirtMat = new THREE.MeshStandardMaterial({ color: '#fffbeb', roughness: 0.6 });
   const pantsMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.65 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.45 });
   const glassMat = new THREE.MeshStandardMaterial({ color: '#fbbf24', metalness: 0.4, roughness: 0.25 });
   const eyeMat = new THREE.MeshStandardMaterial({ color: '#1e1b24', roughness: 0.2 });
   const blushMat = new THREE.MeshStandardMaterial({ color: '#fb7185', roughness: 0.7, transparent: true, opacity: 0.55 });
 
-  // Lower body (seated/standing cute rounded legs)
-  const hips = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.24, 16), pantsMat);
+  // Lower body (articulated legs so Lauren can sit at her desk OR walk smoothly around the loft!)
+  const hips = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.22, 16), pantsMat);
   hips.position.y = 0.58;
   hips.castShadow = true;
   root.add(hips);
 
-  [-0.1, 0.1].forEach((x) => {
-    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.22, 6, 10), pantsMat);
-    leg.position.set(x, 0.36, 0.12);
-    leg.rotation.x = Math.PI * 0.24;
-    leg.castShadow = true;
-    root.add(leg);
-  });
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.1, 0.52, 0);
+  const llMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.24, 6, 10), pantsMat);
+  llMesh.position.set(0, -0.19, 0);
+  llMesh.castShadow = true;
+  leftLeg.add(llMesh);
+  const lShoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.19), shoeMat);
+  lShoe.position.set(0, -0.37, 0.04);
+  lShoe.castShadow = true;
+  leftLeg.add(lShoe);
+  root.add(leftLeg);
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.1, 0.52, 0);
+  const rlMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.24, 6, 10), pantsMat);
+  rlMesh.position.set(0, -0.19, 0);
+  rlMesh.castShadow = true;
+  rightLeg.add(rlMesh);
+  const rShoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.19), shoeMat);
+  rShoe.position.set(0, -0.37, 0.04);
+  rShoe.castShadow = true;
+  rightLeg.add(rShoe);
+  root.add(rightLeg);
 
   // Upper body group (for breathing & leaning animations!)
   const torsoGroup = new THREE.Group();
@@ -425,6 +505,8 @@ function makeLaurenCharacter() {
     headGroup,
     leftArm,
     rightArm,
+    leftLeg,
+    rightLeg,
     leftEye,
     rightEye,
     heldMug,
@@ -433,71 +515,124 @@ function makeLaurenCharacter() {
 }
 
 function makeMochiCat() {
-  const g = new THREE.Group();
+  // Cozy pink cat bed stays in the lounge while Mochi freely roams the room!
+  const bedGroup = new THREE.Group();
   const cushion = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.56, 0.62, 0.16, 24),
+    new THREE.CylinderGeometry(0.56, 0.62, 0.14, 24),
     new THREE.MeshStandardMaterial({ color: '#fbcfe8', roughness: 0.85 }),
   );
-  cushion.position.y = 0.08;
+  cushion.position.y = 0.07;
   cushion.castShadow = true;
   cushion.receiveShadow = true;
-  g.add(cushion);
+  bedGroup.add(cushion);
 
+  const bedRim = new THREE.Mesh(
+    new THREE.TorusGeometry(0.49, 0.075, 10, 24),
+    new THREE.MeshStandardMaterial({ color: '#f9a8d4', roughness: 0.85 }),
+  );
+  bedRim.rotation.x = Math.PI / 2;
+  bedRim.position.y = 0.14;
+  bedGroup.add(bedRim);
+
+  // Mochi's free-roaming body (oriented facing +Z so atan2(dx, dz) turns her smoothly!)
+  const root = new THREE.Group();
   const catGroup = new THREE.Group();
-  catGroup.position.y = 0.26;
-  g.add(catGroup);
+  catGroup.position.y = 0.24;
+  root.add(catGroup);
 
   const creamMat = new THREE.MeshStandardMaterial({ color: '#fff7ed', roughness: 0.7 });
   const gingerMat = new THREE.MeshStandardMaterial({ color: '#fb923c', roughness: 0.65 });
   const darkMat = new THREE.MeshStandardMaterial({ color: '#1f2937' });
   const pinkMat = new THREE.MeshStandardMaterial({ color: '#f472b6' });
+  const collarMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.4 });
+  const bellMat = new THREE.MeshStandardMaterial({ color: '#fbbf24', metalness: 0.5, roughness: 0.25 });
 
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.29, 18, 18), creamMat);
-  body.scale.set(1.18, 0.78, 0.95);
+  const body = new THREE.Mesh(new THREE.SphereGeometry(0.27, 18, 18), creamMat);
+  body.scale.set(0.92, 0.76, 1.18);
   body.castShadow = true;
   catGroup.add(body);
 
   // Cute ginger spot on back
-  const spot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 14), gingerMat);
-  spot.position.set(-0.1, 0.11, -0.05);
+  const spot = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 14), gingerMat);
+  spot.position.set(0.05, 0.11, -0.09);
   catGroup.add(spot);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 18, 18), creamMat);
-  head.position.set(0.24, 0.13, 0.08);
+  // Articulated Head
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.14, 0.25);
+  catGroup.add(headGroup);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.19, 18, 18), creamMat);
   head.castShadow = true;
-  catGroup.add(head);
+  headGroup.add(head);
+
+  // Cute sky-blue collar + tiny gold bell
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.022, 8, 18), collarMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.set(0, -0.09, -0.04);
+  headGroup.add(collar);
+  const bell = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 10), bellMat);
+  bell.position.set(0, -0.11, 0.09);
+  headGroup.add(bell);
 
   // Ears
-  [[-0.08, 0.16, 0.05], [0.08, 0.16, -0.06]].forEach(([ex, ey, ez], idx) => {
-    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.13, 4), idx === 0 ? gingerMat : creamMat);
-    ear.position.set(0.24 + ex, 0.13 + ey, 0.08 + ez);
-    ear.rotation.z = idx === 0 ? 0.2 : -0.2;
-    catGroup.add(ear);
+  [[-0.1, 0.15, 0.02], [0.1, 0.15, 0.02]].forEach(([ex, ey, ez], idx) => {
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.062, 0.13, 4), idx === 0 ? gingerMat : creamMat);
+    ear.position.set(ex, ey, ez);
+    ear.rotation.z = idx === 0 ? 0.22 : -0.22;
+    headGroup.add(ear);
   });
 
-  // Eyes & pink nose
-  [0.04, 0.14].forEach((zOff) => {
-    const e = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), darkMat);
-    e.position.set(0.41, 0.15, zOff);
-    catGroup.add(e);
+  // Eyes & pink nose (facing +Z)
+  [-0.068, 0.068].forEach((xOff) => {
+    const e = new THREE.Mesh(new THREE.SphereGeometry(0.024, 8, 8), darkMat);
+    e.position.set(xOff, 0.02, 0.168);
+    headGroup.add(e);
+    const glint = new THREE.Mesh(
+      new THREE.SphereGeometry(0.008, 6, 6),
+      new THREE.MeshBasicMaterial({ color: '#ffffff' }),
+    );
+    glint.position.set(xOff + 0.008, 0.028, 0.186);
+    headGroup.add(glint);
   });
   const nose = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), pinkMat);
-  nose.position.set(0.43, 0.11, 0.09);
-  catGroup.add(nose);
+  nose.position.set(0, -0.025, 0.185);
+  headGroup.add(nose);
 
-  // Wagging tail
+  // Four animated little walking paws!
+  const paws = [];
+  [
+    [-0.11, -0.14, 0.15],
+    [0.11, -0.14, 0.15],
+    [-0.11, -0.14, -0.14],
+    [0.11, -0.14, -0.14],
+  ].forEach(([px, py, pz], idx) => {
+    const pawPivot = new THREE.Group();
+    pawPivot.position.set(px, py + 0.06, pz);
+    const pawMesh = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.042, 0.09, 6, 8),
+      idx === 1 ? gingerMat : creamMat,
+    );
+    pawMesh.position.y = -0.06;
+    pawMesh.castShadow = true;
+    pawPivot.add(pawMesh);
+    catGroup.add(pawPivot);
+    paws.push(pawPivot);
+  });
+
+  // Swishing ginger tail (at -Z)
   const tailPivot = new THREE.Group();
-  tailPivot.position.set(-0.28, 0.02, -0.02);
-  const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.28, 6, 8), gingerMat);
-  tail.position.set(-0.12, 0.12, 0);
-  tail.rotation.z = 0.7;
+  tailPivot.position.set(0, 0.04, -0.28);
+  const tail = new THREE.Mesh(new THREE.CapsuleGeometry(0.038, 0.28, 6, 8), gingerMat);
+  tail.position.set(0, 0.13, -0.11);
+  tail.rotation.x = -0.68;
   tailPivot.add(tail);
   catGroup.add(tailPivot);
 
-  return { group: g, catGroup, tailPivot };
+  return { bedGroup, root, catGroup, headGroup, tailPivot, paws };
 }
 
-export function createCozyOfficeScene({ container, onSelectObject, onBubbleProject, initialJobsCount = 15 }) {
+export function createCozyOfficeScene({ container, onSelectObject, onBubbleProject, onIdleActivity, initialJobsCount = 15 }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(MOODS.morning.sky);
   scene.fog = new THREE.Fog(MOODS.morning.fog, 22, 42);
@@ -1005,32 +1140,404 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     steamPuffs.push(puff);
   }
 
-  // Cozy Pastel Beanbag Chair
+  // Espresso bar cute extras: glass pastry dome + pink frosted donut + stacked mugs!
+  const pastryPlate = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.16, 0.03, 18),
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.35 }),
+  );
+  pastryPlate.position.set(3.45, 0.94, 0.52);
+  loft.add(pastryPlate);
+  const donut = new THREE.Mesh(
+    new THREE.TorusGeometry(0.075, 0.032, 10, 18),
+    new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.45 }),
+  );
+  donut.rotation.x = Math.PI / 2;
+  donut.position.set(3.45, 0.985, 0.52);
+  loft.add(donut);
+  const pastryDome = new THREE.Mesh(
+    new THREE.SphereGeometry(0.16, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.52),
+    new THREE.MeshPhysicalMaterial({ color: '#ffffff', transparent: true, opacity: 0.32, roughness: 0.08 }),
+  );
+  pastryDome.position.set(3.45, 0.955, 0.52);
+  loft.add(pastryDome);
+  [
+    [3.42, 0.98, 0.22, '#fef08a'],
+    [3.56, 0.98, 0.18, '#bfdbfe'],
+  ].forEach(([mx, my, mz, col]) => {
+    const mug = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.048, 0.1, 14),
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.35 }),
+    );
+    mug.position.set(mx, my, mz);
+    mug.castShadow = true;
+    loft.add(mug);
+  });
+
+  // Cozy Pastel Beanbag Chair + Soft Throw Pillow
   const beanbag = new THREE.Mesh(
     new THREE.SphereGeometry(0.76, 20, 18),
     new THREE.MeshStandardMaterial({ color: '#fdba74', roughness: 0.88 }),
   );
   beanbag.scale.set(1.08, 0.72, 1.05);
-  beanbag.position.set(2.95, 0.44, 2.55);
+  beanbag.position.set(2.95, 0.44, 2.95);
   beanbag.castShadow = true;
   beanbag.receiveShadow = true;
   loft.add(beanbag);
 
-  // Mochi the Office Cat!
-  const mochi = makeMochiCat();
-  mochi.group.position.set(1.55, 0, 2.55);
-  loft.add(mochi.group);
-  markClickable(mochi.group, 'mochi');
+  const floorPillow = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.16, 0.48),
+    new THREE.MeshStandardMaterial({ color: '#c4b5fd', roughness: 0.88 }),
+  );
+  floorPillow.position.set(2.15, 0.09, 3.65);
+  floorPillow.rotation.y = 0.42;
+  floorPillow.castShadow = true;
+  floorPillow.receiveShadow = true;
+  loft.add(floorPillow);
 
-  // Floating hearts when you pet Mochi!
+  // ---------------- CUTE ROOM DECORATIONS ----------------
+  // 1. Warm Twinkling Fairy String Lights draped along Back & Left Top Beams
+  const fairyBulbs = [];
+  const fairyColors = ['#fef08a', '#fde68a', '#fbcfe8', '#fed7aa'];
+  const wireMat = new THREE.MeshBasicMaterial({ color: '#8b6f5c' });
+  for (let i = 0; i < 11; i++) {
+    const tNorm = i / 10;
+    const x = -4.0 + tNorm * 8.0;
+    const sag = Math.sin(tNorm * Math.PI * 2) * 0.16;
+    const y = 4.22 - Math.abs(sag);
+    const mat = new THREE.MeshStandardMaterial({
+      color: fairyColors[i % fairyColors.length],
+      emissive: '#fbbf24',
+      emissiveIntensity: 0.55,
+      roughness: 0.2,
+    });
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), mat);
+    bulb.position.set(x, y, -4.32);
+    bulb.userData = { phase: i * 0.7 };
+    loft.add(bulb);
+    fairyBulbs.push(bulb);
+  }
+  for (let i = 0; i < 10; i++) {
+    const tNorm = i / 9;
+    const z = -3.8 + tNorm * 7.6;
+    const sag = Math.sin(tNorm * Math.PI * 2) * 0.16;
+    const y = 4.22 - Math.abs(sag);
+    const mat = new THREE.MeshStandardMaterial({
+      color: fairyColors[(i + 1) % fairyColors.length],
+      emissive: '#fbbf24',
+      emissiveIntensity: 0.55,
+      roughness: 0.2,
+    });
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), mat);
+    bulb.position.set(-4.32, y, z);
+    bulb.userData = { phase: i * 0.8 + 1.5 };
+    loft.add(bulb);
+    fairyBulbs.push(bulb);
+  }
+  const backWire = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.015, 0.015), wireMat);
+  backWire.position.set(0, 4.25, -4.33);
+  loft.add(backWire);
+  const leftWire = new THREE.Mesh(new THREE.BoxGeometry(0.015, 0.015, 7.8), wireMat);
+  leftWire.position.set(-4.33, 4.25, 0);
+  loft.add(leftWire);
+
+  // 2. Cozy Mini Bookshelf on Back Wall (between Clock & Mail Chute)
+  const shelfGroup = new THREE.Group();
+  shelfGroup.position.set(1.92, 0, -4.16);
+  const shelfWood = new THREE.MeshStandardMaterial({ color: '#e6c39c', roughness: 0.6 });
+  [-0.5, 0.5].forEach((sx) => {
+    const side = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.55, 0.42), shelfWood);
+    side.position.set(sx, 0.775, 0);
+    side.castShadow = true;
+    shelfGroup.add(side);
+  });
+  [0.12, 0.62, 1.12, 1.55].forEach((sy) => {
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.06, 0.44), shelfWood);
+    plank.position.set(0, sy, 0);
+    plank.castShadow = true;
+    plank.receiveShadow = true;
+    shelfGroup.add(plank);
+  });
+  // Colorful miniature books
+  const bookPalette = ['#f472b6', '#60a5fa', '#34d399', '#fbbf24', '#c084fc', '#fb923c'];
+  for (let b = 0; b < 6; b++) {
+    const bh = 0.24 + (b % 3) * 0.05;
+    const book = new THREE.Mesh(
+      new THREE.BoxGeometry(0.09, bh, 0.26),
+      new THREE.MeshStandardMaterial({ color: bookPalette[b], roughness: 0.55 }),
+    );
+    book.position.set(-0.34 + b * 0.11, 0.65 + bh / 2, 0.02);
+    shelfGroup.add(book);
+  }
+  for (let b = 0; b < 4; b++) {
+    const bh = 0.22 + (b % 2) * 0.06;
+    const book = new THREE.Mesh(
+      new THREE.BoxGeometry(0.09, bh, 0.24),
+      new THREE.MeshStandardMaterial({ color: bookPalette[(b + 3) % bookPalette.length], roughness: 0.55 }),
+    );
+    book.position.set(-0.32 + b * 0.11, 1.15 + bh / 2, 0.02);
+    shelfGroup.add(book);
+  }
+  // Tiny cute teddy bear plushie on top shelf!
+  const bearMat = new THREE.MeshStandardMaterial({ color: '#c88a55', roughness: 0.85 });
+  const bearBody = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 12), bearMat);
+  bearBody.position.set(0.24, 1.69, 0.02);
+  shelfGroup.add(bearBody);
+  const bearHead = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 12), bearMat);
+  bearHead.position.set(0.24, 1.84, 0.03);
+  shelfGroup.add(bearHead);
+  [-0.06, 0.06].forEach((ex) => {
+    const bEar = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 8), bearMat);
+    bEar.position.set(0.24 + ex, 1.91, 0.02);
+    shelfGroup.add(bEar);
+  });
+  // Cute mini succulent on top shelf left
+  const shelfPlant = makePlant(0.42, '#f9a8d4');
+  shelfPlant.position.set(-0.26, 1.58, 0.02);
+  shelfGroup.add(shelfPlant);
+  loft.add(shelfGroup);
+
+  // 3. Cute Framed Pastel Wall Art on Left Wall (on both sides of the window)
+  [
+    [-4.34, 2.65, -2.75, 'sunset'],
+    [-4.34, 2.65, 2.35, 'botanical'],
+  ].forEach(([ax, ay, az, kind]) => {
+    const artGroup = new THREE.Group();
+    artGroup.position.set(ax, ay, az);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.04, 0.82), trimMat);
+    artGroup.add(frame);
+    const canvasMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.7, 0.92),
+      new THREE.MeshBasicMaterial({ map: makeFramedArtTexture(kind) }),
+    );
+    canvasMesh.rotation.y = Math.PI / 2;
+    canvasMesh.position.x = 0.04;
+    artGroup.add(canvasMesh);
+    loft.add(artGroup);
+  });
+
+  // 4. Window Sill Goodies (tiny succulents, pastel book stack & ceramic figurine)
+  const sillPlant1 = makePlant(0.36, '#fb923c');
+  sillPlant1.position.set(-4.22, 1.53, -1.32);
+  loft.add(sillPlant1);
+  const sillPlant2 = makePlant(0.32, '#93c5fd');
+  sillPlant2.position.set(-4.22, 1.53, 0.82);
+  loft.add(sillPlant2);
+  ['#fbcfe8', '#fde68a', '#a7f3d0'].forEach((col, i) => {
+    const sb = new THREE.Mesh(
+      new THREE.BoxGeometry(0.22, 0.05, 0.3),
+      new THREE.MeshStandardMaterial({ color: col, roughness: 0.6 }),
+    );
+    sb.position.set(-4.22, 1.555 + i * 0.052, -0.78);
+    sb.rotation.y = (i - 1) * 0.08;
+    loft.add(sb);
+  });
+
+  // 5. Cozy Vinyl Record Player on Side Table (under Arched Window)
+  const vinylGroup = new THREE.Group();
+  vinylGroup.position.set(-3.82, 0, -0.3);
+  const sideTable = new THREE.Mesh(
+    new THREE.BoxGeometry(0.68, 0.72, 0.88),
+    new THREE.MeshStandardMaterial({ color: '#f3dcc0', roughness: 0.58 }),
+  );
+  sideTable.position.y = 0.36;
+  sideTable.castShadow = true;
+  sideTable.receiveShadow = true;
+  vinylGroup.add(sideTable);
+  const ttBody = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.1, 0.56),
+    new THREE.MeshStandardMaterial({ color: '#fce7f3', roughness: 0.4 }),
+  );
+  ttBody.position.set(0, 0.77, 0);
+  ttBody.castShadow = true;
+  vinylGroup.add(ttBody);
+  const vinylDisc = new THREE.Group();
+  vinylDisc.position.set(0, 0.83, -0.02);
+  const discMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.21, 0.21, 0.015, 24),
+    new THREE.MeshStandardMaterial({ color: '#1e1b24', roughness: 0.25 }),
+  );
+  vinylDisc.add(discMesh);
+  const discLabel = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.07, 0.07, 0.018, 16),
+    new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.4 }),
+  );
+  vinylDisc.add(discLabel);
+  const discStripe = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.02, 0.014),
+    new THREE.MeshStandardMaterial({ color: '#fde047' }),
+  );
+  discStripe.position.x = 0.09;
+  vinylDisc.add(discStripe);
+  vinylGroup.add(vinylDisc);
+  const toneArm = new THREE.Mesh(
+    new THREE.BoxGeometry(0.025, 0.025, 0.24),
+    new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.6, roughness: 0.25 }),
+  );
+  toneArm.position.set(0.16, 0.86, 0.08);
+  toneArm.rotation.y = -0.35;
+  vinylGroup.add(toneArm);
+  loft.add(vinylGroup);
+  markClickable(vinylGroup, 'vinyl');
+
+  // Floating pastel music notes above Vinyl Record Player
+  const musicNotes = [];
+  const noteColors = ['#f472b6', '#a78bfa', '#38bdf8'];
+  for (let i = 0; i < 3; i++) {
+    const ng = new THREE.Group();
+    const nMat = new THREE.MeshBasicMaterial({ color: noteColors[i], transparent: true, opacity: 0.75 });
+    const nHead = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), nMat);
+    const nStem = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.14, 0.016), nMat);
+    nStem.position.set(0.036, 0.06, 0);
+    ng.add(nHead, nStem);
+    ng.position.set(-3.82, 1.05 + i * 0.28, -0.3);
+    ng.userData = { phase: i * 0.33, mat: nMat };
+    loft.add(ng);
+    musicNotes.push(ng);
+  }
+
+  // 6. Warm Sunbeam Patch near Window (where Mochi loves to nap!)
+  const sunbeamMat = new THREE.MeshBasicMaterial({
+    color: '#fef3c7',
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  });
+  const sunbeamPatch = new THREE.Mesh(new THREE.CircleGeometry(0.85, 28), sunbeamMat);
+  sunbeamPatch.rotation.x = -Math.PI / 2;
+  sunbeamPatch.scale.set(1.25, 0.85, 1);
+  sunbeamPatch.position.set(-1.05, 0.045, 0.2);
+  loft.add(sunbeamPatch);
+
+  // 7. Cute Cat Tree & Scratching Post for Mochi (between Espresso Bar & Beanbag, zero overlap!)
+  const catTree = new THREE.Group();
+  catTree.position.set(3.68, 0, 1.42);
+  const ctBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.42, 0.45, 0.1, 20),
+    new THREE.MeshStandardMaterial({ color: '#f3dcc0', roughness: 0.65 }),
+  );
+  ctBase.position.y = 0.05;
+  ctBase.castShadow = true;
+  ctBase.receiveShadow = true;
+  catTree.add(ctBase);
+  const ctPost = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, 0.92, 14),
+    new THREE.MeshStandardMaterial({ color: '#d6b48c', roughness: 0.92 }),
+  );
+  ctPost.position.y = 0.54;
+  ctPost.castShadow = true;
+  catTree.add(ctPost);
+  const ctPerch = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.36, 0.34, 0.1, 20),
+    new THREE.MeshStandardMaterial({ color: '#fed7aa', roughness: 0.85 }),
+  );
+  ctPerch.position.y = 1.02;
+  ctPerch.castShadow = true;
+  catTree.add(ctPerch);
+  const ctArch = new THREE.Mesh(
+    new THREE.TorusGeometry(0.16, 0.02, 8, 16, Math.PI),
+    new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.5 }),
+  );
+  ctArch.position.set(-0.24, 1.02, 0);
+  catTree.add(ctArch);
+  // Swinging pink pom-pom toy!
+  const pomPivot = new THREE.Group();
+  pomPivot.position.set(-0.32, 0.96, 0);
+  const pomString = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.008, 0.008, 0.34, 6),
+    new THREE.MeshStandardMaterial({ color: '#f9a8d4' }),
+  );
+  pomString.position.y = -0.17;
+  pomPivot.add(pomString);
+  const pomBall = new THREE.Mesh(
+    new THREE.SphereGeometry(0.075, 12, 12),
+    new THREE.MeshStandardMaterial({ color: '#ec4899', roughness: 0.75 }),
+  );
+  pomBall.position.y = -0.35;
+  pomBall.castShadow = true;
+  pomPivot.add(pomBall);
+  catTree.add(pomPivot);
+  loft.add(catTree);
+  markClickable(catTree, 'mochi');
+
+  // 8. Mochi's Food & Water Bowls on a Cute Mint Mat (front lounge, clearly visible!)
+  const bowlsGroup = new THREE.Group();
+  bowlsGroup.position.set(0.32, 0, 3.22);
+  bowlsGroup.rotation.y = Math.PI / 2;
+  const matMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.46, 0.02, 0.72),
+    new THREE.MeshStandardMaterial({ color: '#a7f3d0', roughness: 0.85 }),
+  );
+  matMesh.position.y = 0.01;
+  matMesh.receiveShadow = true;
+  bowlsGroup.add(matMesh);
+  const foodBowl = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.13, 0.15, 0.09, 16),
+    new THREE.MeshStandardMaterial({ color: '#f9a8d4', roughness: 0.35 }),
+  );
+  foodBowl.position.set(0, 0.055, -0.16);
+  foodBowl.castShadow = true;
+  bowlsGroup.add(foodBowl);
+  const kibble = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.1, 0.1, 0.03, 14),
+    new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.9 }),
+  );
+  kibble.position.set(0, 0.09, -0.16);
+  bowlsGroup.add(kibble);
+  const waterBowl = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.13, 0.15, 0.09, 16),
+    new THREE.MeshStandardMaterial({ color: '#93c5fd', roughness: 0.35 }),
+  );
+  waterBowl.position.set(0, 0.055, 0.16);
+  waterBowl.castShadow = true;
+  bowlsGroup.add(waterBowl);
+  const waterFill = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.105, 0.105, 0.02, 14),
+    new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.1 }),
+  );
+  waterFill.position.set(0, 0.092, 0.16);
+  bowlsGroup.add(waterFill);
+  loft.add(bowlsGroup);
+
+  // 9. Interactive Rolling Pastel Yarn Ball on Center Rug!
+  const yarnBall = new THREE.Group();
+  const yarnCore = new THREE.Mesh(
+    new THREE.SphereGeometry(0.145, 16, 16),
+    new THREE.MeshStandardMaterial({ color: '#c084fc', roughness: 0.85 }),
+  );
+  yarnCore.castShadow = true;
+  yarnBall.add(yarnCore);
+  [0, 0.9, 1.8].forEach((rot) => {
+    const band = new THREE.Mesh(
+      new THREE.TorusGeometry(0.146, 0.018, 6, 20),
+      new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.85 }),
+    );
+    band.rotation.set(rot, rot * 0.7, 0);
+    yarnBall.add(band);
+  });
+  yarnBall.position.set(0.55, 0.165, 1.38);
+  loft.add(yarnBall);
+  const yarnVel = new THREE.Vector2(0, 0);
+
+  // Mochi the Office Cat! (Bed stays at lounge; Mochi roams freely!)
+  const mochi = makeMochiCat();
+  const MOCHI_BED_POS = new THREE.Vector3(1.55, 0, 2.55);
+  mochi.bedGroup.position.copy(MOCHI_BED_POS);
+  loft.add(mochi.bedGroup);
+  mochi.root.position.set(1.55, 0.12, 2.55);
+  mochi.root.rotation.y = -0.6;
+  loft.add(mochi.root);
+  markClickable(mochi.root, 'mochi');
+  markClickable(mochi.bedGroup, 'mochi');
+
+  // Floating hearts when you or Lauren pets Mochi!
   const heartParticles = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 6; i++) {
     const h = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.09, 0),
+      new THREE.OctahedronGeometry(0.085, 0),
       new THREE.MeshBasicMaterial({ color: '#fb7185', transparent: true, opacity: 0 }),
     );
     h.position.set(1.55, 0.8, 2.55);
-    h.userData = { life: 0, dx: (i - 2) * 0.14 };
+    h.userData = { life: 0, dx: (i - 2.5) * 0.13 };
     loft.add(h);
     heartParticles.push(h);
   }
@@ -1068,14 +1575,185 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     clouds.push(cg);
   });
 
-  // ---------------- Interactive State & Camera Lerp ----------------
-  let currentLaurenState = 'celebrating';
+  // ---------------- Interactive State, Autonomous Life & Camera Lerp ----------------
+  let currentLaurenState = 'idle';
   let desiredCamPos = null;
   let desiredCamTarget = null;
   let mochiBounce = 0;
+  let vinylPlaying = true;
+  let currentMoodKey = 'morning';
+  let pomSwingEnergy = 0;
+
+  function spawnHeartsAt(x, z, baseY = 0.72) {
+    heartParticles.forEach((h, i) => {
+      h.userData.life = 1.0;
+      h.position.set(x + (i - 2.5) * 0.14, baseY + (i % 2) * 0.12, z + ((i % 3) - 1) * 0.08);
+      h.material.opacity = 1.0;
+    });
+  }
+
+  // ---- Mochi Autonomous Cat Life State Machine ----
+  const MOCHI_SPOTS = {
+    nap_bed: { pos: new THREE.Vector3(1.55, 0.12, 2.55), lookAt: new THREE.Vector3(0.3, 0, 1.0) },
+    scratch_tree: { pos: new THREE.Vector3(2.98, 0, 1.42), lookAt: new THREE.Vector3(3.68, 0.6, 1.42) },
+    snack_bowl: { pos: new THREE.Vector3(0.32, 0, 2.72), lookAt: new THREE.Vector3(0.32, 0.1, 3.22) },
+    sunbeam_nap: { pos: new THREE.Vector3(-1.0, 0.02, 0.25), lookAt: new THREE.Vector3(-2.5, 0, 0.2) },
+    visit_lauren: { pos: new THREE.Vector3(-1.18, 0, -0.95), lookAt: new THREE.Vector3(-2.2, 0.8, -1.58) },
+    lounge_stretch: { pos: new THREE.Vector3(0.85, 0.03, 0.45), lookAt: new THREE.Vector3(0.1, 0, 1.5) },
+  };
+  const MOCHI_CYCLE = ['bat_yarn', 'scratch_tree', 'sunbeam_nap', 'snack_bowl', 'visit_lauren', 'nap_bed', 'lounge_stretch'];
+  let mochiTask = 'nap_bed';
+  let mochiTarget = MOCHI_SPOTS.nap_bed.pos.clone();
+  let mochiLookAt = MOCHI_SPOTS.nap_bed.lookAt.clone();
+  let mochiPhase = 'acting'; // 'walking' | 'acting'
+  let mochiTimer = 3.2; // Starts roaming shortly after load!
+  let mochiYarnCooldown = 0;
+
+  function pickNextMochiTask() {
+    const choices = MOCHI_CYCLE.filter((k) => k !== mochiTask);
+    const next = choices[Math.floor(Math.random() * choices.length)];
+    mochiTask = next;
+    mochiPhase = 'walking';
+    mochiTimer = 6.5 + Math.random() * 5.5;
+    if (next === 'bat_yarn') {
+      const toYarn = new THREE.Vector2(yarnBall.position.x - mochi.root.position.x, yarnBall.position.z - mochi.root.position.z);
+      if (toYarn.length() > 0.01) toYarn.normalize();
+      mochiTarget.set(
+        THREE.MathUtils.clamp(yarnBall.position.x - toYarn.x * 0.42, -1.4, 2.2),
+        0.02,
+        THREE.MathUtils.clamp(yarnBall.position.z - toYarn.y * 0.42, -0.5, 2.3),
+      );
+      mochiLookAt.copy(yarnBall.position);
+    } else {
+      const spot = MOCHI_SPOTS[next] || MOCHI_SPOTS.nap_bed;
+      mochiTarget.copy(spot.pos);
+      mochiLookAt.copy(spot.lookAt);
+    }
+  }
+
+  // ---- Lauren Autonomous Idle Roaming State Machine ----
+  const LAUREN_ACTIVITIES = {
+    desk_coffee: {
+      pos: LAUREN_DESK_POS.clone(),
+      faceRot: Math.PI,
+      seated: true,
+      mug: true,
+      label: 'at desk',
+      bubble: 'All caught up for now. Ready whenever you want a fresh scan.',
+    },
+    espresso_refill: {
+      pos: new THREE.Vector3(2.58, 0.04, 0.15),
+      faceRot: Math.PI * 0.5,
+      seated: false,
+      mug: true,
+      label: 'coffee break',
+      bubble: 'Grabbing a fresh cup of coffee from the espresso bar.',
+    },
+    pet_mochi: {
+      pos: new THREE.Vector3(0.85, 0.04, 2.0), // Dynamically recalculated toward Mochi's live position!
+      faceRot: 0,
+      seated: false,
+      mug: false,
+      label: 'with Mochi',
+      bubble: 'Taking a quick break to hang out with Mochi.',
+    },
+    play_vinyl: {
+      pos: new THREE.Vector3(-2.95, 0.04, -0.3),
+      faceRot: -Math.PI * 0.5,
+      seated: false,
+      mug: false,
+      label: 'music break',
+      bubble: 'Putting on a record while waiting for new postings.',
+    },
+    check_books: {
+      pos: new THREE.Vector3(1.92, 0.04, -3.45),
+      faceRot: Math.PI,
+      seated: false,
+      mug: true,
+      label: 'browsing',
+      bubble: 'Browsing the bookshelf while things are quiet.',
+    },
+    window_view: {
+      pos: new THREE.Vector3(-3.05, 0.04, -0.85),
+      faceRot: -Math.PI * 0.5,
+      seated: false,
+      mug: true,
+      label: 'relaxing',
+      bubble: 'Nice view out the window today. Let me know when you want a scan.',
+    },
+    stretch_rug: {
+      pos: new THREE.Vector3(0.25, 0.04, 0.45),
+      faceRot: 0.35,
+      seated: false,
+      mug: false,
+      label: 'stretching',
+      bubble: 'Stretching my legs for a minute before the next batch.',
+    },
+  };
+  const LAUREN_IDLE_CYCLE = ['pet_mochi', 'espresso_refill', 'play_vinyl', 'window_view', 'desk_coffee', 'check_books', 'stretch_rug'];
+  const CENTER_HUB = new THREE.Vector3(-0.15, 0.04, 0.15);
+  const DESK_EXIT_HUB = new THREE.Vector3(-0.85, 0.04, -0.75);
+
+  let laurenIdleActivity = 'desk_coffee';
+  let laurenWaypoints = [];
+  let laurenIdlePhase = 'acting'; // 'walking' | 'acting'
+  let laurenIdleTimer = 3.8; // Starts wandering shortly after page load!
+  let laurenPetHeartTimer = 0;
+
+  function buildSafePath(fromPos, toPos) {
+    const pts = [];
+    const dist = Math.hypot(toPos.x - fromPos.x, toPos.z - fromPos.z);
+    if (dist > 2.2) {
+      // Route via open floor hubs so Lauren walks neatly around Desks #1, #2, and #3
+      if (fromPos.z < -1.1 || toPos.z < -1.1) {
+        pts.push(DESK_EXIT_HUB.clone());
+      }
+      if (dist > 3.2) {
+        pts.push(CENTER_HUB.clone());
+      }
+    }
+    pts.push(toPos.clone());
+    return pts;
+  }
+
+  function emitIdleBubbleFor(actKey) {
+    if (currentLaurenState !== 'idle' || !onIdleActivity) return;
+    const cfg = LAUREN_ACTIVITIES[actKey] || LAUREN_ACTIVITIES.desk_coffee;
+    onIdleActivity({ activity: actKey, label: cfg.label, bubble: cfg.bubble });
+  }
+
+  function pickNextLaurenIdleActivity() {
+    const pool = LAUREN_IDLE_CYCLE.filter((k) => k !== laurenIdleActivity);
+    // Slight preference to go say hi to Mochi so it happens regularly!
+    const next = Math.random() < 0.32 && laurenIdleActivity !== 'pet_mochi'
+      ? 'pet_mochi'
+      : pool[Math.floor(Math.random() * pool.length)];
+
+    laurenIdleActivity = next;
+    laurenIdlePhase = 'walking';
+    laurenIdleTimer = 7.5 + Math.random() * 5.0;
+    laurenPetHeartTimer = 0;
+
+    let dest = LAUREN_ACTIVITIES[next].pos.clone();
+    if (next === 'pet_mochi') {
+      // Walk to a cozy spot right beside Mochi's live location!
+      const dx = lauren.root.position.x - mochi.root.position.x;
+      const dz = lauren.root.position.z - mochi.root.position.z;
+      const len = Math.hypot(dx, dz) || 1;
+      dest.set(
+        THREE.MathUtils.clamp(mochi.root.position.x + (dx / len) * 0.78, -1.6, 2.4),
+        0.04,
+        THREE.MathUtils.clamp(mochi.root.position.z + (dz / len) * 0.78, -0.8, 2.55),
+      );
+      LAUREN_ACTIVITIES.pet_mochi.pos.copy(dest);
+    }
+    laurenWaypoints = buildSafePath(lauren.root.position, dest);
+    emitIdleBubbleFor(next);
+  }
 
   function setMood(moodKey) {
-    const m = MOODS[moodKey] || MOODS.morning;
+    currentMoodKey = moodKey || 'morning';
+    const m = MOODS[currentMoodKey] || MOODS.morning;
     scene.background = new THREE.Color(m.sky);
     scene.fog.color.set(m.fog);
     ambientLight.color.set(m.ambient);
@@ -1086,7 +1764,8 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     fillLight.color.set(m.fillColor);
     fillLight.intensity = m.fillIntensity;
     deskLampLight.intensity = m.lampIntensity;
-    skyPlaneMat.map = makeWindowSkyTexture(m.windowSkyTop, m.windowSkyBot, moodKey === 'night');
+    sunbeamMat.opacity = currentMoodKey === 'night' ? 0.0 : currentMoodKey === 'sunset' ? 0.22 : 0.28;
+    skyPlaneMat.map = makeWindowSkyTexture(m.windowSkyTop, m.windowSkyBot, currentMoodKey === 'night');
     skyPlaneMat.needsUpdate = true;
   }
 
@@ -1097,7 +1776,18 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
   }
 
   function setLaurenState(stateKey) {
-    currentLaurenState = stateKey || 'idle';
+    const next = stateKey || 'idle';
+    if (next !== currentLaurenState) {
+      currentLaurenState = next;
+      if (next !== 'idle') {
+        // Immediately route back to Desk #1 (or Mail Chute during delivering) to work!
+        const workDest = next === 'delivering' ? LAUREN_MAIL_POS : LAUREN_DESK_POS;
+        laurenWaypoints = buildSafePath(lauren.root.position, workDest);
+      } else {
+        laurenIdleTimer = 4.0;
+        emitIdleBubbleFor(laurenIdleActivity);
+      }
+    }
   }
 
   function updateJobsCount(count) {
@@ -1107,21 +1797,23 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
 
   function triggerPetMochi() {
     mochiBounce = 1.0;
-    heartParticles.forEach((h, i) => {
-      h.userData.life = 1.0;
-      h.position.set(1.55 + (i - 2) * 0.14, 0.72 + (i % 2) * 0.12, 2.55);
-      h.material.opacity = 1.0;
-    });
+    mochiPhase = 'acting';
+    mochiTimer = Math.max(mochiTimer, 3.5);
+    spawnHeartsAt(mochi.root.position.x, mochi.root.position.z, 0.76);
   }
 
-  // Pointer raycasting for clicking desks, Lauren, Mail Chute, or Mochi
+  function toggleVinyl() {
+    vinylPlaying = !vinylPlaying;
+    return vinylPlaying;
+  }
+
+  // Pointer raycasting for clicking desks, Lauren, Mail Chute, Vinyl Player, or Mochi
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   let pointerDownPos = { x: 0, y: 0 };
 
   function onPointerDown(e) {
     pointerDownPos = { x: e.clientX, y: e.clientY };
-    // User manually dragging cancels camera glide
     desiredCamPos = null;
     desiredCamTarget = null;
   }
@@ -1147,6 +1839,8 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
       const id = hits[0].object.userData.interactId;
       if (id === 'mochi') {
         triggerPetMochi();
+      } else if (id === 'vinyl') {
+        toggleVinyl();
       }
       if (onSelectObject) onSelectObject(id);
     }
@@ -1172,6 +1866,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
 
   function animate() {
     animFrameId = requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.08);
     const t = clock.getElapsedTime();
 
     // Update live wall clock hands
@@ -1185,6 +1880,30 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     clouds.forEach((c) => {
       c.position.y = c.userData.baseY + Math.sin(t * 0.6 + c.userData.phase) * 0.25;
       c.rotation.y = Math.sin(t * 0.2 + c.userData.phase) * 0.08;
+    });
+
+    // Warm fairy lights twinkle (cozier in Sunset & Night!)
+    const fairyBase = currentMoodKey === 'night' ? 1.55 : currentMoodKey === 'sunset' ? 1.0 : 0.45;
+    fairyBulbs.forEach((b) => {
+      b.material.emissiveIntensity = fairyBase + Math.sin(t * 2.4 + b.userData.phase) * 0.28;
+    });
+
+    // Vinyl Record Player spin & floating pastel music notes
+    if (vinylPlaying) {
+      vinylDisc.rotation.y -= dt * 1.9;
+    }
+    musicNotes.forEach((n) => {
+      n.visible = vinylPlaying;
+      if (vinylPlaying) {
+        const cyc = (t * 0.38 + n.userData.phase) % 1;
+        n.position.set(
+          -3.82 + Math.sin(t * 2.2 + n.userData.phase * 6) * 0.14,
+          1.02 + cyc * 0.95,
+          -0.3 + Math.cos(t * 1.8 + n.userData.phase * 6) * 0.12,
+        );
+        n.rotation.y = t * 1.2;
+        n.userData.mat.opacity = Math.sin(cyc * Math.PI) * 0.82;
+      }
     });
 
     // Espresso bar steam
@@ -1204,99 +1923,317 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
       env.rotation.y = t * 1.4 + env.userData.offset;
     });
 
-    // Mochi Cat idle tail wag + pet bounce + heart particles
-    mochi.tailPivot.rotation.z = Math.sin(t * 3.1) * 0.28;
-    if (mochiBounce > 0.01) {
-      mochi.catGroup.position.y = 0.26 + Math.sin(mochiBounce * Math.PI) * 0.34;
-      mochi.catGroup.scale.set(1 + mochiBounce * 0.08, 1 + mochiBounce * 0.1, 1 + mochiBounce * 0.08);
-      mochiBounce = Math.max(0, mochiBounce - 0.03);
-    } else {
-      mochi.catGroup.position.y = 0.26 + Math.sin(t * 2.2) * 0.018;
-      mochi.catGroup.scale.set(1, 1, 1);
+    // Rolling Yarn Ball physics (clamped gently to the center rug area)
+    if (yarnVel.lengthSq() > 0.0001) {
+      yarnBall.position.x += yarnVel.x * dt;
+      yarnBall.position.z += yarnVel.y * dt;
+      yarnBall.rotation.z -= yarnVel.x * dt * 4.5;
+      yarnBall.rotation.x += yarnVel.y * dt * 4.5;
+      // Bounce softly inside rug bounds
+      if (yarnBall.position.x < -1.1 || yarnBall.position.x > 2.0) {
+        yarnVel.x *= -0.7;
+        yarnBall.position.x = THREE.MathUtils.clamp(yarnBall.position.x, -1.1, 2.0);
+      }
+      if (yarnBall.position.z < -0.3 || yarnBall.position.z > 2.15) {
+        yarnVel.y *= -0.7;
+        yarnBall.position.z = THREE.MathUtils.clamp(yarnBall.position.z, -0.3, 2.15);
+      }
+      yarnVel.multiplyScalar(Math.pow(0.24, dt));
     }
+
+    // Cat Tree dangling pom-pom sway
+    pomSwingEnergy = Math.max(0, pomSwingEnergy - dt * 0.55);
+    pomPivot.rotation.z = Math.sin(t * 5.2) * (0.06 + pomSwingEnergy * 0.45);
+    pomPivot.rotation.x = Math.cos(t * 4.1) * (0.03 + pomSwingEnergy * 0.25);
+
+    // ---------------- MOCHI AUTONOMOUS CAT AI ----------------
+    const laurenPettingMochiNow =
+      currentLaurenState === 'idle' && laurenIdleActivity === 'pet_mochi' && laurenIdlePhase === 'acting';
+
+    let mochiWalking = false;
+    if (laurenPettingMochiNow) {
+      // Pause happily and turn toward Lauren while she pets Mochi!
+      const dx = lauren.root.position.x - mochi.root.position.x;
+      const dz = lauren.root.position.z - mochi.root.position.z;
+      mochi.root.rotation.y = lerpAngle(mochi.root.rotation.y, Math.atan2(dx, dz), 0.1);
+      mochi.headGroup.rotation.x = -0.22;
+      mochi.headGroup.rotation.y = Math.sin(t * 3.2) * 0.14;
+      mochi.tailPivot.rotation.y = Math.sin(t * 6.5) * 0.48;
+      mochi.paws.forEach((p) => { p.rotation.x *= 0.85; });
+    } else if (mochiPhase === 'walking') {
+      const dx = mochiTarget.x - mochi.root.position.x;
+      const dz = mochiTarget.z - mochi.root.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.08) {
+        mochiWalking = true;
+        const speed = 1.05;
+        const step = Math.min(dist, speed * dt);
+        mochi.root.position.x += (dx / dist) * step;
+        mochi.root.position.z += (dz / dist) * step;
+        const desiredY = mochiTask === 'nap_bed' && dist < 0.45 ? 0.12 : 0.02;
+        mochi.root.position.y += (desiredY - mochi.root.position.y) * 0.14;
+        mochi.root.rotation.y = lerpAngle(mochi.root.rotation.y, Math.atan2(dx, dz), 0.14);
+        // Cute trotting paw gait!
+        mochi.paws[0].rotation.x = Math.sin(t * 14) * 0.55;
+        mochi.paws[3].rotation.x = Math.sin(t * 14) * 0.55;
+        mochi.paws[1].rotation.x = -Math.sin(t * 14) * 0.55;
+        mochi.paws[2].rotation.x = -Math.sin(t * 14) * 0.55;
+        mochi.tailPivot.rotation.y = Math.sin(t * 5.2) * 0.35;
+        mochi.headGroup.rotation.x = 0;
+        mochi.headGroup.rotation.y = 0;
+      } else {
+        mochiPhase = 'acting';
+        mochi.paws.forEach((p) => { p.rotation.x = 0; });
+      }
+    } else {
+      // Performing cute cat activity at destination!
+      mochiTimer -= dt;
+      mochiYarnCooldown = Math.max(0, mochiYarnCooldown - dt);
+      const lx = mochiLookAt.x - mochi.root.position.x;
+      const lz = mochiLookAt.z - mochi.root.position.z;
+      mochi.root.rotation.y = lerpAngle(mochi.root.rotation.y, Math.atan2(lx, lz), 0.08);
+      mochi.paws.forEach((p) => { p.rotation.x *= 0.85; });
+
+      if (mochiTask === 'scratch_tree') {
+        // Playfully paw at the cat tree pom-pom!
+        mochi.paws[1].rotation.x = -0.85 + Math.sin(t * 10) * 0.4;
+        mochi.headGroup.rotation.x = -0.25;
+        mochi.tailPivot.rotation.y = Math.sin(t * 6) * 0.42;
+        pomSwingEnergy = 1.0;
+      } else if (mochiTask === 'bat_yarn') {
+        // Bat the yarn ball so it rolls across the rug!
+        mochi.paws[0].rotation.x = -0.75 + Math.sin(t * 9) * 0.38;
+        mochi.headGroup.rotation.x = 0.22;
+        mochi.tailPivot.rotation.y = Math.sin(t * 6.5) * 0.45;
+        if (mochiYarnCooldown <= 0 && mochi.root.position.distanceTo(yarnBall.position) < 0.72) {
+          const angle = Math.random() * Math.PI * 2;
+          yarnVel.set(Math.cos(angle) * 1.25, Math.sin(angle) * 1.25);
+          mochiBounce = 0.55;
+          mochiYarnCooldown = 2.4;
+        }
+      } else if (mochiTask === 'snack_bowl') {
+        // Happy little nibbling bob!
+        mochi.headGroup.rotation.x = 0.45 + Math.sin(t * 8) * 0.14;
+        mochi.tailPivot.rotation.y = Math.sin(t * 4) * 0.28;
+      } else if (mochiTask === 'visit_lauren') {
+        // Look up curiously toward Lauren!
+        const tx = lauren.root.position.x - mochi.root.position.x;
+        const tz = lauren.root.position.z - mochi.root.position.z;
+        mochi.root.rotation.y = lerpAngle(mochi.root.rotation.y, Math.atan2(tx, tz), 0.1);
+        mochi.headGroup.rotation.x = -0.32;
+        mochi.headGroup.rotation.y = Math.sin(t * 1.8) * 0.18;
+        mochi.tailPivot.rotation.y = Math.sin(t * 4.5) * 0.35;
+      } else {
+        // Cozy nap on bed or sunbeam stretch!
+        mochi.headGroup.rotation.x = 0.12;
+        mochi.headGroup.rotation.y = Math.sin(t * 0.9) * 0.15;
+        mochi.tailPivot.rotation.y = Math.sin(t * 2.2) * 0.2;
+      }
+
+      if (mochiTimer <= 0) {
+        pickNextMochiTask();
+      }
+    }
+
+    // Mochi bounce & breathing
+    if (mochiBounce > 0.01) {
+      mochi.catGroup.position.y = 0.24 + Math.sin(mochiBounce * Math.PI) * 0.3;
+      mochi.catGroup.scale.set(1 + mochiBounce * 0.07, 1 + mochiBounce * 0.09, 1 + mochiBounce * 0.07);
+      mochiBounce = Math.max(0, mochiBounce - 0.032);
+    } else if (mochiWalking) {
+      mochi.catGroup.position.y = 0.24 + Math.abs(Math.sin(t * 14)) * 0.04;
+      mochi.catGroup.scale.set(1, 1, 1);
+    } else {
+      const napSquish = (mochiTask === 'nap_bed' || mochiTask === 'sunbeam_nap') && !laurenPettingMochiNow ? 0.92 : 1.0;
+      mochi.catGroup.position.y = 0.22 + Math.sin(t * 2.2) * 0.016;
+      mochi.catGroup.scale.set(1, napSquish, 1);
+    }
+
+    // Floating hearts particle update
     heartParticles.forEach((h) => {
       if (h.userData.life > 0) {
-        h.userData.life = Math.max(0, h.userData.life - 0.018);
+        h.userData.life = Math.max(0, h.userData.life - 0.016);
         h.position.y += 0.022;
         h.rotation.y += 0.08;
         h.material.opacity = h.userData.life;
       }
     });
 
-    // ---------------- LAUREN CHARACTER ANIMATION STATE MACHINE ----------------
-    // Natural cute eye blink every ~4s
+    // ---------------- LAUREN CHARACTER ANIMATION & AUTONOMOUS IDLE ROAMING ----------------
     const blinkCycle = t % 4.2;
     const eyeScaleY = blinkCycle > 4.02 ? 0.12 : 1.0;
     lauren.leftEye.scale.y = eyeScaleY;
     lauren.rightEye.scale.y = eyeScaleY;
 
-    const targetPos = currentLaurenState === 'delivering' ? LAUREN_MAIL_POS : LAUREN_DESK_POS;
-    const targetRotY = currentLaurenState === 'delivering' ? Math.PI * 0.68 : Math.PI;
-    lauren.root.position.lerp(targetPos, 0.06);
-    lauren.root.rotation.y += (targetRotY - lauren.root.rotation.y) * 0.08;
-
-    // Reset FX visibility
     radarGroup.visible = currentLaurenState === 'searching';
     papersGroup.visible = currentLaurenState === 'tailoring';
     confettiGroup.visible = currentLaurenState === 'celebrating';
-    lauren.heldMug.visible = currentLaurenState === 'idle';
 
-    if (currentLaurenState === 'searching') {
-      lauren.torsoGroup.rotation.x = 0.14;
-      lauren.headGroup.rotation.y = Math.sin(t * 2.4) * 0.25;
-      lauren.leftArm.rotation.x = -0.22 + Math.sin(t * 8) * 0.08;
-      lauren.rightArm.rotation.x = -0.22 + Math.cos(t * 8) * 0.08;
-      lauren.root.position.y = 0.04;
-      radarRings.forEach((ring, i) => {
-        const s = 0.65 + ((t * 0.9 + i * 0.33) % 1) * 1.1;
-        ring.scale.setScalar(s);
-        ring.material.opacity = (1 - ((t * 0.9 + i * 0.33) % 1)) * 0.85;
-      });
-    } else if (currentLaurenState === 'tailoring') {
-      lauren.torsoGroup.rotation.x = 0.12;
-      lauren.headGroup.rotation.y = Math.sin(t * 3.8) * 0.12;
-      lauren.leftArm.rotation.x = -0.3 + Math.sin(t * 16) * 0.16;
-      lauren.rightArm.rotation.x = -0.3 + Math.cos(t * 16) * 0.16;
-      lauren.root.position.y = 0.04 + Math.abs(Math.sin(t * 8)) * 0.025;
-      flyingPapers.forEach((p) => {
-        const cyc = (t * 0.7 + p.userData.phase) % 1;
-        p.position.set(
-          -1.25 + Math.sin(t * 2 + p.userData.phase) * 0.3,
-          1.15 + cyc * 1.45,
-          -2.2 + Math.cos(t * 2 + p.userData.phase) * 0.25,
-        );
-        p.rotation.set(cyc * 1.2, t * 2 + p.userData.phase, cyc * 0.6);
-      });
-    } else if (currentLaurenState === 'delivering') {
-      lauren.torsoGroup.rotation.x = 0.04;
-      lauren.headGroup.rotation.y = Math.sin(t * 2.2) * 0.18;
-      lauren.leftArm.rotation.x = Math.sin(t * 7) * 0.3;
-      lauren.rightArm.rotation.x = -0.75 + Math.sin(t * 7) * 0.22;
-      lauren.root.position.y = 0.04 + Math.abs(Math.sin(t * 7)) * 0.08;
-    } else if (currentLaurenState === 'celebrating') {
-      lauren.torsoGroup.rotation.x = -0.05;
-      lauren.headGroup.rotation.y = Math.sin(t * 3.5) * 0.22;
-      lauren.leftArm.rotation.x = -1.15 + Math.sin(t * 9) * 0.25;
-      lauren.rightArm.rotation.x = -1.15 + Math.cos(t * 9) * 0.25;
-      lauren.root.position.y = 0.04 + Math.abs(Math.sin(t * 5.2)) * 0.22;
-      confettiBits.forEach((b) => {
-        const cyc = (t * b.userData.speed * 0.45 + b.userData.phase) % 1;
-        const a = b.userData.angle + t * 0.9;
-        b.position.set(
-          lauren.root.position.x + Math.cos(a) * b.userData.radius,
-          2.6 - cyc * 1.85,
-          lauren.root.position.z + Math.sin(a) * b.userData.radius,
-        );
-        b.rotation.set(t * 4, t * 3, b.userData.phase);
-      });
+    // Helper to walk Lauren cleanly along her waypoint queue
+    function advanceLaurenWalk(speed = 1.35) {
+      if (laurenWaypoints.length === 0) return false;
+      const wp = laurenWaypoints[0];
+      const dx = wp.x - lauren.root.position.x;
+      const dz = wp.z - lauren.root.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.07) {
+        const step = Math.min(dist, speed * dt);
+        lauren.root.position.x += (dx / dist) * step;
+        lauren.root.position.z += (dz / dist) * step;
+        lauren.root.rotation.y = lerpAngle(lauren.root.rotation.y, Math.atan2(dx, dz), 0.15);
+        // Natural walking legs, arms & gentle bounce!
+        lauren.leftLeg.rotation.x = Math.sin(t * 9.5) * 0.52;
+        lauren.rightLeg.rotation.x = -Math.sin(t * 9.5) * 0.52;
+        lauren.leftArm.rotation.x = -Math.sin(t * 9.5) * 0.35;
+        lauren.rightArm.rotation.x = lauren.heldMug.visible ? -0.35 : Math.sin(t * 9.5) * 0.35;
+        lauren.torsoGroup.rotation.x = 0.06;
+        lauren.headGroup.rotation.x = 0;
+        lauren.headGroup.rotation.y = Math.sin(t * 2.5) * 0.1;
+        lauren.root.position.y = 0.04 + Math.abs(Math.sin(t * 9.5)) * 0.055;
+        return true;
+      }
+      lauren.root.position.x = wp.x;
+      lauren.root.position.z = wp.z;
+      laurenWaypoints.shift();
+      return laurenWaypoints.length > 0;
+    }
+
+    if (currentLaurenState !== 'idle') {
+      // Active Working Mode! (searching, tailoring, delivering, celebrating)
+      lauren.heldMug.visible = false;
+      const walkingToStation = advanceLaurenWalk(1.95);
+      if (!walkingToStation) {
+        const targetPos = currentLaurenState === 'delivering' ? LAUREN_MAIL_POS : LAUREN_DESK_POS;
+        const targetRotY = currentLaurenState === 'delivering' ? Math.PI * 0.68 : Math.PI;
+        lauren.root.position.x += (targetPos.x - lauren.root.position.x) * 0.12;
+        lauren.root.position.z += (targetPos.z - lauren.root.position.z) * 0.12;
+        lauren.root.rotation.y = lerpAngle(lauren.root.rotation.y, targetRotY, 0.12);
+        const seatedLegRot = currentLaurenState === 'delivering' ? 0 : -Math.PI * 0.34;
+        lauren.leftLeg.rotation.x += (seatedLegRot - lauren.leftLeg.rotation.x) * 0.15;
+        lauren.rightLeg.rotation.x += (seatedLegRot - lauren.rightLeg.rotation.x) * 0.15;
+        lauren.headGroup.rotation.x = 0;
+
+        if (currentLaurenState === 'searching') {
+          lauren.torsoGroup.rotation.x = 0.14;
+          lauren.headGroup.rotation.y = Math.sin(t * 2.4) * 0.25;
+          lauren.leftArm.rotation.x = -0.22 + Math.sin(t * 8) * 0.08;
+          lauren.rightArm.rotation.x = -0.22 + Math.cos(t * 8) * 0.08;
+          lauren.root.position.y = 0.04;
+          radarRings.forEach((ring, i) => {
+            const s = 0.65 + ((t * 0.9 + i * 0.33) % 1) * 1.1;
+            ring.scale.setScalar(s);
+            ring.material.opacity = (1 - ((t * 0.9 + i * 0.33) % 1)) * 0.85;
+          });
+        } else if (currentLaurenState === 'tailoring') {
+          lauren.torsoGroup.rotation.x = 0.12;
+          lauren.headGroup.rotation.y = Math.sin(t * 3.8) * 0.12;
+          lauren.leftArm.rotation.x = -0.3 + Math.sin(t * 16) * 0.16;
+          lauren.rightArm.rotation.x = -0.3 + Math.cos(t * 16) * 0.16;
+          lauren.root.position.y = 0.04 + Math.abs(Math.sin(t * 8)) * 0.025;
+          flyingPapers.forEach((p) => {
+            const cyc = (t * 0.7 + p.userData.phase) % 1;
+            p.position.set(
+              -1.25 + Math.sin(t * 2 + p.userData.phase) * 0.3,
+              1.15 + cyc * 1.45,
+              -2.2 + Math.cos(t * 2 + p.userData.phase) * 0.25,
+            );
+            p.rotation.set(cyc * 1.2, t * 2 + p.userData.phase, cyc * 0.6);
+          });
+        } else if (currentLaurenState === 'delivering') {
+          lauren.torsoGroup.rotation.x = 0.04;
+          lauren.headGroup.rotation.y = Math.sin(t * 2.2) * 0.18;
+          lauren.leftArm.rotation.x = Math.sin(t * 7) * 0.3;
+          lauren.rightArm.rotation.x = -0.75 + Math.sin(t * 7) * 0.22;
+          lauren.root.position.y = 0.04 + Math.abs(Math.sin(t * 7)) * 0.08;
+        } else if (currentLaurenState === 'celebrating') {
+          lauren.torsoGroup.rotation.x = -0.05;
+          lauren.headGroup.rotation.y = Math.sin(t * 3.5) * 0.22;
+          lauren.leftArm.rotation.x = -1.15 + Math.sin(t * 9) * 0.25;
+          lauren.rightArm.rotation.x = -1.15 + Math.cos(t * 9) * 0.25;
+          lauren.root.position.y = 0.04 + Math.abs(Math.sin(t * 5.2)) * 0.22;
+          confettiBits.forEach((b) => {
+            const cyc = (t * b.userData.speed * 0.45 + b.userData.phase) % 1;
+            const a = b.userData.angle + t * 0.9;
+            b.position.set(
+              lauren.root.position.x + Math.cos(a) * b.userData.radius,
+              2.6 - cyc * 1.85,
+              lauren.root.position.z + Math.sin(a) * b.userData.radius,
+            );
+            b.rotation.set(t * 4, t * 3, b.userData.phase);
+          });
+        }
+      }
     } else {
-      // Cozy idle coffee break
-      lauren.torsoGroup.rotation.x = Math.sin(t * 1.6) * 0.04;
-      lauren.headGroup.rotation.y = Math.sin(t * 0.9) * 0.2;
-      lauren.leftArm.rotation.x = 0.05;
-      const sip = Math.max(0, Math.sin(t * 1.1));
-      lauren.rightArm.rotation.x = -0.25 - sip * 0.55;
-      lauren.root.position.y = 0.04;
+      // Autonomous Cozy Idle Roaming!
+      const act = LAUREN_ACTIVITIES[laurenIdleActivity] || LAUREN_ACTIVITIES.desk_coffee;
+      lauren.heldMug.visible = Boolean(act.mug);
+
+      if (laurenIdlePhase === 'walking') {
+        const stillWalking = advanceLaurenWalk(1.3);
+        if (!stillWalking) {
+          laurenIdlePhase = 'acting';
+          if (laurenIdleActivity === 'play_vinyl' && !vinylPlaying) {
+            vinylPlaying = true;
+          }
+          if (laurenIdleActivity === 'pet_mochi') {
+            mochiBounce = 0.95;
+            spawnHeartsAt(mochi.root.position.x, mochi.root.position.z, 0.78);
+            laurenPetHeartTimer = 2.6;
+          }
+        }
+      } else {
+        laurenIdleTimer -= dt;
+        const seatedLegRot = act.seated ? -Math.PI * 0.34 : 0;
+        lauren.leftLeg.rotation.x += (seatedLegRot - lauren.leftLeg.rotation.x) * 0.14;
+        lauren.rightLeg.rotation.x += (seatedLegRot - lauren.rightLeg.rotation.x) * 0.14;
+        lauren.root.position.y = 0.04;
+
+        if (laurenIdleActivity === 'pet_mochi') {
+          // Face Mochi, lean down gently, and pet her while hearts float up!
+          const mx = mochi.root.position.x - lauren.root.position.x;
+          const mz = mochi.root.position.z - lauren.root.position.z;
+          lauren.root.rotation.y = lerpAngle(lauren.root.rotation.y, Math.atan2(mx, mz), 0.12);
+          lauren.torsoGroup.rotation.x = 0.34;
+          lauren.headGroup.rotation.x = 0.25;
+          lauren.headGroup.rotation.y = Math.sin(t * 2.2) * 0.12;
+          lauren.leftArm.rotation.x = 0.15;
+          lauren.rightArm.rotation.x = -0.58 + Math.sin(t * 6.5) * 0.18;
+          laurenPetHeartTimer -= dt;
+          if (laurenPetHeartTimer <= 0) {
+            mochiBounce = 0.75;
+            spawnHeartsAt(mochi.root.position.x, mochi.root.position.z, 0.78);
+            laurenPetHeartTimer = 2.8;
+          }
+        } else if (laurenIdleActivity === 'play_vinyl') {
+          lauren.root.rotation.y = lerpAngle(lauren.root.rotation.y, act.faceRot, 0.1);
+          lauren.torsoGroup.rotation.x = Math.sin(t * 3.0) * 0.05;
+          lauren.headGroup.rotation.x = Math.sin(t * 6.0) * 0.08;
+          lauren.headGroup.rotation.y = Math.sin(t * 1.5) * 0.16;
+          lauren.leftArm.rotation.x = -0.15 + Math.sin(t * 3.0) * 0.08;
+          lauren.rightArm.rotation.x = -0.15 - Math.sin(t * 3.0) * 0.08;
+        } else if (laurenIdleActivity === 'stretch_rug') {
+          lauren.root.rotation.y = lerpAngle(lauren.root.rotation.y, act.faceRot, 0.1);
+          const stretch = (Math.sin(t * 1.4) + 1) * 0.5;
+          lauren.torsoGroup.rotation.x = -0.06 * stretch;
+          lauren.headGroup.rotation.x = 0;
+          lauren.headGroup.rotation.y = Math.sin(t * 1.1) * 0.25;
+          lauren.leftArm.rotation.x = -0.1 - stretch * 0.95;
+          lauren.rightArm.rotation.x = -0.1 - stretch * 0.95;
+        } else {
+          // Desk coffee, espresso refill, browsing bookshelf, or admiring window view
+          lauren.root.rotation.y = lerpAngle(lauren.root.rotation.y, act.faceRot, 0.1);
+          lauren.torsoGroup.rotation.x = Math.sin(t * 1.6) * 0.04;
+          lauren.headGroup.rotation.x = 0;
+          lauren.headGroup.rotation.y = Math.sin(t * 0.95) * 0.22;
+          lauren.leftArm.rotation.x = 0.05;
+          const sip = Math.max(0, Math.sin(t * 1.1));
+          lauren.rightArm.rotation.x = -0.25 - sip * 0.52;
+        }
+
+        if (laurenIdleTimer <= 0) {
+          pickNextLaurenIdleActivity();
+        }
+      }
     }
 
     // Smooth camera preset glide
@@ -1331,6 +2268,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     setLaurenState,
     updateJobsCount,
     triggerPetMochi,
+    toggleVinyl,
     dispose() {
       cancelAnimationFrame(animFrameId);
       window.removeEventListener('resize', onResize);

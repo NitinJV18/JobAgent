@@ -40,7 +40,17 @@ LOG_FILE = ROOT_DIR / "output" / "last_ondemand_run.log"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from telemetry import emit_lauren_state  # noqa: E402
+from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
+from toby import load_apply_queue  # noqa: E402
+
+TOBY_COPILOT_PROMPT = (
+    "You are Toby, Nitin Jeremiah Vedanand's Application Copilot at Desk #2 in Nitin's Cozy Agent Loft. "
+    "Read and follow c:/Users/nitin/OneDrive/Desktop/JobAgent/.gemini/skills/toby-apply-copilot/SKILL.md "
+    "and c:/Users/nitin/OneDrive/Desktop/JobAgent/toby/profile.yaml. "
+    "Pull Lauren's unticked ('To Apply') roles from the Live Google Sheet (1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg), "
+    "stage the exact tailored 1-page Resume PDF and Cover Letter PDF, fill the application form in the browser as far as possible "
+    "(using Gmail to read any email verification code if prompted), and ALWAYS pause to ask Nitin before clicking final Submit or on any CAPTCHA/login."
+)
 
 LAUREN_ONDEMAND_PROMPT = (
     "You are Lauren, Nitin Jeremiah Vedanand's Job Search and Application Strategist. "
@@ -228,6 +238,10 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/lauren/status"):
             self._send_json(200, RUN_STATE.to_dict())
             return
+        if self.path.startswith("/api/toby/queue"):
+            source, jobs = load_apply_queue()
+            self._send_json(200, {"ok": True, "source": source, "count": len(jobs), "jobs": jobs[:25]})
+            return
         super().do_GET()
 
     def do_POST(self) -> None:
@@ -288,6 +302,55 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 "started": True,
                 "engine": engine,
                 "message": "Lauren is on the move! Watch her live in the loft — your Gmail digest & Sheet will update when she finishes.",
+            })
+            return
+
+        if self.path.startswith("/api/toby/run"):
+            # Parse optional target role from JSON body
+            target_hint = ""
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                if clen > 0:
+                    body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
+                    if isinstance(body, dict) and body.get("target"):
+                        target_hint = str(body["target"]).strip()
+            except Exception:
+                pass
+
+            agentapi_path = find_agentapi()
+            if not agentapi_path:
+                self._send_json(200, {
+                    "started": False,
+                    "mode": "cloud_info",
+                    "message": "Toby runs in your local Antigravity browser so he can fill forms & read Gmail codes safely. Just ask Toby in Antigravity chat!",
+                })
+                return
+
+            prompt = TOBY_COPILOT_PROMPT
+            if target_hint:
+                prompt += f" Focus specifically on: {target_hint}."
+
+            emit_toby_state(
+                state="filling",
+                thought_bubble=f"On it — pulling up {target_hint or 'the next role from Lauren\'s sheet'}...",
+                progress=0.15,
+                current_job=target_hint,
+                log_entry=f"Started Toby copilot ({target_hint or 'next in queue'})",
+            )
+
+            def _launch_toby() -> None:
+                try:
+                    subprocess.Popen(
+                        [agentapi_path, "new-conversation", "--title=Toby Application Copilot", "--", prompt],
+                        cwd=str(ROOT_DIR),
+                    )
+                except Exception as exc:
+                    emit_toby_state("idle", f"Couldn't open Toby locally: {str(exc)[:80]}", progress=1.0)
+
+            threading.Thread(target=_launch_toby, daemon=True).start()
+            self._send_json(202, {
+                "started": True,
+                "message": "Toby opened a live Antigravity copilot session — watch him at Desk #2 and jump in when he asks!",
             })
             return
 

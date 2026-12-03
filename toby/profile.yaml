@@ -1,0 +1,75 @@
+# Toby — Application Copilot Profile & Autofill Config
+# Mirrors Lauren's permissions (Gmail OTP read, Google Sheets read/write, Drive read)
+# plus local browser form-filling with mandatory human-in-the-loop before Submit.
+
+agent:
+  id: "toby"
+  name: "Toby"
+  role: "Application Copilot"
+  desk: "desk-2"
+  accent: "#10b981"
+  mode: "on_demand_copilot"
+
+safety_rules:
+  never_click_final_submit: true
+  never_bypass_captcha: true
+  always_ask_user_on:
+    - "CAPTCHA, Cloudflare Turnstile, hCaptcha, or anti-bot verification"
+    - "Employer portal login or new account password creation (e.g., Workday)"
+    - "Ambiguous or high-stakes custom screening questions not covered below"
+    - "Final review right before clicking Submit"
+  gmail_otp_auto_lookup: true
+  gmail_otp_max_age_minutes: 5
+  auto_mark_sheet_after_user_confirms_submit: true
+
+candidate_autofill:
+  first_name: "Nitin"
+  middle_name: "Jeremiah"
+  last_name: "Vedanand"
+  full_name: "Nitin Jeremiah Vedanand"
+  preferred_name: "Nitin"
+  email: "nitinjvedanand@gmail.com"
+  academic_email: "njvedana@ncsu.edu"
+  phone: "984-382-9995"
+  phone_country_code: "+1"
+  city: "Raleigh"
+  state: "North Carolina"
+  state_abbr: "NC"
+  country: "United States"
+  postal_code: "27606"
+  linkedin_url: "https://www.linkedin.com/in/nitinjv/"
+  portfolio_url: "https://nitinjv18.github.io/pm-portfolio/"
+  github_url: "https://github.com/NitinJV18"
+
+education:
+  - school: "North Carolina State University"
+    degree: "Master of Engineering Management (MEM)"
+    field_of_study: "Engineering Management"
+    gpa: "3.9"
+    start_date: "2025-08"
+    end_date: "2027-05"
+    expected_graduation: "May 2027"
+    current_student: true
+  - school: "Vellore Institute of Technology (VIT)"
+    degree: "Bachelor of Technology (B.Tech)"
+    field_of_study: "Computer Science and Business Systems"
+    start_date: "2018-07"
+    end_date: "2022-05"
+
+work_authorization:
+  authorized_to_work_in_us: "Yes"
+  require_sponsorship_now_or_future: "Yes"
+  visa_note: "F-1 international student eligible for CPT/OPT (STEM) and future H-1B sponsorship."
+  willing_to_relocate: "Yes"
+  earliest_start_date: "May 2027 (full-time) / Immediate for internship or co-op"
+
+voluntary_self_id_defaults:
+  gender: "Decline to self-identify"
+  race_ethnicity: "Decline to self-identify"
+  veteran_status: "I am not a protected veteran"
+  disability_status: "I do not wish to answer"
+
+google_workspace:
+  tracker_sheet_id: "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg"
+  tracker_sheet_url: "https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit"
+  drive_root_folder_id: "1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q"

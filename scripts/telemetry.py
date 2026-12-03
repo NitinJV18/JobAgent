@@ -30,7 +30,37 @@ STATE_ANIMATION_MAP = {
     "delivering": "mail_run",
     "checking_mail": "check_inbox",
     "celebrating": "celebrate_bounce",
+    "filling": "typing_forms",
+    "waiting_user": "wave_help",
 }
+
+
+def default_toby_state() -> dict[str, Any]:
+    return {
+        "id": "toby",
+        "name": "Toby",
+        "role": "Application Copilot",
+        "desk": "desk-2",
+        "accent": "#10b981",
+        "state": "idle",
+        "animation": "sip_coffee",
+        "thought_bubble": "Ready whenever you want me to fill out roles from Lauren's sheet.",
+        "progress": 1.0,
+        "schedule": "On-Demand Copilot",
+        "current_job": "",
+        "metrics": {
+            "queue_count": 22,
+            "prepped_today": 0,
+            "waiting_on_you": 0,
+            "submitted_total": 0,
+        },
+        "links": {
+            "tracker_sheet": DEFAULT_SHEET_URL,
+            "drive_folder": DEFAULT_DRIVE_URL,
+        },
+        "queue_preview": [],
+        "activity_log": [],
+    }
 
 
 def load_agents_state() -> dict[str, Any]:
@@ -70,7 +100,8 @@ def load_agents_state() -> dict[str, Any]:
                 },
                 "recent_jobs": [],
                 "activity_log": [],
-            }
+            },
+            "toby": default_toby_state(),
         },
     }
 
@@ -131,6 +162,63 @@ def emit_lauren_state(
     if log_entry:
         logs.insert(0, {"time": now_iso, "state": state, "message": log_entry})
         lauren["activity_log"] = logs[:12]
+
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    STATE_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    return data
+
+
+def emit_toby_state(
+    state: str,
+    thought_bubble: str,
+    progress: float = 1.0,
+    current_job: str | None = None,
+    metrics: dict[str, Any] | None = None,
+    queue_preview: list[dict[str, Any]] | None = None,
+    log_entry: str | None = None,
+) -> dict[str, Any]:
+    data = load_agents_state()
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    data["updated_at"] = now_iso
+
+    toby = data.setdefault("agents", {}).setdefault("toby", default_toby_state())
+    toby["id"] = "toby"
+    toby["name"] = "Toby"
+    toby["role"] = "Application Copilot"
+    toby["desk"] = "desk-2"
+    toby["accent"] = "#10b981"
+    toby["state"] = state
+    toby["animation"] = STATE_ANIMATION_MAP.get(state, "sip_coffee")
+    toby["thought_bubble"] = thought_bubble
+    toby["progress"] = round(max(0.0, min(1.0, float(progress))), 2)
+    toby["schedule"] = "On-Demand Copilot"
+    toby["updated_at"] = now_iso
+
+    if current_job is not None:
+        toby["current_job"] = current_job
+    if metrics:
+        toby.setdefault("metrics", {}).update(metrics)
+    if queue_preview is not None:
+        toby["queue_preview"] = [
+            {
+                "row": j.get("row"),
+                "company": j.get("company", ""),
+                "title": j.get("title", ""),
+                "match_score": j.get("match_score", ""),
+                "tier": j.get("tier", "Strong Fit"),
+                "ats_match_pct": j.get("ats_match_pct", ""),
+                "location": j.get("location", ""),
+                "url": j.get("url", ""),
+                "resume_url": j.get("resume_url", ""),
+                "cover_letter_url": j.get("cover_letter_url", ""),
+            }
+            for j in queue_preview[:15]
+        ]
+
+    logs = toby.setdefault("activity_log", [])
+    if log_entry:
+        logs.insert(0, {"time": now_iso, "state": state, "message": log_entry})
+        toby["activity_log"] = logs[:12]
 
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     STATE_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -50,6 +50,7 @@ const MOODS = {
 export const CAMERA_PRESETS = {
   overview: { pos: [11.2, 9.6, 11.4], target: [0.0, 1.3, 0.2] },
   lauren: { pos: [2.8, 4.3, 4.8], target: [-2.1, 1.85, -1.6] },
+  toby: { pos: [3.2, 4.3, 6.2], target: [-2.1, 1.5, 1.9] },
   lounge: { pos: [7.4, 5.1, 6.2], target: [2.5, 1.1, 1.9] },
   mail: { pos: [5.4, 5.2, 1.2], target: [2.9, 2.0, -2.9] },
 };
@@ -113,6 +114,22 @@ function makeMonitorTexture(kind, jobsCount = 15) {
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 10px sans-serif';
       ctx.fillText(b.lbl, 20, y + 11);
+    });
+  } else if (kind === 'toby') {
+    ctx.fillStyle = '#064e3b';
+    ctx.fillRect(10, 10, 236, 22);
+    ctx.fillStyle = '#6ee7b7';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillText(`TOBY APPLY QUEUE  •  ${jobsCount} READY`, 16, 25);
+    ['Resume PDF ✓', 'Cover Letter ✓', 'Profile Auto-Fill', 'Gmail Code Sync', 'Pause at Submit'].forEach((lbl, i) => {
+      const y = 44 + i * 21;
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(14, y, 228, 15);
+      ctx.fillStyle = i < 2 ? '#10b981' : i === 4 ? '#f59e0b' : '#34d399';
+      ctx.fillRect(14, y, 160 + (i % 3) * 20, 15);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 10px sans-serif';
+      ctx.fillText(lbl, 20, y + 11);
     });
   } else {
     // Crisp 1-page resume preview
@@ -548,6 +565,181 @@ function makeLaurenCharacter() {
   };
 }
 
+function makeTobyCharacter() {
+  const root = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({ color: '#e5b38c', roughness: 0.55 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: '#2b1e16', roughness: 0.65 });
+  const sweaterMat = new THREE.MeshStandardMaterial({ color: '#10b981', roughness: 0.6 });
+  const collarMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.68 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.45 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.3, roughness: 0.3 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color: '#1e1b24', roughness: 0.2 });
+
+  const hips = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.22, 16), pantsMat);
+  hips.position.y = 0.58;
+  hips.castShadow = true;
+  root.add(hips);
+
+  const leftLeg = new THREE.Group();
+  leftLeg.position.set(-0.1, 0.52, 0);
+  const llMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.24, 6, 10), pantsMat);
+  llMesh.position.set(0, -0.19, 0);
+  llMesh.castShadow = true;
+  leftLeg.add(llMesh);
+  const lShoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.19), shoeMat);
+  lShoe.position.set(0, -0.37, 0.04);
+  leftLeg.add(lShoe);
+  root.add(leftLeg);
+
+  const rightLeg = new THREE.Group();
+  rightLeg.position.set(0.1, 0.52, 0);
+  const rlMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.075, 0.24, 6, 10), pantsMat);
+  rlMesh.position.set(0, -0.19, 0);
+  rlMesh.castShadow = true;
+  rightLeg.add(rlMesh);
+  const rShoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.19), shoeMat);
+  rShoe.position.set(0, -0.37, 0.04);
+  rightLeg.add(rShoe);
+  root.add(rightLeg);
+
+  const torsoGroup = new THREE.Group();
+  torsoGroup.position.set(0, 0.68, 0);
+  root.add(torsoGroup);
+
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.29, 8, 16), sweaterMat);
+  torso.position.y = 0.26;
+  torso.castShadow = true;
+  torsoGroup.add(torso);
+
+  // Crisp white shirt collar peeking out of emerald knit sweater
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.032, 8, 18), collarMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.set(0, 0.45, 0.03);
+  torsoGroup.add(collar);
+
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.67, 0.02);
+  torsoGroup.add(headGroup);
+
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.285, 22, 22), skinMat);
+  head.castShadow = true;
+  headGroup.add(head);
+
+  // Short wavy hair + festive holiday green-and-white knit beanie!
+  const hairCap = new THREE.Mesh(new THREE.SphereGeometry(0.298, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
+  hairCap.position.y = 0.02;
+  hairCap.rotation.x = -0.12;
+  headGroup.add(hairCap);
+  const beanieDome = new THREE.Mesh(
+    new THREE.SphereGeometry(0.26, 18, 14, 0, Math.PI * 2, 0, Math.PI * 0.58),
+    new THREE.MeshStandardMaterial({ color: '#059669', roughness: 0.8 }),
+  );
+  beanieDome.position.set(0, 0.14, -0.02);
+  beanieDome.rotation.x = -0.18;
+  headGroup.add(beanieDome);
+  const beanieCuff = new THREE.Mesh(
+    new THREE.TorusGeometry(0.255, 0.045, 8, 22),
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 }),
+  );
+  beanieCuff.rotation.x = Math.PI / 2 - 0.18;
+  beanieCuff.position.set(0, 0.16, -0.02);
+  headGroup.add(beanieCuff);
+  const beaniePom = new THREE.Mesh(
+    new THREE.SphereGeometry(0.068, 10, 10),
+    new THREE.MeshStandardMaterial({ color: '#fde047', roughness: 0.85 }),
+  );
+  beaniePom.position.set(0, 0.42, -0.08);
+  headGroup.add(beaniePom);
+
+  // Eyes + rectangular dark glasses + warm smile
+  const leftEye = new THREE.Group();
+  const rightEye = new THREE.Group();
+  [[-0.092, leftEye], [0.092, rightEye]].forEach(([x, eg]) => {
+    eg.position.set(x, 0.01, 0.252);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 12), eyeMat);
+    eg.add(pupil);
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 8), new THREE.MeshBasicMaterial({ color: '#ffffff' }));
+    glint.position.set(0.011, 0.012, 0.026);
+    eg.add(glint);
+    headGroup.add(eg);
+  });
+  [-0.092, 0.092].forEach((x) => {
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.014), frameMat);
+    rim.position.set(x, 0.01, 0.275);
+    const lens = new THREE.Mesh(
+      new THREE.BoxGeometry(0.085, 0.056, 0.018),
+      new THREE.MeshBasicMaterial({ color: '#e0f2fe', transparent: true, opacity: 0.28 }),
+    );
+    rim.add(lens);
+    headGroup.add(rim);
+  });
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.014, 0.014), frameMat);
+  bridge.position.set(0, 0.018, 0.276);
+  headGroup.add(bridge);
+
+  const smile = new THREE.Mesh(
+    new THREE.TorusGeometry(0.042, 0.009, 8, 16, Math.PI),
+    new THREE.MeshStandardMaterial({ color: '#7c2d12' }),
+  );
+  smile.position.set(0, -0.068, 0.265);
+  smile.rotation.z = Math.PI;
+  headGroup.add(smile);
+
+  const leftArm = new THREE.Group();
+  leftArm.position.set(-0.26, 0.38, 0.03);
+  const laMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.24, 6, 10), sweaterMat);
+  laMesh.position.set(0, -0.13, 0.12);
+  laMesh.rotation.x = Math.PI * 0.34;
+  laMesh.castShadow = true;
+  leftArm.add(laMesh);
+  const lHand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 10), skinMat);
+  lHand.position.set(0, -0.22, 0.26);
+  leftArm.add(lHand);
+  torsoGroup.add(leftArm);
+
+  const rightArm = new THREE.Group();
+  rightArm.position.set(0.26, 0.38, 0.03);
+  const raMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.24, 6, 10), sweaterMat);
+  raMesh.position.set(0, -0.13, 0.12);
+  raMesh.rotation.x = Math.PI * 0.34;
+  raMesh.castShadow = true;
+  rightArm.add(raMesh);
+  const rHand = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 10), skinMat);
+  rHand.position.set(0, -0.22, 0.26);
+  rightArm.add(rHand);
+  torsoGroup.add(rightArm);
+
+  // Cute teal travel mug attached to right hand
+  const heldMug = new THREE.Group();
+  const mugBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.056, 0.048, 0.11, 14),
+    new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.35 }),
+  );
+  heldMug.add(mugBody);
+  heldMug.position.set(0, -0.18, 0.33);
+  heldMug.visible = false;
+  rightArm.add(heldMug);
+
+  const bubbleAnchor = new THREE.Object3D();
+  bubbleAnchor.position.set(0, 1.44, 0);
+  torsoGroup.add(bubbleAnchor);
+
+  return {
+    root,
+    torsoGroup,
+    headGroup,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg,
+    leftEye,
+    rightEye,
+    heldMug,
+    bubbleAnchor,
+  };
+}
+
 function makeMochiCat() {
   // Cozy pink cat bed stays in the lounge while Mochi freely roams the room!
   const bedGroup = new THREE.Group();
@@ -666,7 +858,16 @@ function makeMochiCat() {
   return { bedGroup, root, catGroup, headGroup, tailPivot, paws };
 }
 
-export function createCozyOfficeScene({ container, onSelectObject, onBubbleProject, onIdleActivity, initialJobsCount = 15 }) {
+export function createCozyOfficeScene({
+  container,
+  onSelectObject,
+  onBubbleProject,
+  onTobyBubbleProject,
+  onIdleActivity,
+  onTobyIdleActivity,
+  initialJobsCount = 15,
+  initialTobyQueueCount = 15,
+}) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(MOODS.morning.sky);
   scene.fog = new THREE.Fog(MOODS.morning.fog, 22, 42);
@@ -1112,25 +1313,96 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
   loft.add(mailStation);
   markClickable(mailStation, 'mail');
 
-  // ---------------- FUTURE AGENT EXPANSION DESKS (#2 & #3) ----------------
+  // ---------------- DESK #2: TOBY'S APPLICATION COPILOT WORKSTATION ----------------
   const desk2Group = new THREE.Group();
   desk2Group.position.set(-2.5, 0, 1.9);
   desk2Group.rotation.y = Math.PI / 2;
-  desk2Group.add(makeDeskBase('#86efac'));
-  const closedLaptop = new THREE.Mesh(
-    new THREE.BoxGeometry(0.56, 0.04, 0.38),
-    new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.3, roughness: 0.4 }),
+  desk2Group.add(makeDeskBase('#10b981'));
+
+  const tobyScreenMat = new THREE.MeshBasicMaterial({ map: makeMonitorTexture('toby', initialTobyQueueCount) });
+  const tobyMonStand = new THREE.Mesh(
+    new THREE.BoxGeometry(0.32, 0.22, 0.14),
+    new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.4 }),
   );
-  closedLaptop.position.set(-0.15, 1.0, 0);
-  desk2Group.add(closedLaptop);
-  const nameTent2 = new THREE.Mesh(
-    new THREE.ConeGeometry(0.16, 0.22, 3),
-    new THREE.MeshStandardMaterial({ color: '#a7f3d0', roughness: 0.5 }),
+  tobyMonStand.position.set(-0.1, 1.08, -0.28);
+  desk2Group.add(tobyMonStand);
+  const tobyMonFrame = new THREE.Mesh(
+    new THREE.BoxGeometry(0.92, 0.54, 0.05),
+    new THREE.MeshStandardMaterial({ color: '#1e293b' }),
   );
-  nameTent2.position.set(0.65, 1.09, 0.15);
-  desk2Group.add(nameTent2);
+  tobyMonFrame.position.set(-0.1, 1.38, -0.24);
+  tobyMonFrame.castShadow = true;
+  desk2Group.add(tobyMonFrame);
+  const tobyScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.48), tobyScreenMat);
+  tobyScreen.position.set(-0.1, 1.38, -0.212);
+  desk2Group.add(tobyScreen);
+
+  const tobyKb = new THREE.Mesh(
+    new THREE.BoxGeometry(0.58, 0.03, 0.2),
+    new THREE.MeshStandardMaterial({ color: '#d1fae5', roughness: 0.4 }),
+  );
+  tobyKb.position.set(-0.1, 0.99, 0.14);
+  desk2Group.add(tobyKb);
+
+  // Toby's Mint Swivel Chair
+  const tobyChair = new THREE.Group();
+  tobyChair.position.set(-0.1, 0, 0.82);
+  const tcSeat = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.3, 0.1, 18),
+    new THREE.MeshStandardMaterial({ color: '#6ee7b7', roughness: 0.65 }),
+  );
+  tcSeat.position.y = 0.52;
+  tcSeat.castShadow = true;
+  tobyChair.add(tcSeat);
+  const tcBack = new THREE.Mesh(
+    new THREE.BoxGeometry(0.54, 0.48, 0.1),
+    new THREE.MeshStandardMaterial({ color: '#10b981', roughness: 0.65 }),
+  );
+  tcBack.position.set(0, 0.8, 0.26);
+  tcBack.castShadow = true;
+  tobyChair.add(tcBack);
+  const tcPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.48, 10), new THREE.MeshStandardMaterial({ color: '#475569' }));
+  tcPole.position.y = 0.24;
+  tobyChair.add(tcPole);
+  const tcFoot = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.3, 0.05, 12), new THREE.MeshStandardMaterial({ color: '#475569' }));
+  tcFoot.position.y = 0.03;
+  tobyChair.add(tcFoot);
+  desk2Group.add(tobyChair);
+
+  // Floating amber help beacon above Toby's desk when waiting_user!
+  const tobyBeacon = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.14, 0),
+    new THREE.MeshStandardMaterial({ color: '#fbbf24', emissive: '#f59e0b', emissiveIntensity: 0.9 }),
+  );
+  tobyBeacon.position.set(-0.1, 1.98, -0.2);
+  tobyBeacon.visible = false;
+  desk2Group.add(tobyBeacon);
+
   loft.add(desk2Group);
-  markClickable(desk2Group, 'slot-2');
+  markClickable(desk2Group, 'toby');
+
+  // Toby 3D Character (placed in loft space so he can roam & pet Mochi when idle!)
+  const toby = makeTobyCharacter();
+  const TOBY_DESK_POS = new THREE.Vector3(-1.68, 0.04, 2.0);
+  toby.root.position.copy(TOBY_DESK_POS);
+  toby.root.rotation.y = -Math.PI / 2; // Facing Desk #2 monitor at X = -2.5
+  loft.add(toby.root);
+  markClickable(toby.root, 'toby');
+
+  // Floating green form cards when Toby is filling applications!
+  const tobyFormsGroup = new THREE.Group();
+  const tobyForms = [];
+  for (let i = 0; i < 4; i++) {
+    const fc = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.012, 0.22),
+      new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? '#ecfdf5' : '#a7f3d0', emissive: '#10b981', emissiveIntensity: 0.25 }),
+    );
+    fc.userData = { phase: i * 1.4 };
+    tobyFormsGroup.add(fc);
+    tobyForms.push(fc);
+  }
+  tobyFormsGroup.visible = false;
+  loft.add(tobyFormsGroup);
 
   const desk3Group = new THREE.Group();
   desk3Group.position.set(0.95, 0, -2.55);
@@ -1633,16 +1905,17 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
   let hoveredId = null;
   const HOVER_TARGETS = {
     lauren: { obj: () => lauren.root, r: 0.55 },
+    toby: { obj: () => toby.root, r: 0.55 },
     mochi: { obj: () => mochi.root, r: 0.42 },
     vinyl: { obj: () => vinylGroup, r: 0.62 },
     tree: { obj: () => festive.treeGroup, r: 0.95 },
     mail: { obj: () => mailStation, r: 0.85 },
-    'slot-2': { obj: () => desk2Group, r: 1.3 },
     'slot-3': { obj: () => desk3Group, r: 1.3 },
   };
 
   // ---------------- Interactive State, Autonomous Life & Camera Lerp ----------------
   let currentLaurenState = 'idle';
+  let currentTobyState = 'idle';
   let desiredCamPos = null;
   let desiredCamTarget = null;
   let mochiBounce = 0;
@@ -1817,6 +2090,104 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     emitIdleBubbleFor(next);
   }
 
+  // ---- Toby Autonomous Idle Roaming State Machine ----
+  const TOBY_ACTIVITIES = {
+    desk_ready: {
+      pos: TOBY_DESK_POS.clone(),
+      faceRot: -Math.PI / 2,
+      seated: true,
+      mug: true,
+      label: 'at desk',
+      bubble: 'Ready whenever you want me to fill out roles from Lauren\'s sheet.',
+    },
+    pet_mochi: {
+      pos: new THREE.Vector3(0.45, 0.04, 1.85),
+      faceRot: 0,
+      seated: false,
+      mug: false,
+      label: 'with Mochi',
+      bubble: 'Giving Mochi a quick scratch behind the ears.',
+    },
+    admire_tree: {
+      pos: new THREE.Vector3(-2.35, 0.04, 3.25),
+      faceRot: -Math.PI * 0.65,
+      seated: false,
+      mug: true,
+      label: 'by the tree',
+      bubble: 'Checking out the Christmas tree while waiting for your signal.',
+    },
+    espresso_bar: {
+      pos: new THREE.Vector3(2.55, 0.04, -0.35),
+      faceRot: Math.PI * 0.5,
+      seated: false,
+      mug: true,
+      label: 'coffee break',
+      bubble: 'Grabbing a quick espresso before the next application.',
+    },
+    chat_lauren: {
+      pos: new THREE.Vector3(-1.15, 0.04, -1.05),
+      faceRot: -Math.PI * 0.72,
+      seated: false,
+      mug: false,
+      label: 'syncing up',
+      bubble: 'Checking in with Lauren on today\'s top matches.',
+    },
+  };
+  const TOBY_IDLE_CYCLE = ['desk_ready', 'pet_mochi', 'admire_tree', 'espresso_bar', 'chat_lauren'];
+  let tobyIdleActivity = 'desk_ready';
+  let tobyWaypoints = [];
+  let tobyIdlePhase = 'acting';
+  let tobyIdleTimer = 5.6;
+  let tobyPetHeartTimer = 0;
+
+  function emitTobyIdleBubbleFor(actKey) {
+    if (currentTobyState !== 'idle' || !onTobyIdleActivity) return;
+    const cfg = TOBY_ACTIVITIES[actKey] || TOBY_ACTIVITIES.desk_ready;
+    onTobyIdleActivity({ activity: actKey, label: cfg.label, bubble: cfg.bubble });
+  }
+
+  function pickNextTobyIdleActivity() {
+    const pool = TOBY_IDLE_CYCLE.filter((k) => k !== tobyIdleActivity);
+    const next = pool[Math.floor(Math.random() * pool.length)];
+    tobyIdleActivity = next;
+    tobyIdlePhase = 'walking';
+    tobyIdleTimer = 8.0 + Math.random() * 5.0;
+    tobyPetHeartTimer = 0;
+
+    const dest = TOBY_ACTIVITIES[next].pos.clone();
+    if (next === 'pet_mochi') {
+      const dx = toby.root.position.x - mochi.root.position.x;
+      const dz = toby.root.position.z - mochi.root.position.z;
+      const len = Math.hypot(dx, dz) || 1;
+      dest.set(
+        THREE.MathUtils.clamp(mochi.root.position.x + (dx / len) * 0.82, -1.2, 2.2),
+        0.04,
+        THREE.MathUtils.clamp(mochi.root.position.z + (dz / len) * 0.82, -0.5, 2.55),
+      );
+      TOBY_ACTIVITIES.pet_mochi.pos.copy(dest);
+    }
+    tobyWaypoints = buildSafePath(toby.root.position, dest);
+    emitTobyIdleBubbleFor(next);
+  }
+
+  function setTobyState(stateKey) {
+    const next = stateKey || 'idle';
+    if (next !== currentTobyState) {
+      currentTobyState = next;
+      if (next !== 'idle') {
+        tobyWaypoints = buildSafePath(toby.root.position, TOBY_DESK_POS);
+      } else {
+        tobyIdleTimer = 5.0;
+        emitTobyIdleBubbleFor(tobyIdleActivity);
+      }
+    }
+  }
+
+  function updateTobyQueueCount(count) {
+    tobyScreenMat.map = makeMonitorTexture('toby', count);
+    tobyScreenMat.needsUpdate = true;
+  }
+
   function setMood(moodKey) {
     currentMoodKey = moodKey || 'morning';
     const m = MOODS[currentMoodKey] || MOODS.morning;
@@ -1837,6 +2208,18 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
   }
 
   function setCameraPreset(presetKey) {
+    if (presetKey === 'lauren') {
+      const lp = lauren.root.position;
+      desiredCamTarget = new THREE.Vector3(lp.x, 1.5, lp.z);
+      desiredCamPos = new THREE.Vector3(lp.x + 4.4, 4.3, lp.z + 5.2);
+      return;
+    }
+    if (presetKey === 'toby') {
+      const tp = toby.root.position;
+      desiredCamTarget = new THREE.Vector3(tp.x, 1.5, tp.z);
+      desiredCamPos = new THREE.Vector3(tp.x + 4.8, 4.3, tp.z + 4.6);
+      return;
+    }
     const p = CAMERA_PRESETS[presetKey] || CAMERA_PRESETS.overview;
     desiredCamPos = new THREE.Vector3(...p.pos);
     desiredCamTarget = new THREE.Vector3(...p.target);
@@ -2309,6 +2692,140 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
       }
     }
 
+    // ---------------- TOBY CHARACTER ANIMATION & AUTONOMOUS IDLE ROAMING ----------------
+    const tobyBlink = (t + 1.9) % 4.6;
+    const tobyEyeY = tobyBlink > 4.44 ? 0.12 : 1.0;
+    toby.leftEye.scale.y = tobyEyeY;
+    toby.rightEye.scale.y = tobyEyeY;
+
+    tobyFormsGroup.visible = currentTobyState === 'filling';
+    tobyBeacon.visible = currentTobyState === 'waiting_user';
+    if (tobyBeacon.visible) {
+      tobyBeacon.rotation.y = t * 2.6;
+      tobyBeacon.position.y = 1.98 + Math.sin(t * 4.5) * 0.1;
+    }
+
+    function advanceTobyWalk(speed = 1.25) {
+      if (tobyWaypoints.length === 0) return false;
+      const wp = tobyWaypoints[0];
+      const dx = wp.x - toby.root.position.x;
+      const dz = wp.z - toby.root.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.07) {
+        const step = Math.min(dist, speed * dt);
+        toby.root.position.x += (dx / dist) * step;
+        toby.root.position.z += (dz / dist) * step;
+        toby.root.rotation.y = lerpAngle(toby.root.rotation.y, Math.atan2(dx, dz), 0.15);
+        toby.leftLeg.rotation.x = Math.sin(t * 9.0) * 0.5;
+        toby.rightLeg.rotation.x = -Math.sin(t * 9.0) * 0.5;
+        toby.leftArm.rotation.x = -Math.sin(t * 9.0) * 0.34;
+        toby.rightArm.rotation.x = toby.heldMug.visible ? -0.35 : Math.sin(t * 9.0) * 0.34;
+        toby.torsoGroup.rotation.x = 0.05;
+        toby.headGroup.rotation.x = 0;
+        toby.headGroup.rotation.y = Math.sin(t * 2.2) * 0.1;
+        toby.root.position.y = 0.04 + Math.abs(Math.sin(t * 9.0)) * 0.05;
+        return true;
+      }
+      toby.root.position.x = wp.x;
+      toby.root.position.z = wp.z;
+      tobyWaypoints.shift();
+      return tobyWaypoints.length > 0;
+    }
+
+    if (currentTobyState !== 'idle') {
+      toby.heldMug.visible = false;
+      const walkingToDesk = advanceTobyWalk(1.85);
+      if (!walkingToDesk) {
+        toby.root.position.x += (TOBY_DESK_POS.x - toby.root.position.x) * 0.14;
+        toby.root.position.z += (TOBY_DESK_POS.z - toby.root.position.z) * 0.14;
+        toby.root.rotation.y = lerpAngle(toby.root.rotation.y, -Math.PI / 2, 0.14);
+        toby.leftLeg.rotation.x += (-Math.PI * 0.34 - toby.leftLeg.rotation.x) * 0.15;
+        toby.rightLeg.rotation.x += (-Math.PI * 0.34 - toby.rightLeg.rotation.x) * 0.15;
+        toby.headGroup.rotation.x = 0;
+
+        if (currentTobyState === 'filling') {
+          toby.torsoGroup.rotation.x = 0.12;
+          toby.headGroup.rotation.y = Math.sin(t * 3.2) * 0.14;
+          toby.leftArm.rotation.x = -0.3 + Math.sin(t * 15) * 0.15;
+          toby.rightArm.rotation.x = -0.3 + Math.cos(t * 15) * 0.15;
+          toby.root.position.y = 0.04 + Math.abs(Math.sin(t * 7)) * 0.02;
+          tobyForms.forEach((fc) => {
+            const cyc = (t * 0.65 + fc.userData.phase) % 1;
+            fc.position.set(
+              -2.35 + Math.cos(t * 2 + fc.userData.phase) * 0.22,
+              1.15 + cyc * 1.25,
+              1.85 + Math.sin(t * 2 + fc.userData.phase) * 0.25,
+            );
+            fc.rotation.set(cyc * 1.1, t * 2 + fc.userData.phase, cyc * 0.5);
+          });
+        } else if (currentTobyState === 'waiting_user') {
+          // Raising hand & waving gently for Nitin to review/click Submit!
+          toby.torsoGroup.rotation.x = -0.02;
+          toby.headGroup.rotation.y = Math.sin(t * 2.5) * 0.22;
+          toby.leftArm.rotation.x = -0.15;
+          toby.rightArm.rotation.x = -1.25 + Math.sin(t * 7.5) * 0.28;
+          toby.root.position.y = 0.04;
+        } else {
+          // Celebrating submitted application!
+          toby.torsoGroup.rotation.x = -0.05;
+          toby.headGroup.rotation.y = Math.sin(t * 3.5) * 0.22;
+          toby.leftArm.rotation.x = -1.1 + Math.sin(t * 8.5) * 0.24;
+          toby.rightArm.rotation.x = -1.1 + Math.cos(t * 8.5) * 0.24;
+          toby.root.position.y = 0.04 + Math.abs(Math.sin(t * 5.0)) * 0.18;
+        }
+      }
+    } else {
+      const act = TOBY_ACTIVITIES[tobyIdleActivity] || TOBY_ACTIVITIES.desk_ready;
+      toby.heldMug.visible = Boolean(act.mug);
+
+      if (tobyIdlePhase === 'walking') {
+        const stillWalking = advanceTobyWalk(1.2);
+        if (!stillWalking) {
+          tobyIdlePhase = 'acting';
+          if (tobyIdleActivity === 'pet_mochi') {
+            mochiBounce = 0.9;
+            spawnHeartsAt(mochi.root.position.x, mochi.root.position.z, 0.78);
+            tobyPetHeartTimer = 2.8;
+          }
+        }
+      } else {
+        tobyIdleTimer -= dt;
+        const seatedLegRot = act.seated ? -Math.PI * 0.34 : 0;
+        toby.leftLeg.rotation.x += (seatedLegRot - toby.leftLeg.rotation.x) * 0.14;
+        toby.rightLeg.rotation.x += (seatedLegRot - toby.rightLeg.rotation.x) * 0.14;
+        toby.root.position.y = 0.04;
+
+        if (tobyIdleActivity === 'pet_mochi') {
+          const mx = mochi.root.position.x - toby.root.position.x;
+          const mz = mochi.root.position.z - toby.root.position.z;
+          toby.root.rotation.y = lerpAngle(toby.root.rotation.y, Math.atan2(mx, mz), 0.12);
+          toby.torsoGroup.rotation.x = 0.32;
+          toby.headGroup.rotation.x = 0.24;
+          toby.headGroup.rotation.y = Math.sin(t * 2.0) * 0.12;
+          toby.leftArm.rotation.x = 0.15;
+          toby.rightArm.rotation.x = -0.56 + Math.sin(t * 6.0) * 0.16;
+          tobyPetHeartTimer -= dt;
+          if (tobyPetHeartTimer <= 0) {
+            mochiBounce = 0.7;
+            spawnHeartsAt(mochi.root.position.x, mochi.root.position.z, 0.78);
+            tobyPetHeartTimer = 2.9;
+          }
+        } else {
+          toby.root.rotation.y = lerpAngle(toby.root.rotation.y, act.faceRot, 0.1);
+          toby.torsoGroup.rotation.x = Math.sin(t * 1.4 + 1) * 0.04;
+          toby.headGroup.rotation.x = 0;
+          toby.headGroup.rotation.y = Math.sin(t * 0.85 + 1.2) * 0.22;
+          toby.leftArm.rotation.x = 0.04;
+          const sip = Math.max(0, Math.sin(t * 1.0 + 1.4));
+          toby.rightArm.rotation.x = act.mug ? -0.25 - sip * 0.48 : 0.06;
+        }
+
+        if (tobyIdleTimer <= 0) {
+          pickNextTobyIdleActivity();
+        }
+      }
+    }
+
     // Update festive Christmas decor, sky dome, snowfall, sunrays, tree lights & Mochi nap Zzz
     const mochiNappingNow =
       !laurenPettingMochiNow &&
@@ -2347,7 +2864,7 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     controls.update();
     renderer.render(scene, camera);
 
-    // Project Lauren's thought bubble to screen coordinates
+    // Project Lauren's & Toby's thought bubbles to screen coordinates
     if (onBubbleProject) {
       lauren.bubbleAnchor.getWorldPosition(projVec);
       projVec.project(camera);
@@ -2355,6 +2872,14 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
       const sy = (-projVec.y * 0.5 + 0.5) * renderer.domElement.clientHeight;
       const visible = projVec.z < 1 && sx > -80 && sx < renderer.domElement.clientWidth + 80;
       onBubbleProject({ x: sx, y: sy, visible });
+    }
+    if (onTobyBubbleProject) {
+      toby.bubbleAnchor.getWorldPosition(projVec);
+      projVec.project(camera);
+      const sx = (projVec.x * 0.5 + 0.5) * renderer.domElement.clientWidth;
+      const sy = (-projVec.y * 0.5 + 0.5) * renderer.domElement.clientHeight;
+      const visible = projVec.z < 1 && sx > -80 && sx < renderer.domElement.clientWidth + 80;
+      onTobyBubbleProject({ x: sx, y: sy, visible });
     }
   }
 
@@ -2364,7 +2889,9 @@ export function createCozyOfficeScene({ container, onSelectObject, onBubbleProje
     setMood,
     setCameraPreset,
     setLaurenState,
+    setTobyState,
     updateJobsCount,
+    updateTobyQueueCount,
     triggerPetMochi,
     toggleVinyl,
     setVinylPlaying,

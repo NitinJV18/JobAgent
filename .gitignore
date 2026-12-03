@@ -11,3 +11,8 @@ output/
 # 3D Virtual Workspace build artifacts & deps
 office/node_modules/
 office/dist/
+
+# Toby runtime staging & temporary Sheet dumps
+toby/staging/
+toby/sheet_queue.json
+toby/mark_applied_batch.json

@@ -29,9 +29,31 @@ const FALLBACK_LAUREN = {
   recent_jobs: [],
 };
 
+const FALLBACK_TOBY = {
+  id: 'toby',
+  name: 'Toby',
+  role: 'Application Copilot',
+  state: 'idle',
+  thought_bubble: 'Ready whenever you want me to fill out roles from Lauren\'s sheet.',
+  schedule: 'On-Demand Copilot',
+  current_job: '',
+  metrics: {
+    queue_count: 15,
+    prepped_today: 0,
+    waiting_on_you: 0,
+    submitted_total: 0,
+  },
+  links: {
+    tracker_sheet: 'https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit',
+  },
+  queue_preview: [],
+};
+
 let lauren = structuredClone(FALLBACK_LAUREN);
+let toby = structuredClone(FALLBACK_TOBY);
 let demoState = null;
 let idleActivityOverride = null;
+let tobyIdleOverride = null;
 let celebrateHoldUntil = 0;
 let selectedDrawer = null;
 let mochiPets = 0;
@@ -341,6 +363,54 @@ function syncThoughtBubble() {
   sceneCtrl.setLaurenState(activeState);
 }
 
+function syncTobyThoughtBubble() {
+  const activeState = toby.state || 'idle';
+  let stateLabel = activeState === 'waiting_user' ? 'needs you' : activeState;
+  let bubble = toby.thought_bubble || FALLBACK_TOBY.thought_bubble;
+  if (activeState === 'idle' && tobyIdleOverride) {
+    stateLabel = tobyIdleOverride.label || 'at desk';
+    bubble = tobyIdleOverride.bubble || bubble;
+  }
+  const stEl = document.getElementById('toby-bubble-state');
+  const txtEl = document.getElementById('toby-bubble-text');
+  if (stEl) stEl.textContent = `• ${stateLabel}`;
+  if (txtEl) txtEl.textContent = bubble;
+  sceneCtrl.setTobyState(activeState);
+}
+
+async function triggerAskToby(targetLabel = '') {
+  const promptText = targetLabel
+    ? `Hey Toby, fill out my application for ${targetLabel} from Lauren's sheet and pause before Submit.`
+    : `Hey Toby, pull the top unticked roles from Lauren's sheet and fill out my next application, pausing before Submit.`;
+
+  if (localBridgeAvailable) {
+    try {
+      const res = await fetch(`${bridgeBaseUrl}/api/toby/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: targetLabel }),
+      });
+      const data = await res.json();
+      if (data.started) {
+        setActiveCam('toby');
+        showToast('👨‍💻 Toby started an Antigravity copilot session! Watch Desk #2.', 5000);
+        playSoftChime(659.25);
+        return;
+      }
+    } catch {
+      // Fall through to clipboard copy
+    }
+  }
+
+  try {
+    await navigator.clipboard.writeText(promptText);
+    showToast('📋 Copied Toby prompt! Paste into Antigravity chat to fill & pause before Submit.', 5200);
+  } catch {
+    showToast('💬 Ask Toby in Antigravity chat to fill roles from Lauren\'s sheet!', 4500);
+  }
+  playSoftChime(587.33);
+}
+
 function renderDrawer() {
   const drawer = document.getElementById('drawer');
   if (!selectedDrawer) {
@@ -423,8 +493,68 @@ function renderDrawer() {
         <div class="job-list">${jobsHtml || '<div class="future-box">No roles loaded yet.</div>'}</div>
       </div>
     `;
+  } else if (selectedDrawer === 'toby') {
+    const m = toby.metrics || {};
+    const queue = toby.queue_preview || [];
+    const sheetUrl = toby.links?.tracker_sheet || FALLBACK_TOBY.links.tracker_sheet;
+    const queueHtml = queue
+      .map((job) => {
+        const label = `${job.company} — ${job.title}`;
+        return `
+          <div class="job-item">
+            <div class="job-top">
+              <span class="job-company">${esc(job.company)}</span>
+              <span class="job-badge">${esc(job.match_score)}/10 • ${esc(job.ats_match_pct || job.tier)}</span>
+            </div>
+            <div class="job-title">${esc(job.title)}</div>
+            <div class="job-actions">
+              <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
+              ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Apply ↗</a>` : ''}
+              ${job.resume_url ? `<a class="mini-link pdf" href="${esc(job.resume_url)}" target="_blank" rel="noreferrer">Resume</a>` : ''}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    drawer.innerHTML = `
+      <div class="drawer-header">
+        <div>
+          <div class="drawer-title">Toby 👨‍💻</div>
+          <div class="drawer-role">${esc(toby.role)} • Desk #2 • ${esc(toby.schedule)}</div>
+        </div>
+        <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="drawer-body">
+        <div class="run-now-banner">
+          <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.3;">
+            🟢 Human-in-the-Loop Copilot<br>
+            <span style="font-weight:600;color:#047857;">Fills forms, attaches PDFs, fetches Gmail codes &amp; pauses before Submit</span>
+          </div>
+          <button id="drawer-toby-btn" class="ctrl-btn run-now">▶ Ask Toby</button>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-tile">
+            <div class="metric-val">${esc(m.queue_count ?? queue.length)}</div>
+            <div class="metric-lbl">Unticked in Sheet</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-val">${esc(m.submitted_total ?? 0)}</div>
+            <div class="metric-lbl">Submitted Total</div>
+          </div>
+        </div>
+        <div class="action-links">
+          <a class="action-link sheet" href="${esc(sheetUrl)}" target="_blank" rel="noreferrer" style="grid-column:1/-1;">📊 Open Lauren's Live Sheet Tracker</a>
+        </div>
+        <div class="section-heading">
+          <span>Ready-to-Apply Queue</span>
+          <span style="font-size:11px;color:#6c6278">${queue.length} shown</span>
+        </div>
+        <div class="job-list">${queueHtml || '<div class="future-box">No unticked roles in queue yet!</div>'}</div>
+      </div>
+    `;
   } else {
-    const title = selectedDrawer === 'slot-2' ? 'Desk #2 — Open Seat 🌱' : 'Desk #3 — Open Seat 🪴';
+    const title = 'Desk #3 — Open Seat 🪴';
     drawer.innerHTML = `
       <div class="drawer-header">
         <div>
@@ -453,6 +583,14 @@ function renderDrawer() {
   document.getElementById('drawer-run-btn')?.addEventListener('click', () => {
     triggerRunLaurenNow();
   });
+  document.getElementById('drawer-toby-btn')?.addEventListener('click', () => {
+    triggerAskToby('');
+  });
+  drawer.querySelectorAll('.toby-prep-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      triggerAskToby(btn.dataset.target || '');
+    });
+  });
 }
 
 function setActiveCam(preset) {
@@ -464,9 +602,11 @@ function setActiveCam(preset) {
 
 // Mount Three.js scene
 const thoughtAnchor = document.getElementById('thought-anchor');
+const tobyThoughtAnchor = document.getElementById('toby-thought-anchor');
 const sceneCtrl = createCozyOfficeScene({
   container: document.getElementById('canvas-mount'),
   initialJobsCount: lauren.metrics.jobs_today,
+  initialTobyQueueCount: toby.metrics.queue_count,
   onSelectObject(id, info) {
     if (id === 'mochi') {
       showMochiToast();
@@ -476,6 +616,11 @@ const sceneCtrl = createCozyOfficeScene({
       setActiveCam('lauren');
       renderDrawer();
       playSoftChime(587.33);
+    } else if (id === 'toby') {
+      selectedDrawer = 'toby';
+      setActiveCam('toby');
+      renderDrawer();
+      playSoftChime(622.25);
     } else if (id === 'mail') {
       sceneCtrl.setCameraPreset('mail');
       selectedDrawer = 'lauren';
@@ -487,7 +632,7 @@ const sceneCtrl = createCozyOfficeScene({
       const mode = info?.mode || 'twinkle';
       showToast(`🎄 Tree lights switched to ${mode} mode!`, 2300);
       playSoftChime(880);
-    } else if (id === 'slot-2' || id === 'slot-3') {
+    } else if (id === 'slot-3') {
       selectedDrawer = id;
       renderDrawer();
       playSoftChime(523.25);
@@ -499,10 +644,22 @@ const sceneCtrl = createCozyOfficeScene({
       syncThoughtBubble();
     }
   },
+  onTobyIdleActivity(info) {
+    tobyIdleOverride = info;
+    if ((toby.state || 'idle') === 'idle') {
+      syncTobyThoughtBubble();
+    }
+  },
   onBubbleProject({ x, y, visible }) {
     thoughtAnchor.style.left = `${x}px`;
     thoughtAnchor.style.top = `${y - 14}px`;
     thoughtAnchor.style.opacity = visible ? '1' : '0';
+  },
+  onTobyBubbleProject({ x, y, visible }) {
+    if (!tobyThoughtAnchor) return;
+    tobyThoughtAnchor.style.left = `${x}px`;
+    tobyThoughtAnchor.style.top = `${y - 14}px`;
+    tobyThoughtAnchor.style.opacity = visible ? '1' : '0';
   },
 });
 
@@ -512,6 +669,12 @@ thoughtAnchor.addEventListener('click', () => {
   setActiveCam('lauren');
   renderDrawer();
   playSoftChime(587.33);
+});
+tobyThoughtAnchor?.addEventListener('click', () => {
+  selectedDrawer = 'toby';
+  setActiveCam('toby');
+  renderDrawer();
+  playSoftChime(622.25);
 });
 
 document.querySelectorAll('[data-mood]').forEach((btn) => {
@@ -618,6 +781,12 @@ async function pollTelemetry() {
       syncThoughtBubble();
       if (selectedDrawer === 'lauren') renderDrawer();
     }
+    if (data?.agents?.toby) {
+      toby = data.agents.toby;
+      sceneCtrl.updateTobyQueueCount(toby.metrics?.queue_count ?? (toby.queue_preview?.length || 0));
+      syncTobyThoughtBubble();
+      if (selectedDrawer === 'toby') renderDrawer();
+    }
   } catch {
     // Fallback already active
   }
@@ -627,5 +796,6 @@ applyMood(getAutoEasternMood(), false);
 updateCountdown();
 setInterval(updateCountdown, 1000);
 syncThoughtBubble();
+syncTobyThoughtBubble();
 checkLocalBridge().then(pollTelemetry);
 setInterval(pollTelemetry, 2500);

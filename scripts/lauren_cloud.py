@@ -858,45 +858,92 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         del research_map
         gc.collect()
 
-        rendered_count = 0
-        total_to_render = len(tailored_map)
+        # Persist Phase 1 specs to disk so Phase 2 can run in a fresh tiny Python process
+        # (reclaims 100% of google-genai + ATS memory before WeasyPrint loads on 512MB Render Free!).
+        phase1_items: list[dict[str, Any]] = []
         for idx, job in enumerate(selected, 1):
             tailored = tailored_map.get(idx)
             if not tailored:
                 continue
-            try:
-                slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
-                job_dir = day_dir / slug
-                job_dir.mkdir(parents=True, exist_ok=True)
-                spec_path = job_dir / "spec.json"
-                spec_path.write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
+            slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
+            job_dir = day_dir / slug
+            job_dir.mkdir(parents=True, exist_ok=True)
+            spec_path = job_dir / "spec.json"
+            spec_path.write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
+            phase1_items.append({
+                "idx": idx,
+                "job": job,
+                "job_dir": str(job_dir.resolve()),
+                "spec_path": str(spec_path.resolve()),
+                "projects_highlighted": tailored["projects_highlighted"],
+                "linkedin_dm": tailored["linkedin_dm"],
+            })
 
-                # Render each bundle in an isolated short-lived subprocess so Linux immediately reclaims
-                # 100% of WeasyPrint/Pango/Cairo C-heap RAM after every role (prevents 512MB Render OOM!).
-                proc = subprocess.run(
-                    [
-                        sys.executable,
-                        str(SCRIPT_DIR / "jobagent.py"),
-                        "render-bundle",
-                        "--spec",
-                        str(spec_path),
-                        "--out-dir",
-                        str(job_dir),
-                    ],
-                    cwd=str(ROOT_DIR),
-                    capture_output=True,
-                    text=True,
-                    timeout=90,
-                )
-                if proc.returncode != 0:
-                    raise RuntimeError(
-                        f"render-bundle exited {proc.returncode}: {(proc.stderr or proc.stdout or '')[-260:]}"
-                    )
-                rendered = json.loads(proc.stdout)
+        state_file = day_dir / "phase1_state.json"
+        state_file.write_text(
+            json.dumps(
+                {
+                    "date_str": date_str,
+                    "date_human": date_human,
+                    "day_dir": str(day_dir.resolve()),
+                    "items": phase1_items,
+                    "failed_roles": failed_roles,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        del tailored_map
+        gc.collect()
+
+        if os.environ.get("LAUREN_PHASE") == "tailor":
+            return {
+                "ok": True,
+                "phase": "tailor",
+                "state_file": str(state_file.resolve()),
+                "count": len(phase1_items),
+                "failed_roles": failed_roles,
+            }
+
+        return run_lauren_deliver(state_file)
+    except Exception as exc:
+        traceback.print_exc()
+        emit_lauren_state(
+            "idle",
+            "Ran into a quick issue on that run — check the Render logs for details.",
+            progress=1.0,
+            log_entry=f"Cloud run error: {exc}",
+        )
+        return {"ok": False, "error": str(exc)}
+
+
+def run_lauren_deliver(state_file: Path) -> dict[str, Any]:
+    """Phase 2: Fresh low-memory process (no google-genai) renders 1p PDFs, syncs Sheet, and emails digest."""
+    try:
+        payload = json.loads(state_file.read_text(encoding="utf-8"))
+        date_str = payload["date_str"]
+        day_dir = Path(payload["day_dir"])
+        phase1_items = payload.get("items") or []
+        failed_roles = list(payload.get("failed_roles") or [])
+        seen_store = load_seen()
+        bank = load_candidate_bank(ROOT_DIR)
+
+        results: list[tuple[int, dict[str, Any]]] = []
+        rendered_count = 0
+        total_to_render = len(phase1_items)
+        for item in phase1_items:
+            idx = int(item["idx"])
+            job = item["job"]
+            job_dir = Path(item["job_dir"])
+            spec_path = Path(item["spec_path"])
+            try:
+                spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                rendered = render_single_bundle(spec, job_dir, bank)
                 meta = dict(job)
                 meta["folder"] = str(job_dir.resolve())
-                meta["projects_highlighted"] = tailored["projects_highlighted"]
-                meta["linkedin_dm"] = tailored["linkedin_dm"]
+                meta["projects_highlighted"] = item.get("projects_highlighted") or []
+                meta["linkedin_dm"] = item.get("linkedin_dm") or ""
                 meta["linkedin_links"] = build_linkedin_outreach_links(job["company"], job["title"])
                 meta["resume_pdf"] = rendered["resume_pdf"]
                 meta["resume_pages"] = rendered["resume_pages"]
@@ -912,12 +959,13 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
                     f"Formatting PDF {rendered_count} of {total_to_render} and checking page fit...",
                     progress=0.72 + 0.12 * (rendered_count / max(1, total_to_render)),
                 )
+                if rendered_count % 2 == 0:
+                    gc.collect()
             except Exception as r_exc:
                 msg = f"{job.get('company')} - {job.get('title')}: {r_exc}"
                 _log(f"  PDF render skip [{idx}] {msg}")
                 failed_roles.append(msg)
 
-        del tailored_map
         gc.collect()
         results.sort(key=lambda x: x[0])
         daily_jobs = [m for _, m in results]
@@ -927,7 +975,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
                 "idle",
                 "Ran into a snag generating today's PDFs. I'll try again on the next run.",
                 progress=1.0,
-                log_entry=f"All {len(selected)} roles failed tailoring/rendering",
+                log_entry=f"All {total_to_render} roles failed tailoring/rendering",
             )
             return {"ok": False, "error": "All selected roles failed tailoring/rendering", "failed_roles": failed_roles}
 
@@ -1035,5 +1083,10 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
 
 
 if __name__ == "__main__":
-    out = run_lauren_cloud(hours=int(os.environ.get("SEARCH_HOURS", "24")))
+    phase = os.environ.get("LAUREN_PHASE", "all").strip().lower()
+    if phase == "deliver":
+        sf = Path(os.environ["LAUREN_STATE_FILE"])
+        out = run_lauren_deliver(sf)
+    else:
+        out = run_lauren_cloud(hours=int(os.environ.get("SEARCH_HOURS", "24")))
     print(json.dumps(out, indent=2))

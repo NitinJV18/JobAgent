@@ -153,36 +153,74 @@ def detect_engine() -> tuple[str, list[str]]:
     return ("unconfigured", ["GEMINI_API_KEY", "GMAIL_APP_PASSWORD"])
 
 
-def _run_cloud_worker(hours: int = 24) -> None:
-    """Run lauren_cloud.py in a clean isolated subprocess so Linux reclaims 100% of RAM after each run."""
+def _parse_trailing_json(stdout: str) -> dict | None:
+    txt = (stdout or "").strip()
+    if not txt:
+        return None
+    idx = txt.rfind("\n{")
+    cand = txt[idx + 1:] if idx != -1 else txt
     try:
-        env = os.environ.copy()
-        env["SEARCH_HOURS"] = str(hours)
-        proc = subprocess.run(
+        return json.loads(cand)
+    except Exception:
+        return None
+
+
+def _run_cloud_worker(hours: int = 24) -> None:
+    """
+    Run Lauren in TWO sequential isolated subprocesses so peak RAM stays <250MB on 512MB Render Free:
+      Phase 1 (LAUREN_PHASE=tailor):  ATS search + Gemini scoring/research/tailoring -> exits & frees 100% RAM.
+      Phase 2 (LAUREN_PHASE=deliver): Fresh tiny Python process -> WeasyPrint PDFs + Sheet sync + Resend email.
+    """
+    try:
+        env1 = os.environ.copy()
+        env1["SEARCH_HOURS"] = str(hours)
+        env1["LAUREN_PHASE"] = "tailor"
+        p1 = subprocess.run(
             [sys.executable, str(SCRIPT_DIR / "lauren_cloud.py")],
             cwd=str(ROOT_DIR),
-            env=env,
+            env=env1,
             capture_output=True,
             text=True,
-            timeout=900,
+            timeout=600,
         )
-        result: dict | None = None
-        stdout = (proc.stdout or "").strip()
-        if stdout:
-            # Parse final JSON object printed by lauren_cloud.py
-            idx = stdout.rfind("\n{")
-            cand = stdout[idx + 1:] if idx != -1 else stdout
-            try:
-                result = json.loads(cand)
-            except Exception:
-                result = None
-        ok = proc.returncode == 0 and bool((result or {}).get("ok", True))
-        err_msg = ""
-        if not ok:
-            err_msg = str((result or {}).get("error") or (proc.stderr or stdout)[-300:] or f"Exit code {proc.returncode}")
+        res1 = _parse_trailing_json(p1.stdout)
+        if p1.returncode != 0 or not (res1 and res1.get("ok")):
+            err = str((res1 or {}).get("error") or (p1.stderr or p1.stdout)[-300:] or f"Phase 1 exit {p1.returncode}")
+            with RUN_STATE.lock:
+                RUN_STATE.last_result = res1
+                RUN_STATE.last_exit_code = p1.returncode or 1
+                RUN_STATE.last_error = err
+                RUN_STATE.running = False
+            return
+
+        state_file = (res1 or {}).get("state_file")
+        if not state_file or not Path(state_file).exists():
+            # Zero new jobs found in Phase 1 (clean completion!)
+            with RUN_STATE.lock:
+                RUN_STATE.last_result = res1
+                RUN_STATE.last_exit_code = 0
+                RUN_STATE.last_error = ""
+                RUN_STATE.running = False
+            return
+
+        # Phase 1 has completely exited -> Linux has reclaimed 100% of google-genai + ATS memory!
+        env2 = os.environ.copy()
+        env2["LAUREN_PHASE"] = "deliver"
+        env2["LAUREN_STATE_FILE"] = str(state_file)
+        p2 = subprocess.run(
+            [sys.executable, str(SCRIPT_DIR / "lauren_cloud.py")],
+            cwd=str(ROOT_DIR),
+            env=env2,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        res2 = _parse_trailing_json(p2.stdout)
+        ok = p2.returncode == 0 and bool((res2 or {}).get("ok"))
+        err_msg = "" if ok else str((res2 or {}).get("error") or (p2.stderr or p2.stdout)[-300:] or f"Phase 2 exit {p2.returncode}")
         with RUN_STATE.lock:
-            RUN_STATE.last_result = result
-            RUN_STATE.last_exit_code = 0 if ok else (proc.returncode or 1)
+            RUN_STATE.last_result = res2
+            RUN_STATE.last_exit_code = 0 if ok else (p2.returncode or 1)
             RUN_STATE.last_error = err_msg
             RUN_STATE.running = False
     except Exception as exc:

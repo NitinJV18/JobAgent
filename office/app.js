@@ -540,6 +540,58 @@ async function markTobyApplied(rowNum, company, title, jobUrl) {
   showToast('⚠️ Could not reach cloud tracker right now — tick the checkbox directly in your Google Sheet!', 4500);
 }
 
+function formatAtsBadge(raw, tier) {
+  if (raw === null || raw === undefined || raw === '') return tier || 'Strong Fit';
+  const s = String(raw).trim();
+  if (s.endsWith('%')) return `${s} ATS`;
+  const n = Number(s);
+  if (!Number.isNaN(n) && n > 0) {
+    const pct = n <= 1 ? Math.round(n * 100) : Math.round(n);
+    return `${pct}% ATS`;
+  }
+  return s || tier || 'Strong Fit';
+}
+
+async function downloadTobyPdf(driveUrl, fallbackName, btn) {
+  if (!driveUrl) return;
+  const origText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Downloading...';
+  }
+  const bases = Array.from(new Set([bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter((b) => b !== null && b !== undefined)));
+  try {
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/api/toby/pdf?url=${encodeURIComponent(driveUrl)}&download=1`);
+        if (!res.ok) continue;
+        const filename = (res.headers.get('X-Filename') || '').trim() || fallbackName || 'Nitin_Vedanand_Document.pdf';
+        const blob = await res.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+        showToast(`⬇ Downloaded ${filename}`, 3200);
+        playSoftChime(698.46);
+        return;
+      } catch {
+        // Try next base
+      }
+    }
+    showToast('⚠️ Direct download failed — opening in Google Drive instead.', 3800);
+    window.open(driveUrl, '_blank', 'noopener,noreferrer');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+}
+
 function renderDrawer() {
   const drawer = document.getElementById('drawer');
   if (!selectedDrawer) {
@@ -626,23 +678,24 @@ function renderDrawer() {
     const m = toby.metrics || {};
     const queue = toby.queue_preview || [];
     const sheetUrl = toby.links?.tracker_sheet || FALLBACK_TOBY.links.tracker_sheet;
-    const pdfApiBase = bridgeBaseUrl || 'https://jobagent-inj9.onrender.com';
     const queueHtml = queue
       .map((job, idx) => {
-        const resDl = job.resume_url ? `${pdfApiBase}/api/toby/pdf?url=${encodeURIComponent(job.resume_url)}&download=1` : '';
-        const clDl = job.cover_letter_url ? `${pdfApiBase}/api/toby/pdf?url=${encodeURIComponent(job.cover_letter_url)}&download=1` : '';
+        const slug = (s) => String(s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+        const roleSlug = [slug(job.company), slug(job.title).slice(0, 40)].filter(Boolean).join('_');
+        const resFallback = `Nitin_Vedanand_Resume_${roleSlug || 'Role'}.pdf`;
+        const clFallback = `Nitin_Vedanand_CoverLetter_${roleSlug || 'Role'}.pdf`;
         return `
           <div class="job-item">
             <div class="job-top">
               <span class="job-company">${esc(job.company)}</span>
-              <span class="job-badge">${esc(job.match_score)}/10 • ${esc(job.ats_match_pct || job.tier)}</span>
+              <span class="job-badge">${esc(job.match_score)}/10 • ${esc(formatAtsBadge(job.ats_match_pct, job.tier))}</span>
             </div>
             <div class="job-title">${esc(job.title)}</div>
             <div class="job-actions">
               <button class="mini-link primary toby-prep-btn" data-qidx="${idx}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
               <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
-              ${resDl ? `<a class="mini-link pdf" href="${esc(resDl)}" download>⬇ Resume</a>` : ''}
-              ${clDl ? `<a class="mini-link pdf" href="${esc(clDl)}" download>⬇ Cover Letter</a>` : ''}
+              ${job.resume_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_url)}" data-pdf-name="${esc(resFallback)}" style="border:none;cursor:pointer;">⬇ Resume</button>` : ''}
+              ${job.cover_letter_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_url)}" data-pdf-name="${esc(clFallback)}" style="border:none;cursor:pointer;">⬇ Cover Letter</button>` : ''}
             </div>
           </div>
         `;
@@ -751,6 +804,11 @@ function renderDrawer() {
   drawer.querySelectorAll('.toby-done-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       markTobyApplied(btn.dataset.row || 0, btn.dataset.company || '', btn.dataset.title || '', btn.dataset.url || '');
+    });
+  });
+  drawer.querySelectorAll('.toby-dl-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      downloadTobyPdf(btn.dataset.pdfUrl || '', btn.dataset.pdfName || '', btn);
     });
   });
 }

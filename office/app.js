@@ -626,8 +626,11 @@ function renderDrawer() {
     const m = toby.metrics || {};
     const queue = toby.queue_preview || [];
     const sheetUrl = toby.links?.tracker_sheet || FALLBACK_TOBY.links.tracker_sheet;
+    const pdfApiBase = bridgeBaseUrl || 'https://jobagent-inj9.onrender.com';
     const queueHtml = queue
       .map((job, idx) => {
+        const resDl = job.resume_url ? `${pdfApiBase}/api/toby/pdf?url=${encodeURIComponent(job.resume_url)}&download=1` : '';
+        const clDl = job.cover_letter_url ? `${pdfApiBase}/api/toby/pdf?url=${encodeURIComponent(job.cover_letter_url)}&download=1` : '';
         return `
           <div class="job-item">
             <div class="job-top">
@@ -638,8 +641,8 @@ function renderDrawer() {
             <div class="job-actions">
               <button class="mini-link primary toby-prep-btn" data-qidx="${idx}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
               <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
-              ${job.resume_url ? `<a class="mini-link pdf" href="${esc(job.resume_url)}" target="_blank" rel="noreferrer">Resume</a>` : ''}
-              ${job.cover_letter_url ? `<a class="mini-link pdf" href="${esc(job.cover_letter_url)}" target="_blank" rel="noreferrer">Cover Letter</a>` : ''}
+              ${resDl ? `<a class="mini-link pdf" href="${esc(resDl)}" download>⬇ Resume</a>` : ''}
+              ${clDl ? `<a class="mini-link pdf" href="${esc(clDl)}" download>⬇ Cover Letter</a>` : ''}
             </div>
           </div>
         `;

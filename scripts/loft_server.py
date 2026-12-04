@@ -317,8 +317,11 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(pdf_bytes)))
             if pdf_name:
                 safe_name = pdf_name.replace('"', "").replace("\r", "").replace("\n", "")
+                disposition = "attachment" if (qs.get("download") or [""])[0] in ("1", "true", "yes") else "inline"
                 self.send_header("X-Filename", safe_name)
-                self.send_header("Content-Disposition", f'inline; filename="{safe_name}"')
+                self.send_header("Content-Disposition", f'{disposition}; filename="{safe_name}"')
+            elif (qs.get("download") or [""])[0] in ("1", "true", "yes"):
+                self.send_header("Content-Disposition", 'attachment; filename="Nitin_Vedanand_Document.pdf"')
             self.end_headers()
             self.wfile.write(pdf_bytes)
             return

@@ -114,7 +114,6 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     req_body = {
         "model": model,
         "input": inputs,
-        "response_mime_type": "application/json",
     }
     try:
         req = urllib.request.Request(

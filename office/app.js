@@ -512,6 +512,42 @@ function triggerAskToby(jobObj = null) {
   playSoftChime(659.25);
 }
 
+async function skipTobyJob(rowNum, company) {
+  const rowInt = Number(rowNum);
+  const prevQueue = [...(toby.queue_preview || [])];
+  const prevCount = toby.metrics?.queue_count ?? prevQueue.length;
+
+  toby.queue_preview = prevQueue.filter((j) => Number(j.row) !== rowInt);
+  toby.metrics = { ...(toby.metrics || {}), queue_count: Math.max(0, prevCount - 1) };
+  sceneCtrl.updateTobyQueueCount(toby.metrics.queue_count);
+  syncTobyThoughtBubble();
+  if (selectedDrawer === 'toby') renderDrawer();
+
+  for (const base of getCloudApiBases()) {
+    try {
+      const res = await fetch(`${base}/api/toby/skip`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ row: rowInt, company }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        if (Array.isArray(data.jobs)) applyLiveTobyQueueData(data);
+        showToast(`⏭️ Skipped ${company} in your Live Sheet!`, 3200);
+        playSoftChime(523.25);
+        return;
+      }
+    } catch {
+      // Try next endpoint
+    }
+  }
+  toby.queue_preview = prevQueue;
+  toby.metrics = { ...(toby.metrics || {}), queue_count: prevCount };
+  sceneCtrl.updateTobyQueueCount(prevCount);
+  if (selectedDrawer === 'toby') renderDrawer();
+  showToast('⚠️ Could not reach cloud tracker — set Status to Skipped in your Sheet!', 4200);
+}
+
 async function markTobyApplied(rowNum, company, title, jobUrl) {
   // Optimistic instant UI update while the cloud Sheet write completes
   const rowInt = Number(rowNum);
@@ -728,6 +764,7 @@ function renderDrawer() {
             <div class="job-actions">
               <button class="mini-link primary toby-prep-btn" data-qidx="${idx}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
               <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
+              <button class="mini-link toby-skip-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" style="border:1px solid #e2e8f0;cursor:pointer;background:#f8fafc;color:#64748b;" title="Skip this role in your Sheet">Skip</button>
               ${job.resume_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_url)}" data-pdf-name="${esc(resFallback)}" style="border:none;cursor:pointer;">⬇ Resume</button>` : ''}
               ${job.cover_letter_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_url)}" data-pdf-name="${esc(clFallback)}" style="border:none;cursor:pointer;">⬇ Cover Letter</button>` : ''}
             </div>
@@ -838,6 +875,11 @@ function renderDrawer() {
   drawer.querySelectorAll('.toby-done-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       markTobyApplied(btn.dataset.row || 0, btn.dataset.company || '', btn.dataset.title || '', btn.dataset.url || '');
+    });
+  });
+  drawer.querySelectorAll('.toby-skip-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      skipTobyJob(btn.dataset.row || 0, btn.dataset.company || '');
     });
   });
   drawer.querySelectorAll('.toby-dl-btn').forEach((btn) => {

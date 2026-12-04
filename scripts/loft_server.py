@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -101,40 +102,82 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional string for searchable combobox"}]}'
     )
 
-    parts: list[dict] = [{"text": prompt}]
+    inputs: list[dict] = [{"type": "text", "text": prompt}]
     shot = str(payload.get("screenshot_b64") or "").strip()
     if shot:
         if "," in shot[:60]:
             shot = shot.split(",", 1)[1]
-        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": shot}})
+        inputs.append({"type": "image", "data": shot, "mime_type": "image/jpeg"})
 
-    model = os.environ.get("TOBY_VISION_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
+    model = os.environ.get("TOBY_VISION_MODEL", os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")).strip() or "gemini-4-hydrogen"
+    endpoint = "https://generativelanguage.googleapis.com/v1beta/interactions"
     req_body = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-            "maxOutputTokens": 2048,
-        },
+        "model": model,
+        "input": inputs,
+        "response_mime_type": "application/json",
     }
     try:
         req = urllib.request.Request(
             endpoint,
             data=json.dumps(req_body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+                "Api-Revision": "2026-05-20",
+            },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=25) as resp:
+        with urllib.request.urlopen(req, timeout=30) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
-        text = raw["candidates"][0]["content"]["parts"][0]["text"]
+        text = str(raw.get("output_text") or "").strip()
+        if not text:
+            for item in raw.get("outputs") or []:
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+                    text = str(item["text"]).strip()
+                    break
+        if text.startswith("```"):
+            text = text.strip("`").lstrip("json").strip()
         parsed = json.loads(text)
         actions = parsed.get("actions") if isinstance(parsed, dict) else []
         if not isinstance(actions, list):
             actions = []
         return {"ok": True, "model": model, "actions": actions}
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="ignore")[:220]
+        except Exception:
+            pass
+        return {"ok": False, "error": f"HTTP {exc.code}: {err_body or exc}"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)[:260]}
+
+
+def _skip_sheet_row(row_num: int) -> bool:
+    """Set Applications!B{row_num} = 'Skipped' directly via Service Account."""
+    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not sa_raw or not row_num:
+        return False
+    try:
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        sa_info = json.loads(sa_raw)
+        creds = service_account.Credentials.from_service_account_info(
+            sa_info,
+            scopes=["https://www.googleapis.com/auth/spreadsheets"],
+        )
+        sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+        sheet_id = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
+        sheets.spreadsheets().values().update(
+            spreadsheetId=sheet_id,
+            range=f"Applications!B{row_num}",
+            valueInputOption="USER_ENTERED",
+            body={"values": [["Skipped"]]},
+        ).execute()
+        return True
+    except Exception:
+        return False
 
 
 def _download_drive_pdf(file_id: str) -> tuple[bytes | None, str]:
@@ -553,6 +596,34 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 return
             res = _toby_smart_fill_gemini(body if isinstance(body, dict) else {})
             self._send_json(200 if res.get("ok") else 502, res)
+            return
+
+        if self.path.startswith("/api/toby/skip"):
+            row_num = 0
+            company = ""
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                if clen > 0:
+                    body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
+                    if isinstance(body, dict):
+                        row_num = int(body.get("row") or 0)
+                        company = str(body.get("company") or "").strip()
+            except Exception:
+                pass
+            if not row_num:
+                self._send_json(400, {"ok": False, "error": "Missing row number"})
+                return
+            ok = _skip_sheet_row(row_num)
+            source, jobs, applied_count, total_count = load_apply_queue_with_stats()
+            self._send_json(200 if ok else 502, {
+                "ok": ok,
+                "message": f"Skipped {company} in Live Sheet!" if ok else "Failed to update Sheet",
+                "source": source,
+                "count": len(jobs),
+                "applied_count": applied_count,
+                "total_count": total_count,
+                "jobs": jobs[:50],
+            })
             return
 
         if self.path.startswith("/api/toby/mark-applied"):

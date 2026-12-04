@@ -78,7 +78,20 @@ def _parse_sheet_rows_with_stats(raw_values: list[list[Any]]) -> tuple[list[dict
             continue
 
         total_count += 1
-        is_applied = applied_raw in ("TRUE", "YES", "1", "CHECKED") or status.lower() in (
+        st_low = status.lower()
+        is_skipped = st_low in (
+            "skipped",
+            "skip",
+            "not interested",
+            "passed",
+            "pass",
+            "archived",
+            "closed",
+        )
+        if is_skipped:
+            continue
+
+        is_applied = applied_raw in ("TRUE", "YES", "1", "CHECKED") or st_low in (
             "applied",
             "assessment",
             "interview",

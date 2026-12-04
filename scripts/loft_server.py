@@ -200,7 +200,11 @@ def _load_lauren_sheet_summary() -> dict:
             title = str(r[4] if len(r) > 4 else "").strip()
             if not company and not title:
                 continue
-            date_found = str(r[2] if len(r) > 2 else "").strip()
+            date_raw = r[2] if len(r) > 2 else ""
+            if isinstance(date_raw, (int, float)) or (isinstance(date_raw, str) and date_raw.strip().isdigit() and int(date_raw.strip()) > 30000):
+                date_found = (dt.date(1899, 12, 30) + dt.timedelta(days=int(float(date_raw)))).isoformat()
+            else:
+                date_found = str(date_raw).strip()
             status = str(r[1] if len(r) > 1 else "To Apply").strip()
             url = _extract_url(r[15] if len(r) > 15 else "") or _extract_url(r[5] if len(r) > 5 else "")
             res_url = _extract_url(r[6] if len(r) > 6 else "")

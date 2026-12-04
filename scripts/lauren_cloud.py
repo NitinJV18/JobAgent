@@ -836,7 +836,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
                     research_map.get(j["company"], ""),
                     ctx,
                     date_human,
-                    i <= 5,
+                    False,
                 ): (i, j)
                 for i, j in enumerate(selected, 1)
             }

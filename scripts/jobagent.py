@@ -746,25 +746,10 @@ def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> No
             """
         )
 
-        li = j.get("linkedin_links") or {}
-        li_html = (
-            f'<a href="{esc(li.get("ncsu_alumni"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">NC State Alumni</a> &nbsp;&bull;&nbsp; '
-            f'<a href="{esc(li.get("vit_alumni"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">VIT Alumni</a> &nbsp;&bull;&nbsp; '
-            f'<a href="{esc(li.get("amdocs_alumni"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">Amdocs Alumni</a> &nbsp;&bull;&nbsp; '
-            f'<a href="{esc(li.get("hiring_team"))}" style="color:#1d4ed8;text-decoration:none;font-weight:600;">Hiring Team</a>'
-        )
-        dm_html = ""
-        if j.get("linkedin_dm"):
-            dm_html = f"""
-              <div style="margin-top:8px;padding:10px 12px;background:#fefce8;border-left:3px solid #eab308;border-radius:4px;font-size:12.5px;color:#422006;line-height:1.45;">
-                <strong>Draft LinkedIn Note:</strong><br>{esc(j['linkedin_dm'])}
-              </div>
-            """
-
         drive_row = ""
         if j.get("resume_drive_url"):
             drive_row = (
-                f'<strong>Open on Phone / Drive:</strong> '
+                f'<strong>Tailored Files:</strong> '
                 f'<a href="{esc(j["resume_drive_url"])}" style="color:#2563eb;font-weight:600;">Resume PDF</a> &nbsp;|&nbsp; '
                 f'<a href="{esc(j.get("cover_letter_drive_url", ""))}" style="color:#059669;font-weight:600;">Cover Letter PDF</a> &nbsp;|&nbsp; '
                 f'<a href="{esc(j.get("url"))}" style="color:#0f172a;font-weight:600;">Direct Apply</a>'
@@ -794,10 +779,8 @@ def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> No
                 <strong>Portfolio Highlighted:</strong> {esc(", ".join(j.get("projects_highlighted") or []))}
               </div>
               <div style="font-size:12px;color:#334155;background:#f8fafc;padding:9px 11px;border-radius:5px;line-height:1.6;">
-                {drive_row}<br>
-                <strong>1-Click LinkedIn Outreach:</strong> {li_html}
+                {drive_row}
               </div>
-              {dm_html}
             </div>
             """
         )
@@ -843,7 +826,7 @@ def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> No
           {"".join(table_rows)}
         </tbody>
       </table>
-      <h2 style="font-size:16px;color:#0f172a;margin:0 0 12px 0;border-bottom:1px solid #e5e7eb;padding-bottom:6px;">Role Breakdown, Drive Links &amp; LinkedIn Outreach</h2>
+      <h2 style="font-size:16px;color:#0f172a;margin:0 0 12px 0;border-bottom:1px solid #e5e7eb;padding-bottom:6px;">Role Breakdown &amp; Tailored Files</h2>
       {"".join(detail_cards)}
       <div style="font-size:12px;color:#6b7280;margin-top:18px;border-top:1px solid #e5e7eb;padding-top:12px;">
         All tailored PDFs are permanently attached in the ZIP file above &bull; Live Tracker: <a href="{esc(TRACKER_SHEET_URL)}" style="color:#1d4ed8;">Google Sheet</a> &bull; Repo: <a href="https://github.com/NitinJV18/JobAgent" style="color:#1d4ed8;">github.com/NitinJV18/JobAgent</a>

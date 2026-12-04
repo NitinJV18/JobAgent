@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+import urllib.request
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -318,6 +319,7 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 "ready": len(missing) == 0 and engine != "unconfigured",
                 "missing_env": missing,
                 "drive_sheets_enabled": bool(os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()),
+                "github_pdf_storage": bool(os.environ.get("GITHUB_TOKEN", "").strip()),
                 "lauren": RUN_STATE.to_dict(),
             })
             return
@@ -361,6 +363,18 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             pdf_name = ""
             if file_id:
                 pdf_bytes, pdf_name = _download_drive_pdf(file_id)
+            if not pdf_bytes and raw_url.startswith("https://raw.githubusercontent.com/NitinJV18/JobAgent/"):
+                try:
+                    gh_headers = {"User-Agent": "Toby-PDF-Proxy"}
+                    gh_tok = os.environ.get("GITHUB_TOKEN", "").strip()
+                    if gh_tok:
+                        gh_headers["Authorization"] = f"Bearer {gh_tok}"
+                    req = urllib.request.Request(raw_url, headers=gh_headers)
+                    with urllib.request.urlopen(req, timeout=20) as resp:
+                        pdf_bytes = resp.read()
+                    pdf_name = urllib.parse.unquote(Path(urllib.parse.urlsplit(raw_url).path).name)
+                except Exception:
+                    pdf_bytes = None
             if not pdf_bytes and raw_url and "/pdfs/" in raw_url:
                 rel_raw = urllib.parse.unquote(raw_url.split("/pdfs/", 1)[1].split("?", 1)[0]).lstrip("/")
                 pdf_root = (ROOT_DIR / "output").resolve()

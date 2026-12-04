@@ -434,28 +434,113 @@ def _fetch_sheet_seen_urls() -> set[str]:
         return set()
 
 
+def _upload_pdfs_to_github_branch(date_str: str, jobs: list[dict[str, Any]]) -> tuple[int, str, str]:
+    """
+    Upload rendered 1-page PDFs permanently to the orphan `pdfs` branch on GitHub via REST API.
+    100% free, permanent across Render sleeps/redeploys, and pushing to `pdfs` never triggers Render/Pages builds!
+    Returns (uploaded_count, folder_url, status_note).
+    """
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        return (0, "", "GITHUB_TOKEN not set")
+    repo = os.environ.get("GITHUB_REPO", "NitinJV18/JobAgent").strip()
+    branch = os.environ.get("GITHUB_PDF_BRANCH", "pdfs").strip() or "pdfs"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Lauren-JobAgent-Cloud",
+    }
+
+    uploaded = 0
+    errors = 0
+    folder_url = f"https://github.com/{repo}/tree/{branch}/{date_str}"
+
+    for j in jobs:
+        j["drive_folder_url"] = folder_url
+        for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
+            p = j.get(key)
+            if not p or not Path(p).exists():
+                continue
+            path_obj = Path(p).resolve()
+            rel = path_obj.relative_to(OUTPUT_DIR.resolve()).as_posix()
+            quoted_rel = urllib.parse.quote(rel, safe="/")
+            api_url = f"https://api.github.com/repos/{repo}/contents/{quoted_rel}"
+
+            # Check if file already exists on branch so PUT updates cleanly with sha
+            existing_sha = None
+            try:
+                get_req = urllib.request.Request(f"{api_url}?ref={urllib.parse.quote(branch)}", headers=headers, method="GET")
+                with urllib.request.urlopen(get_req, timeout=15) as r:
+                    existing_sha = json.loads(r.read().decode("utf-8")).get("sha")
+            except urllib.error.HTTPError:
+                existing_sha = None
+            except Exception:
+                existing_sha = None
+
+            payload: dict[str, Any] = {
+                "message": f"Add tailored PDF {date_str}: {path_obj.name}",
+                "content": base64.b64encode(path_obj.read_bytes()).decode("ascii"),
+                "branch": branch,
+            }
+            if existing_sha:
+                payload["sha"] = existing_sha
+
+            try:
+                put_req = urllib.request.Request(
+                    api_url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={**headers, "Content-Type": "application/json"},
+                    method="PUT",
+                )
+                with urllib.request.urlopen(put_req, timeout=25) as r:
+                    r.read()
+                j[url_key] = f"https://raw.githubusercontent.com/{repo}/{branch}/{quoted_rel}"
+                uploaded += 1
+            except Exception as exc:
+                errors += 1
+                _log(f"  GitHub PDF upload warning ({path_obj.name}): {str(exc)[:120]}")
+
+    note = f"uploaded {uploaded} PDFs permanently to github:{repo}@{branch}" + (f" ({errors} failed)" if errors else "")
+    return (uploaded, folder_url, note)
+
+
 def _sync_google_workspace_service_account(
     date_str: str,
     jobs: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Cloud Google Sheets sync + direct Render PDF links (with optional Shared Drive upload)."""
+    """Cloud Google Sheets sync + permanent GitHub `pdfs` branch storage (fallback: Render HTTPS)."""
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     public_base = os.environ.get("PUBLIC_LOFT_URL", "https://jobagent-inj9.onrender.com").rstrip("/")
     day_folder_url = f"https://drive.google.com/drive/folders/{DEFAULT_DRIVE_ROOT_ID}"
 
     def _attach_render_pdf_links() -> None:
         for j in jobs:
-            j["drive_folder_url"] = day_folder_url
+            j.setdefault("drive_folder_url", day_folder_url)
             for key, url_key in (("resume_pdf", "resume_drive_url"), ("cover_letter_pdf", "cover_letter_drive_url")):
+                if j.get(url_key):
+                    continue
                 p = j.get(key)
                 if p and Path(p).exists():
                     rel = Path(p).resolve().relative_to(OUTPUT_DIR.resolve()).as_posix()
                     quoted_rel = urllib.parse.quote(rel, safe="/")
                     j[url_key] = f"{public_base}/pdfs/{quoted_rel}"
 
+    # 1. Permanent PDF storage: prefer GitHub orphan `pdfs` branch when GITHUB_TOKEN is configured!
+    uploaded = 0
+    drive_note = "serving PDFs via Render HTTPS + permanent email ZIP"
+    if os.environ.get("GITHUB_TOKEN", "").strip():
+        gh_up, gh_folder, gh_note = _upload_pdfs_to_github_branch(date_str, jobs)
+        uploaded = gh_up
+        drive_note = gh_note
+        if gh_up > 0 and gh_folder:
+            day_folder_url = gh_folder
+        _attach_render_pdf_links()
+        _log(f"[5/6] Permanent PDF storage: {gh_note}")
+
     if not sa_raw:
         _attach_render_pdf_links()
-        return {"enabled": False, "reason": "GOOGLE_SERVICE_ACCOUNT_JSON not configured"}
+        return {"enabled": False, "uploaded_pdfs": uploaded, "drive_note": drive_note, "reason": "GOOGLE_SERVICE_ACCOUNT_JSON not configured"}
 
     try:
         from google.oauth2 import service_account
@@ -463,7 +548,7 @@ def _sync_google_workspace_service_account(
         from googleapiclient.http import MediaFileUpload
     except ImportError as exc:
         _attach_render_pdf_links()
-        return {"enabled": False, "reason": f"Missing google-api-python-client: {exc}"}
+        return {"enabled": False, "uploaded_pdfs": uploaded, "drive_note": drive_note, "reason": f"Missing google-api-python-client: {exc}"}
 
     sa_info = json.loads(sa_raw)
     scopes = [
@@ -473,11 +558,11 @@ def _sync_google_workspace_service_account(
     creds = service_account.Credentials.from_service_account_info(sa_info, scopes=scopes)
     sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
 
-    # 1. Google Drive PDF upload is opt-in (personal Gmail My Drive gives Service Accounts 0 GB quota).
-    # By default on Render, serve PDFs directly via Render HTTPS (/pdfs/...) + email ZIP attachment.
-    uploaded = 0
-    drive_note = "serving PDFs via Render HTTPS + permanent email ZIP"
-    enable_drive_upload = os.environ.get("ENABLE_SERVICE_ACCOUNT_DRIVE_UPLOAD", "").strip().lower() == "true"
+    # Optional legacy Service Account Shared Drive upload (only if GitHub PDF storage wasn't used)
+    enable_drive_upload = (
+        uploaded == 0
+        and os.environ.get("ENABLE_SERVICE_ACCOUNT_DRIVE_UPLOAD", "").strip().lower() == "true"
+    )
 
     if enable_drive_upload:
         try:
@@ -518,7 +603,7 @@ def _sync_google_workspace_service_account(
             drive_note = f"Drive upload skipped ({str(drive_exc)[:120]}); serving PDFs via Render + ZIP"
             _log(drive_note)
             _attach_render_pdf_links()
-    else:
+    elif uploaded == 0:
         _attach_render_pdf_links()
 
     # 2. Always sync Live Google Sheet Tracker (Sheets API uses zero Drive storage quota!)

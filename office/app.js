@@ -14,40 +14,45 @@ const FALLBACK_LAUREN = {
   name: 'Lauren',
   role: 'Job Search & Application Strategist',
   state: 'idle',
-  thought_bubble: 'All caught up for now. Ready whenever you want me to check new openings.',
-  schedule: 'Daily at 9:00 AM ET',
-  last_run_date: '2026-12-03',
+  thought_bubble: 'Syncing with your live Google Sheet...',
+  schedule: 'Daily at 9:07 AM ET',
+  last_run_date: '',
+  dates: [],
   metrics: {
-    jobs_today: 15,
-    pdfs_today: 30,
-    bullseye_count: 3,
-    avg_ats_pct: 86,
+    jobs_today: null,
+    pdfs_today: null,
+    bullseye_count: null,
+    avg_ats_pct: null,
+    total_tracked: null,
   },
   links: {
     tracker_sheet: 'https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit',
-    drive_folder: 'https://drive.google.com/drive/folders/14NaLsQABu2wlNVQvxHpQBRFDNjYwnKGs',
+    drive_folder: 'https://drive.google.com/drive/folders/1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q',
   },
   recent_jobs: [],
+  all_jobs: [],
 };
 
 const FALLBACK_TOBY = {
   id: 'toby',
   name: 'Toby',
-  role: 'Application Copilot',
+  role: 'AI Application Copilot',
   state: 'idle',
-  thought_bubble: 'Ready whenever you want me to fill out roles from Lauren\'s sheet.',
-  schedule: 'On-Demand Copilot',
+  thought_bubble: 'Syncing live queue from your Google Sheet...',
+  schedule: 'On-Demand AI Copilot',
   current_job: '',
   metrics: {
-    queue_count: 15,
-    prepped_today: 0,
-    waiting_on_you: 0,
-    submitted_total: 0,
+    queue_count: null,
+    submitted_total: null,
+    skipped_count: null,
+    total_count: null,
   },
   links: {
     tracker_sheet: 'https://docs.google.com/spreadsheets/d/1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg/edit',
   },
   queue_preview: [],
+  applied_jobs: [],
+  skipped_jobs: [],
 };
 
 let lauren = structuredClone(FALLBACK_LAUREN);
@@ -393,69 +398,17 @@ function isTobyExtensionInstalled() {
   return document.documentElement.dataset.tobyExtension === '1';
 }
 
-let tobyLiveSynced = false;
-let tobySheetSyncInFlight = false;
+let loftLiveSynced = false;
+let loftSyncInFlight = false;
+let lastSheetSyncLabel = '';
 let tobyLocalStateHoldUntil = 0;
-let laurenLiveSynced = false;
-let laurenSheetSyncInFlight = false;
 
-async function syncLaurenFromSheet(showFeedback = false) {
-  if (laurenSheetSyncInFlight) return false;
-  laurenSheetSyncInFlight = true;
-  try {
-    for (const base of getCloudApiBases()) {
-      try {
-        const res = await fetch(`${base}/api/lauren/sheet-summary?t=${Date.now()}`);
-        if (!res.ok) continue;
-        const data = await res.json();
-        if (data?.ok) {
-          laurenLiveSynced = true;
-          lauren.last_run_date = data.last_run_date || lauren.last_run_date;
-          lauren.metrics = { ...(lauren.metrics || {}), ...(data.metrics || {}) };
-          lauren.recent_jobs = Array.isArray(data.recent_jobs) ? data.recent_jobs : [];
-          sceneCtrl.updateJobsCount(lauren.metrics?.jobs_today ?? lauren.recent_jobs.length);
-          if (selectedDrawer === 'lauren') renderDrawer();
-          if (showFeedback) {
-            showToast(`🔄 Synced Lauren with Live Sheet: ${lauren.metrics.jobs_today} roles from ${lauren.last_run_date}!`, 3200);
-            playSoftChime(659.25);
-          }
-          return true;
-        }
-      } catch {
-        // Try next endpoint
-      }
-    }
-    return false;
-  } finally {
-    laurenSheetSyncInFlight = false;
-  }
-}
-
-function applyLiveTobyQueueData(data) {
-  if (!data || !data.ok) return false;
-  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
-  const count = typeof data.count === 'number' ? data.count : jobs.length;
-  const appliedCount =
-    typeof data.applied_count === 'number' ? data.applied_count : (toby.metrics?.submitted_total ?? 0);
-  tobyLiveSynced = true;
-  toby.queue_preview = jobs;
-  toby.metrics = {
-    ...(toby.metrics || {}),
-    queue_count: count,
-    submitted_total: appliedCount,
-    total_count: data.total_count ?? count + appliedCount,
-  };
-  if ((toby.state || 'idle') === 'idle' && Date.now() > tobyLocalStateHoldUntil) {
-    toby.thought_bubble =
-      count > 0
-        ? `${count} unticked role${count === 1 ? '' : 's'} in your Sheet — click me to fill the next one!`
-        : 'All caught up! Zero unticked roles left in your Sheet.';
-  }
-  sceneCtrl.updateTobyQueueCount(count);
-  syncTobyThoughtBubble();
-  if (selectedDrawer === 'toby') renderDrawer();
-  return true;
-}
+// Drawer filter/tab UI state (preserved across live background refreshes!)
+let laurenTab = 'latest'; // 'latest' | 'all'
+let laurenSearch = '';
+let tobyTab = 'to_apply'; // 'to_apply' | 'applied' | 'skipped'
+let tobySearch = '';
+let tobySort = 'fit'; // 'fit' | 'newest' | 'ats'
 
 const IS_GITHUB_PAGES = window.location.hostname.endsWith('github.io');
 
@@ -467,33 +420,121 @@ function getCloudApiBases() {
   return Array.from(new Set(list));
 }
 
-async function syncTobyFromSheet(showFeedback = false) {
-  if (tobySheetSyncInFlight) return false;
-  tobySheetSyncInFlight = true;
-  const bases = getCloudApiBases();
+function updateHudLiveBadges() {
+  const pill = document.getElementById('hud-sheet-pill');
+  const tobyBtn = document.getElementById('inspect-toby-btn');
+  const qCount = toby.metrics?.queue_count;
+  const appCount = toby.metrics?.submitted_total;
+  if (pill) {
+    if (loftLiveSynced && qCount !== null && qCount !== undefined) {
+      pill.textContent = `🟢 ${qCount} To Apply • ${appCount ?? 0} Applied`;
+    } else {
+      pill.textContent = '⏳ Syncing Live Sheet...';
+    }
+  }
+  if (tobyBtn) {
+    tobyBtn.textContent = loftLiveSynced && qCount !== null && qCount !== undefined ? `👨‍💻 Toby (${qCount})` : '👨‍💻 Toby';
+  }
+}
+
+function applyUnifiedLoftSnapshot(snap) {
+  if (!snap || !snap.ok) return false;
+  loftLiveSynced = true;
+  lastSheetSyncLabel = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+  if (snap.lauren) {
+    const l = snap.lauren;
+    lauren.last_run_date = l.last_run_date || lauren.last_run_date;
+    lauren.dates = Array.isArray(l.dates) ? l.dates : [];
+    lauren.metrics = { ...(lauren.metrics || {}), ...(l.metrics || {}) };
+    lauren.recent_jobs = Array.isArray(l.recent_jobs) ? l.recent_jobs : [];
+    lauren.all_jobs = Array.isArray(l.all_jobs) ? l.all_jobs : lauren.recent_jobs;
+    if (!liveRunActive && (lauren.state || 'idle') === 'idle') {
+      lauren.thought_bubble = `${lauren.metrics.jobs_today ?? 0} roles from ${lauren.last_run_date || 'latest run'} (${lauren.metrics.total_tracked ?? 0} tracked in Sheet).`;
+    }
+    sceneCtrl.updateJobsCount(lauren.metrics?.jobs_today ?? lauren.recent_jobs.length);
+  }
+
+  if (snap.toby) {
+    const t = snap.toby;
+    const jobs = Array.isArray(t.jobs) ? t.jobs : [];
+    const count = typeof t.count === 'number' ? t.count : jobs.length;
+    const appliedCount = typeof t.applied_count === 'number' ? t.applied_count : 0;
+    const skippedCount = typeof t.skipped_count === 'number' ? t.skipped_count : 0;
+    const totalCount = typeof t.total_count === 'number' ? t.total_count : count + appliedCount + skippedCount;
+
+    toby.queue_preview = jobs;
+    toby.applied_jobs = Array.isArray(t.applied_jobs) ? t.applied_jobs : [];
+    toby.skipped_jobs = Array.isArray(t.skipped_jobs) ? t.skipped_jobs : [];
+    toby.metrics = {
+      ...(toby.metrics || {}),
+      queue_count: count,
+      submitted_total: appliedCount,
+      skipped_count: skippedCount,
+      total_count: totalCount,
+    };
+    if ((toby.state || 'idle') === 'idle' && Date.now() > tobyLocalStateHoldUntil) {
+      toby.thought_bubble =
+        count > 0
+          ? `${count} unticked role${count === 1 ? '' : 's'} ready in your Sheet — click me to AI-fill!`
+          : 'All caught up! Zero unticked roles left in your Sheet.';
+    }
+    sceneCtrl.updateTobyQueueCount(count);
+  }
+
+  if (snap.run_status) {
+    const wasRunning = liveRunActive;
+    liveRunActive = Boolean(snap.run_status.running);
+    updateRunButtonUI(liveRunActive, snap.run_status.elapsed_sec || 0);
+    if (wasRunning && !liveRunActive && snap.run_status.last_exit_code === 0) {
+      celebrateHoldUntil = Date.now() + 18000;
+      showToast('🎉 Lauren finished! Sheet & inbox updated.', 6000);
+      playSoftChime(783.99);
+    }
+  }
+
+  updateHudLiveBadges();
+  syncThoughtBubble();
+  syncTobyThoughtBubble();
+  // Avoid clobbering active typing inside search inputs
+  const activeEl = document.activeElement;
+  const typingInDrawer = activeEl && activeEl.classList?.contains('drawer-search');
+  if (selectedDrawer && !typingInDrawer) renderDrawer();
+  return true;
+}
+
+async function syncLoftFromSheet(force = false, showFeedback = false) {
+  if (loftSyncInFlight && !force) return false;
+  loftSyncInFlight = true;
   try {
-    for (const base of bases) {
+    const q = force ? `refresh=1&t=${Date.now()}` : `t=${Date.now()}`;
+    for (const base of getCloudApiBases()) {
       try {
-        const res = await fetch(`${base}/api/toby/queue?t=${Date.now()}`);
+        const res = await fetch(`${base}/api/loft/sync?${q}`);
         if (!res.ok) continue;
         const data = await res.json();
-        if (applyLiveTobyQueueData(data)) {
+        if (applyUnifiedLoftSnapshot(data)) {
+          localBridgeAvailable = true;
+          if (base) bridgeBaseUrl = base;
+          bridgeMode = base.includes('onrender.com') || IS_GITHUB_PAGES ? 'cloud_render' : 'live_local';
           if (showFeedback) {
-            showToast(`🔄 Synced live Sheet: ${data.count} unticked, ${data.applied_count ?? 0} applied!`, 3200);
+            const c = data.toby?.count ?? 0;
+            const a = data.toby?.applied_count ?? 0;
+            showToast(`🔄 Synced Live Sheet: ${c} To Apply, ${a} Applied (${data.lauren?.metrics?.total_tracked ?? 0} total)!`, 3400);
             playSoftChime(659.25);
           }
           return true;
         }
       } catch {
-        // Try next endpoint
+        // Try next base
       }
     }
     if (showFeedback) {
-      showToast('⚠️ Could not reach cloud Sheet sync right now — retrying shortly.', 3600);
+      showToast('☁️ Cloud server is waking up (~25s on Render free tier) — retrying automatically...', 4200);
     }
     return false;
   } finally {
-    tobySheetSyncInFlight = false;
+    loftSyncInFlight = false;
   }
 }
 
@@ -508,11 +549,9 @@ function triggerAskToby(jobObj = null) {
   if (job && isTobyExtensionInstalled()) {
     toby.state = 'filling';
     tobyLocalStateHoldUntil = Date.now() + 18000;
-    toby.thought_bubble = `Opening ${job.company} — attaching your tailored PDFs & filling out the form...`;
+    toby.thought_bubble = `Opening ${job.company} — attaching tailored PDFs & running AI form fill...`;
     syncTobyThoughtBubble();
 
-    // Wait briefly for extension ACK; if extension was reloaded on an open tab (invalidated context),
-    // automatically fall back to window.open so a tab ALWAYS opens!
     if (pendingTobyOpenFallback) clearTimeout(pendingTobyOpenFallback);
     pendingTobyOpenFallback = setTimeout(() => {
       pendingTobyOpenFallback = null;
@@ -523,7 +562,7 @@ function triggerAskToby(jobObj = null) {
     }, 450);
 
     window.postMessage({ type: 'TOBY_FILL_JOB', job }, '*');
-    showToast(`👨‍💻 Toby Extension opened ${job.company} — attaching PDFs & filling fields automatically!`, 5000);
+    showToast(`🧠 Toby Extension opened ${job.company} — attaching PDFs & AI-filling fields!`, 5000);
     setTimeout(() => {
       toby.state = 'waiting_user';
       toby.thought_bubble = `Filled ${job.company}! Review the open tab and click Submit.`;
@@ -535,113 +574,100 @@ function triggerAskToby(jobObj = null) {
 
   toby.state = 'waiting_user';
   tobyLocalStateHoldUntil = Date.now() + 12000;
-  toby.thought_bubble = `Opened ${label}! Click "👨‍💻 Toby Autofill" in your bookmarks bar to fill the form.`;
+  toby.thought_bubble = `Opened ${label}! Click "👨‍💻 Toby Autofill" or install toby-extension for AI fill + auto-PDFs.`;
   syncTobyThoughtBubble();
   if (job?.url) {
     window.open(job.url, '_blank', 'noopener,noreferrer');
-    showToast(`🌐 Opened ${job.company}! Click "👨‍💻 Toby Autofill" on your bookmarks bar (or install toby-extension for auto-PDFs).`, 6000);
+    showToast(`🌐 Opened ${job.company}! Use Toby Extension (or bookmarklet) to fill the form.`, 5500);
   } else {
-    showToast('👆 Load toby-extension in Chrome or drag "👨‍💻 Toby Autofill" to your bookmarks bar!', 5500);
+    showToast('👆 No unticked roles left in your Sheet!', 4000);
   }
   playSoftChime(659.25);
 }
 
-async function skipTobyJob(rowNum, company) {
-  const rowInt = Number(rowNum);
-  const prevQueue = [...(toby.queue_preview || [])];
-  const prevCount = toby.metrics?.queue_count ?? prevQueue.length;
+async function mutateTobyRow(endpoint, bodyObj, successMsg, optimisticBucket) {
+  const rowInt = Number(bodyObj.row);
+  // Optimistic instant move between buckets
+  const snapBackup = {
+    q: [...(toby.queue_preview || [])],
+    a: [...(toby.applied_jobs || [])],
+    s: [...(toby.skipped_jobs || [])],
+    m: { ...(toby.metrics || {}) },
+  };
+  const targetJob =
+    snapBackup.q.find((j) => Number(j.row) === rowInt) ||
+    snapBackup.a.find((j) => Number(j.row) === rowInt) ||
+    snapBackup.s.find((j) => Number(j.row) === rowInt);
 
-  toby.queue_preview = prevQueue.filter((j) => Number(j.row) !== rowInt);
-  toby.metrics = { ...(toby.metrics || {}), queue_count: Math.max(0, prevCount - 1) };
-  sceneCtrl.updateTobyQueueCount(toby.metrics.queue_count);
-  syncTobyThoughtBubble();
-  if (selectedDrawer === 'toby') renderDrawer();
+  if (targetJob) {
+    toby.queue_preview = snapBackup.q.filter((j) => Number(j.row) !== rowInt);
+    toby.applied_jobs = snapBackup.a.filter((j) => Number(j.row) !== rowInt);
+    toby.skipped_jobs = snapBackup.s.filter((j) => Number(j.row) !== rowInt);
+    const updated = { ...targetJob, bucket: optimisticBucket, status: optimisticBucket === 'applied' ? 'Applied' : optimisticBucket === 'skipped' ? 'Skipped' : 'To Apply' };
+    if (optimisticBucket === 'to_apply') toby.queue_preview.unshift(updated);
+    if (optimisticBucket === 'applied') toby.applied_jobs.unshift(updated);
+    if (optimisticBucket === 'skipped') toby.skipped_jobs.unshift(updated);
+    toby.metrics = {
+      ...(toby.metrics || {}),
+      queue_count: toby.queue_preview.length,
+      submitted_total: toby.applied_jobs.length,
+      skipped_count: toby.skipped_jobs.length,
+    };
+    sceneCtrl.updateTobyQueueCount(toby.metrics.queue_count);
+    updateHudLiveBadges();
+    if (selectedDrawer) renderDrawer();
+  }
 
   for (const base of getCloudApiBases()) {
     try {
-      const res = await fetch(`${base}/api/toby/skip`, {
+      const res = await fetch(`${base}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ row: rowInt, company }),
+        body: JSON.stringify(bodyObj),
       });
       const data = await res.json();
       if (data.ok) {
-        if (Array.isArray(data.jobs)) applyLiveTobyQueueData(data);
-        showToast(`⏭️ Skipped ${company} in your Live Sheet!`, 3200);
-        playSoftChime(523.25);
-        return;
+        if (data.snapshot) applyUnifiedLoftSnapshot(data.snapshot);
+        else syncLoftFromSheet(true, false);
+        showToast(successMsg, 3600);
+        playSoftChime(optimisticBucket === 'applied' ? 783.99 : 587.33);
+        return true;
       }
     } catch {
-      // Try next endpoint
+      // Try next base
     }
   }
-  toby.queue_preview = prevQueue;
-  toby.metrics = { ...(toby.metrics || {}), queue_count: prevCount };
-  sceneCtrl.updateTobyQueueCount(prevCount);
-  if (selectedDrawer === 'toby') renderDrawer();
-  showToast('⚠️ Could not reach cloud tracker — set Status to Skipped in your Sheet!', 4200);
+  // Roll back on failure
+  toby.queue_preview = snapBackup.q;
+  toby.applied_jobs = snapBackup.a;
+  toby.skipped_jobs = snapBackup.s;
+  toby.metrics = snapBackup.m;
+  sceneCtrl.updateTobyQueueCount(toby.metrics.queue_count ?? 0);
+  updateHudLiveBadges();
+  if (selectedDrawer) renderDrawer();
+  showToast('⚠️ Could not reach cloud Sheet tracker — please retry in a moment.', 4200);
+  return false;
 }
 
-async function markTobyApplied(rowNum, company, title, jobUrl) {
-  // Optimistic instant UI update while the cloud Sheet write completes
-  const rowInt = Number(rowNum);
-  const prevQueue = [...(toby.queue_preview || [])];
-  const prevCount = toby.metrics?.queue_count ?? prevQueue.length;
-  const prevSubmitted = toby.metrics?.submitted_total ?? 0;
-
-  toby.queue_preview = prevQueue.filter((j) => Number(j.row) !== rowInt);
-  toby.metrics = {
-    ...(toby.metrics || {}),
-    queue_count: Math.max(0, prevCount - 1),
-    submitted_total: prevSubmitted + 1,
-  };
+function markTobyApplied(rowNum, company, title, jobUrl) {
   toby.state = 'celebrating';
-  tobyLocalStateHoldUntil = Date.now() + 9000;
-  toby.thought_bubble = `Checking off ${company} in your Live Google Sheet...`;
-  sceneCtrl.updateTobyQueueCount(toby.metrics.queue_count);
+  tobyLocalStateHoldUntil = Date.now() + 7000;
+  toby.thought_bubble = `Checked off ${company} in your Live Sheet!`;
   syncTobyThoughtBubble();
-  if (selectedDrawer === 'toby') renderDrawer();
+  mutateTobyRow('/api/toby/mark-applied', { row: Number(rowNum), company, title, url: jobUrl }, `✅ Marked ${company} as Applied in your Live Sheet!`, 'applied');
+  setTimeout(() => {
+    toby.state = 'idle';
+    tobyLocalStateHoldUntil = 0;
+    syncTobyThoughtBubble();
+  }, 5500);
+}
 
-  const bases = Array.from(new Set([bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter((b) => b !== null && b !== undefined)));
-  for (const base of bases) {
-    try {
-      const res = await fetch(`${base}/api/toby/mark-applied`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ row: rowInt, company, title, url: jobUrl }),
-      });
-      const data = await res.json();
-      if (data.ok) {
-        if (Array.isArray(data.jobs)) {
-          applyLiveTobyQueueData(data);
-        } else {
-          syncTobyFromSheet(false);
-        }
-        toby.state = 'celebrating';
-        toby.thought_bubble = `Checked off ${company} in your Live Google Sheet!`;
-        syncTobyThoughtBubble();
-        showToast(`✅ Marked ${company} as Applied in your Live Sheet!`, 4000);
-        playSoftChime(783.99);
-        setTimeout(() => {
-          toby.state = 'idle';
-          tobyLocalStateHoldUntil = 0;
-          syncTobyFromSheet(false);
-        }, 5500);
-        return;
-      }
-    } catch {
-      // Try next endpoint
-    }
-  }
-  // Roll back optimistic state if cloud failed
-  toby.queue_preview = prevQueue;
-  toby.metrics = { ...(toby.metrics || {}), queue_count: prevCount, submitted_total: prevSubmitted };
-  toby.state = 'idle';
-  tobyLocalStateHoldUntil = 0;
-  sceneCtrl.updateTobyQueueCount(prevCount);
-  syncTobyThoughtBubble();
-  if (selectedDrawer === 'toby') renderDrawer();
-  showToast('⚠️ Could not reach cloud tracker right now — tick the checkbox directly in your Google Sheet!', 4500);
+function skipTobyJob(rowNum, company) {
+  mutateTobyRow('/api/toby/skip', { row: Number(rowNum), company }, `⏭️ Skipped ${company} in your Live Sheet!`, 'skipped');
+}
+
+function restoreTobyJob(rowNum, company) {
+  mutateTobyRow('/api/toby/restore', { row: Number(rowNum), company }, `↩️ Restored ${company} to your To Apply queue!`, 'to_apply');
 }
 
 function formatAtsBadge(raw, tier) {
@@ -700,173 +726,298 @@ function renderDrawer() {
   const drawer = document.getElementById('drawer');
   if (!selectedDrawer) {
     drawer.style.display = 'none';
+    drawer.className = 'drawer';
     return;
   }
   drawer.style.display = 'flex';
+  drawer.className = `drawer ${selectedDrawer === 'toby' ? 'theme-toby' : selectedDrawer === 'lauren' ? 'theme-lauren' : ''}`;
+
+  const slug = (s) => String(s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const pdfFallbacks = (job) => {
+    const roleSlug = [slug(job.company), slug(job.title).slice(0, 40)].filter(Boolean).join('_');
+    return {
+      res: `Nitin_Vedanand_Resume_${roleSlug || 'Role'}.pdf`,
+      cl: `Nitin_Vedanand_CoverLetter_${roleSlug || 'Role'}.pdf`,
+    };
+  };
+
+  const syncPillHtml = loftLiveSynced
+    ? `<span class="sync-pill">🟢 Synced ${esc(lastSheetSyncLabel || 'Live')}</span>`
+    : `<span class="sync-pill syncing">⏳ Syncing Sheet...</span>`;
+
+  const totalTracked = toby.metrics?.total_count ?? lauren.metrics?.total_tracked ?? 0;
+  const appliedCnt = toby.metrics?.submitted_total ?? 0;
+  const toApplyCnt = toby.metrics?.queue_count ?? 0;
+  const skippedCnt = toby.metrics?.skipped_count ?? 0;
+  const pctApplied = totalTracked > 0 ? Math.round((appliedCnt / totalTracked) * 100) : 0;
+  const pctToApply = totalTracked > 0 ? Math.round((toApplyCnt / totalTracked) * 100) : 0;
+  const pctSkipped = totalTracked > 0 ? Math.max(0, 100 - pctApplied - pctToApply) : 0;
 
   if (selectedDrawer === 'lauren') {
     const m = lauren.metrics || {};
     const links = lauren.links || {};
-    const jobsHtml = (lauren.recent_jobs || [])
-      .map((job) => {
-        const stretchCls = String(job.tier || '').includes('Stretch') ? 'stretch' : '';
-        const atsLabel = formatAtsBadge(job.ats_match_pct, job.tier);
-        const slug = (s) => String(s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-        const roleSlug = [slug(job.company), slug(job.title).slice(0, 40)].filter(Boolean).join('_');
-        const resFallback = `Nitin_Vedanand_Resume_${roleSlug || 'Role'}.pdf`;
-        const clFallback = `Nitin_Vedanand_CoverLetter_${roleSlug || 'Role'}.pdf`;
-        return `
-          <div class="job-item">
-            <div class="job-top">
-              <span class="job-company">${esc(job.company)}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
-              <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(atsLabel)}</span>
-            </div>
-            <div class="job-title">${esc(job.title)}</div>
-            <div class="job-actions">
-              <a class="mini-link primary" href="${esc(job.url)}" target="_blank" rel="noreferrer">Apply ↗</a>
-              ${job.resume_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_drive_url)}" data-pdf-name="${esc(resFallback)}" style="border:none;cursor:pointer;">⬇ Resume</button>` : ''}
-              ${job.cover_letter_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_drive_url)}" data-pdf-name="${esc(clFallback)}" style="border:none;cursor:pointer;">⬇ Cover Letter</button>` : ''}
-            </div>
-          </div>
-        `;
-      })
-      .join('');
+    const sourceList = laurenTab === 'all' ? (lauren.all_jobs || lauren.recent_jobs || []) : (lauren.recent_jobs || []);
+    const q = laurenSearch.trim().toLowerCase();
+    const filtered = q
+      ? sourceList.filter((j) =>
+          `${j.company} ${j.title} ${j.location} ${j.track} ${j.status}`.toLowerCase().includes(q),
+        )
+      : sourceList;
+
+    const jobsHtml = !loftLiveSynced
+      ? '<div class="future-box">⏳ Pulling your latest jobs directly from Google Sheets...</div>'
+      : filtered
+          .map((job) => {
+            const stretchCls = String(job.tier || '').includes('Stretch') ? 'stretch' : '';
+            const atsLabel = formatAtsBadge(job.ats_match_pct, job.tier);
+            const fb = pdfFallbacks(job);
+            const bucket = job.bucket || 'to_apply';
+            const statusText = bucket === 'applied' ? 'Applied' : bucket === 'skipped' ? 'Skipped' : 'To Apply';
+            return `
+              <div class="job-item">
+                <div class="job-top">
+                  <span class="job-company">${esc(job.company)}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
+                  <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(atsLabel)}</span>
+                </div>
+                <div class="job-title">${esc(job.title)}</div>
+                <div class="job-meta-row">
+                  <span class="status-chip ${esc(bucket)}">${esc(statusText)}</span>
+                  ${job.date_found ? `<span>📅 ${esc(job.date_found)}</span>` : ''}
+                  ${job.location ? `<span>• ${esc(String(job.location).slice(0, 38))}</span>` : ''}
+                </div>
+                <div class="job-actions">
+                  <button class="mini-link primary lauren-toby-btn" data-row="${esc(job.row || 0)}">🧠 Fill with Toby</button>
+                  <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>
+                  ${job.resume_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_drive_url)}" data-pdf-name="${esc(fb.res)}">⬇ Resume</button>` : ''}
+                  ${job.cover_letter_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_drive_url)}" data-pdf-name="${esc(fb.cl)}">⬇ Cover Letter</button>` : ''}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
 
     drawer.innerHTML = `
       <div class="drawer-header">
-        <div>
-          <div class="drawer-title">Lauren ✨</div>
-          <div class="drawer-role">${esc(lauren.role)} • ${esc(lauren.schedule)}</div>
+        <div class="drawer-agent-row">
+          <div class="drawer-avatar">👩‍💻</div>
+          <div>
+            <div class="drawer-title">Lauren <span style="font-size:13px;">✨</span></div>
+            <div class="drawer-role">${esc(lauren.role)} • 9:07 AM ET</div>
+            <div style="margin-top:4px;">${syncPillHtml}</div>
+          </div>
         </div>
-        <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
+        <div class="drawer-header-actions">
+          <button id="drawer-sync-btn" class="close-btn" title="Force refresh from Google Sheet">🔄</button>
+          <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
+        </div>
       </div>
       <div class="drawer-body">
         <div class="run-now-banner">
-          <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.3;">
-            ${
-              localBridgeAvailable
-                ? bridgeMode === 'cloud_render'
-                  ? '🟢 Live Cloud Loft (Render)<br><span style="font-weight:600;color:#047857;">Click to run Lauren &amp; email digest now</span>'
-                  : '🟢 Live Local Bridge Connected<br><span style="font-weight:600;color:#047857;">Click to run &amp; email digest now</span>'
-                : '☁️ Static Preview Mode<br><span style="font-weight:600;color:#047857;">Deploy on Render or run start_loft.bat for live runs</span>'
-            }
+          <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
+            <span class="banner-title">${liveRunActive ? '🔥 Lauren is hunting live right now!' : '🟢 Render Cloud Ready'}</span><br>
+            <span class="banner-sub" style="font-weight:600;color:#047857;">Scans 24h US + NC roles, tailors 1p PDFs, updates Sheet &amp; emails digest</span>
           </div>
           <button id="drawer-run-btn" class="ctrl-btn run-now">${liveRunActive ? '⏳ Working...' : '▶ Run Now'}</button>
         </div>
-        <div class="metrics-grid">
-          <div class="metric-tile">
-            <div class="metric-val">${esc(m.jobs_today ?? 0)}</div>
-            <div class="metric-lbl">Fresh 24h US Roles</div>
+
+        <div class="metrics-grid cols-4">
+          <div class="metric-tile accent-rose">
+            <div class="metric-val">${m.jobs_today ?? '—'}</div>
+            <div class="metric-lbl">Latest Batch</div>
+          </div>
+          <div class="metric-tile accent-sky">
+            <div class="metric-val">${m.pdfs_today ?? '—'}</div>
+            <div class="metric-lbl">1p PDFs</div>
+          </div>
+          <div class="metric-tile accent-emerald">
+            <div class="metric-val">${m.bullseye_count ?? '—'}</div>
+            <div class="metric-lbl">Bullseye</div>
           </div>
           <div class="metric-tile">
-            <div class="metric-val">${esc(m.pdfs_today ?? 0)}</div>
-            <div class="metric-lbl">Tailored 1p PDFs</div>
-          </div>
-          <div class="metric-tile">
-            <div class="metric-val">${esc(m.bullseye_count ?? 0)}</div>
-            <div class="metric-lbl">Bullseye Fits</div>
-          </div>
-          <div class="metric-tile">
-            <div class="metric-val">${esc(m.avg_ats_pct ?? 0)}%</div>
-            <div class="metric-lbl">Avg ATS Match</div>
+            <div class="metric-val">${m.avg_ats_pct !== null && m.avg_ats_pct !== undefined ? `${m.avg_ats_pct}%` : '—'}</div>
+            <div class="metric-lbl">Avg ATS</div>
           </div>
         </div>
+
+        <div class="pipeline-bar-wrap">
+          <div class="pipeline-bar-meta">
+            <span>Sheet Pipeline (${totalTracked} tracked)</span>
+            <span>${appliedCnt} applied • ${toApplyCnt} to apply • ${skippedCnt} skipped</span>
+          </div>
+          <div class="pipeline-bar">
+            <div class="pipeline-seg applied" style="width:${pctApplied}%"></div>
+            <div class="pipeline-seg to-apply" style="width:${pctToApply}%"></div>
+            <div class="pipeline-seg skipped" style="width:${pctSkipped}%"></div>
+          </div>
+        </div>
+
         <div class="action-links">
-          <a class="action-link sheet" href="${esc(links.tracker_sheet)}" target="_blank" rel="noreferrer">📊 Live Sheet Tracker</a>
-          <button id="drawer-lauren-sync-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">🔄 Sync Sheet</button>
+          <a class="action-link sheet" href="${esc(links.tracker_sheet)}" target="_blank" rel="noreferrer">📊 Open Live Sheet</a>
+          <button id="switch-to-toby-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">👨‍💻 Open Toby (${toApplyCnt})</button>
         </div>
-        <div class="section-heading">
-          <span>Latest Batch (${esc(lauren.last_run_date || 'Today')}) ${laurenLiveSynced ? '• 🟢 Live' : ''}</span>
-          <span style="font-size:11px;color:#6c6278">${(lauren.recent_jobs || []).length} roles • ${esc(m.total_tracked ?? 0)} total</span>
+
+        <div class="drawer-tabs">
+          <button class="drawer-tab ${laurenTab === 'latest' ? 'active' : ''}" data-lauren-tab="latest">Latest (${esc(lauren.last_run_date || '—')}) • ${(lauren.recent_jobs || []).length}</button>
+          <button class="drawer-tab ${laurenTab === 'all' ? 'active' : ''}" data-lauren-tab="all">All Tracked • ${totalTracked}</button>
         </div>
-        <div class="job-list">${jobsHtml || '<div class="future-box">No roles loaded yet.</div>'}</div>
+
+        <div class="drawer-filter-row">
+          <input id="lauren-search-input" class="drawer-search" type="search" placeholder="Search company, role, city..." value="${esc(laurenSearch)}" />
+        </div>
+
+        <div class="job-list">${jobsHtml || '<div class="future-box">No matching roles found.</div>'}</div>
       </div>
     `;
   } else if (selectedDrawer === 'toby') {
-    const m = toby.metrics || {};
-    const queue = toby.queue_preview || [];
     const sheetUrl = toby.links?.tracker_sheet || FALLBACK_TOBY.links.tracker_sheet;
-    const queueHtml = queue
-      .map((job, idx) => {
-        const slug = (s) => String(s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-        const roleSlug = [slug(job.company), slug(job.title).slice(0, 40)].filter(Boolean).join('_');
-        const resFallback = `Nitin_Vedanand_Resume_${roleSlug || 'Role'}.pdf`;
-        const clFallback = `Nitin_Vedanand_CoverLetter_${roleSlug || 'Role'}.pdf`;
-        return `
-          <div class="job-item">
-            <div class="job-top">
-              <span class="job-company">${esc(job.company)}</span>
-              <span class="job-badge">${esc(job.match_score)}/10 • ${esc(formatAtsBadge(job.ats_match_pct, job.tier))}</span>
-            </div>
-            <div class="job-title">${esc(job.title)}</div>
-            <div class="job-actions">
-              <button class="mini-link primary toby-prep-btn" data-qidx="${idx}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
-              <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
-              <button class="mini-link toby-skip-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" style="border:1px solid #e2e8f0;cursor:pointer;background:#f8fafc;color:#64748b;" title="Skip this role in your Sheet">Skip</button>
-              ${job.resume_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_url)}" data-pdf-name="${esc(resFallback)}" style="border:none;cursor:pointer;">⬇ Resume</button>` : ''}
-              ${job.cover_letter_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_url)}" data-pdf-name="${esc(clFallback)}" style="border:none;cursor:pointer;">⬇ Cover Letter</button>` : ''}
-            </div>
-          </div>
-        `;
-      })
-      .join('');
+    const rawList =
+      tobyTab === 'applied'
+        ? (toby.applied_jobs || [])
+        : tobyTab === 'skipped'
+          ? (toby.skipped_jobs || [])
+          : (toby.queue_preview || []);
+
+    const q = tobySearch.trim().toLowerCase();
+    let list = q
+      ? rawList.filter((j) => `${j.company} ${j.title} ${j.location} ${j.track}`.toLowerCase().includes(q))
+      : [...rawList];
+
+    if (tobySort === 'fit') {
+      list.sort((a, b) => (parseFloat(b.match_score) || 0) - (parseFloat(a.match_score) || 0));
+    } else if (tobySort === 'newest') {
+      list.sort((a, b) => String(b.date_found || '').localeCompare(String(a.date_found || '')) || (Number(b.row) - Number(a.row)));
+    } else if (tobySort === 'ats') {
+      list.sort((a, b) => (Number(b.ats_match_pct) || 0) - (Number(a.ats_match_pct) || 0));
+    }
+
+    const queueHtml = !loftLiveSynced
+      ? '<div class="future-box">⏳ Syncing your live Google Sheet queue...</div>'
+      : list
+          .map((job) => {
+            const stretchCls = String(job.tier || '').includes('Stretch') ? 'stretch' : '';
+            const fb = pdfFallbacks(job);
+            const isToApply = tobyTab === 'to_apply';
+            return `
+              <div class="job-item">
+                <div class="job-top">
+                  <span class="job-company">${esc(job.company)}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
+                  <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(formatAtsBadge(job.ats_match_pct, job.tier))}</span>
+                </div>
+                <div class="job-title">${esc(job.title)}</div>
+                <div class="job-meta-row">
+                  ${job.date_found ? `<span>📅 ${esc(job.date_found)}</span>` : ''}
+                  ${job.location ? `<span>• ${esc(String(job.location).slice(0, 42))}</span>` : ''}
+                </div>
+                <div class="job-actions">
+                  ${
+                    isToApply
+                      ? `<button class="mini-link primary toby-prep-btn" data-row="${esc(job.row || 0)}">🧠 Fill with Toby</button>
+                         <button class="mini-link done toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}">✓ Applied</button>
+                         <button class="mini-link skip toby-skip-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">✕ Skip</button>`
+                      : `<span class="status-chip ${tobyTab}">${tobyTab === 'applied' ? '✓ Applied' : '⏭ Skipped'}</span>
+                         <button class="mini-link skip toby-restore-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">↩ Move to Queue</button>
+                         <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>`
+                  }
+                  ${job.resume_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_url)}" data-pdf-name="${esc(fb.res)}">⬇ Resume</button>` : ''}
+                  ${job.cover_letter_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_url)}" data-pdf-name="${esc(fb.cl)}">⬇ Cover Letter</button>` : ''}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
 
     const extActive = isTobyExtensionInstalled();
     const bookmarkletHref = getTobyBookmarkletHref();
     drawer.innerHTML = `
       <div class="drawer-header">
-        <div>
-          <div class="drawer-title">Toby 👨‍💻</div>
-          <div class="drawer-role">${esc(toby.role)} • Desk #2 • ${extActive ? 'Chrome Extension Active' : 'Works on Any PC'}</div>
+        <div class="drawer-agent-row">
+          <div class="drawer-avatar">👨‍💻</div>
+          <div>
+            <div class="drawer-title">Toby <span style="font-size:13px;">🧠</span></div>
+            <div class="drawer-role">AI Application Copilot • ${extActive ? 'Chrome Extension Active' : 'Any-PC Mode'}</div>
+            <div style="margin-top:4px;">${syncPillHtml}</div>
+          </div>
         </div>
-        <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
+        <div class="drawer-header-actions">
+          <button id="drawer-sync-btn" class="close-btn" title="Force refresh from Google Sheet">🔄</button>
+          <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
+        </div>
       </div>
       <div class="drawer-body">
         <div class="run-now-banner" style="flex-direction:column;align-items:stretch;gap:8px;">
           ${
             extActive
               ? `<div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
-                  🟢 Toby Chrome Extension Active<br>
-                  <span style="font-weight:600;color:#047857;">Click any role below — Toby opens the tab, attaches Resume + Cover Letter PDFs, and fills the form automatically!</span>
+                  <span class="banner-title">🟢 Toby AI Extension Connected</span><br>
+                  <span class="banner-sub" style="font-weight:600;color:#047857;">Auto-attaches Resume + Cover Letter PDFs &amp; uses Gemini Vision AI to understand every field on screen!</span>
                 </div>
-                <button id="drawer-toby-btn" class="ctrl-btn run-now" style="justify-content:center;">👨‍💻 Fill Top Role Now</button>`
+                <button id="drawer-toby-btn" class="ctrl-btn run-now" style="justify-content:center;">🧠 AI-Fill Top Match Now</button>`
               : `<div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
-                  ⭐ Auto-PDF Extension or 1-Click Bookmarklet<br>
-                  <span style="font-weight:600;color:#047857;">Load <code>toby-extension/</code> in Chrome for automatic PDF uploads, or drag this bookmarklet to your bar:</span>
+                  <span class="banner-title">⭐ Install Toby Extension or Drag Bookmarklet</span><br>
+                  <span class="banner-sub" style="font-weight:600;color:#047857;">Load <code>toby-extension/</code> in Chrome for AI fill + auto-PDFs, or drag this bookmarklet:</span>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;">
-                  <a id="toby-bookmarklet-link" class="ctrl-btn run-now" href="${esc(bookmarkletHref)}" draggable="true" style="text-decoration:none;flex:1;justify-content:center;" title="Drag me onto your Chrome Bookmarks Bar!">👨‍💻 Toby Autofill</a>
+                  <a id="toby-bookmarklet-link" class="ctrl-btn run-now" href="${esc(bookmarkletHref)}" draggable="true" style="text-decoration:none;flex:1;justify-content:center;">👨‍💻 Toby Autofill</a>
                   <button id="drawer-toby-btn" class="ctrl-btn" style="background:#ffffff;border:1px solid #6ee7b7;color:#065f46;">Next Role ↗</button>
                 </div>`
           }
         </div>
-        <div class="metrics-grid">
-          <div class="metric-tile">
-            <div class="metric-val">${esc(m.queue_count ?? queue.length)}</div>
-            <div class="metric-lbl">Unticked in Sheet</div>
+
+        <div class="metrics-grid cols-3">
+          <div class="metric-tile accent-sky">
+            <div class="metric-val">${loftLiveSynced ? toApplyCnt : '—'}</div>
+            <div class="metric-lbl">To Apply</div>
           </div>
-          <div class="metric-tile">
-            <div class="metric-val">${esc(m.submitted_total ?? 0)}</div>
-            <div class="metric-lbl">Submitted Total</div>
+          <div class="metric-tile accent-emerald">
+            <div class="metric-val">${loftLiveSynced ? appliedCnt : '—'}</div>
+            <div class="metric-lbl">Applied</div>
+          </div>
+          <div class="metric-tile accent-slate">
+            <div class="metric-val">${loftLiveSynced ? skippedCnt : '—'}</div>
+            <div class="metric-lbl">Skipped</div>
           </div>
         </div>
+
+        <div class="pipeline-bar-wrap">
+          <div class="pipeline-bar-meta">
+            <span>Application Progress</span>
+            <span>${appliedCnt} of ${totalTracked} applied (${pctApplied}%)</span>
+          </div>
+          <div class="pipeline-bar">
+            <div class="pipeline-seg applied" style="width:${pctApplied}%"></div>
+            <div class="pipeline-seg to-apply" style="width:${pctToApply}%"></div>
+            <div class="pipeline-seg skipped" style="width:${pctSkipped}%"></div>
+          </div>
+        </div>
+
         <div class="action-links">
-          <a class="action-link sheet" href="${esc(sheetUrl)}" target="_blank" rel="noreferrer">📊 Live Sheet Tracker</a>
-          <button id="drawer-toby-sync-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">🔄 Sync Sheet</button>
+          <a class="action-link sheet" href="${esc(sheetUrl)}" target="_blank" rel="noreferrer">📊 Open Live Sheet</a>
+          <button id="switch-to-lauren-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">✨ Lauren's Batches</button>
         </div>
-        <div class="section-heading">
-          <span>Ready-to-Apply Queue ${tobyLiveSynced ? '• 🟢 Live' : ''}</span>
-          <span style="font-size:11px;color:#6c6278">${queue.length} shown</span>
+
+        <div class="drawer-tabs">
+          <button class="drawer-tab ${tobyTab === 'to_apply' ? 'active' : ''}" data-toby-tab="to_apply">To Apply (${toApplyCnt})</button>
+          <button class="drawer-tab ${tobyTab === 'applied' ? 'active' : ''}" data-toby-tab="applied">Applied (${appliedCnt})</button>
+          <button class="drawer-tab ${tobyTab === 'skipped' ? 'active' : ''}" data-toby-tab="skipped">Skipped (${skippedCnt})</button>
         </div>
-        <div class="job-list">${queueHtml || '<div class="future-box">No unticked roles in queue yet!</div>'}</div>
+
+        <div class="drawer-filter-row">
+          <input id="toby-search-input" class="drawer-search" type="search" placeholder="Filter company, title, city..." value="${esc(tobySearch)}" />
+          <select id="toby-sort-select" class="drawer-sort" title="Sort queue">
+            <option value="fit" ${tobySort === 'fit' ? 'selected' : ''}>Best Fit</option>
+            <option value="newest" ${tobySort === 'newest' ? 'selected' : ''}>Newest</option>
+            <option value="ats" ${tobySort === 'ats' ? 'selected' : ''}>ATS %</option>
+          </select>
+        </div>
+
+        <div class="job-list">${queueHtml || `<div class="future-box">No roles in "${esc(tobyTab.replace('_', ' '))}" right now.</div>`}</div>
       </div>
     `;
   } else {
-    const title = 'Desk #3 — Open Seat 🪴';
     drawer.innerHTML = `
       <div class="drawer-header">
         <div>
-          <div class="drawer-title">${title}</div>
+          <div class="drawer-title">Desk #3 — Open Seat 🪴</div>
           <div class="drawer-role">Ready for your next Antigravity Agent</div>
         </div>
         <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
@@ -877,40 +1028,94 @@ function renderDrawer() {
           Great next agents for Nitin's Cozy Loft:<br>
           • <strong>Interview Prep Coach</strong> (researches companies where your Sheet moves to <em>Interview</em>)<br>
           • <strong>Portfolio &amp; Content Agent</strong> (drafts LinkedIn posts from your NC State MEM case studies)<br>
-          • <strong>Inbox &amp; Calendar Chief of Staff</strong> (daily 8 AM briefing &amp; follow-up nudges)<br><br>
-          When we add Agent #2 or #3, it simply emits its state into <code>office/state/agents.json</code> and automatically moves into this desk!
+          • <strong>Inbox &amp; Calendar Chief of Staff</strong> (daily 8 AM briefing &amp; follow-up nudges)
         </div>
       </div>
     `;
   }
 
+  // Bind Drawer Events
   document.getElementById('drawer-close')?.addEventListener('click', () => {
     selectedDrawer = null;
     renderDrawer();
   });
+  document.getElementById('drawer-sync-btn')?.addEventListener('click', () => {
+    syncLoftFromSheet(true, true);
+  });
   document.getElementById('drawer-run-btn')?.addEventListener('click', () => {
     triggerRunLaurenNow();
   });
-  document.getElementById('drawer-lauren-sync-btn')?.addEventListener('click', () => {
-    syncLaurenFromSheet(true);
+  document.getElementById('switch-to-toby-btn')?.addEventListener('click', () => {
+    selectedDrawer = 'toby';
+    setActiveCam('toby');
+    renderDrawer();
+    playSoftChime(622.25);
+  });
+  document.getElementById('switch-to-lauren-btn')?.addEventListener('click', () => {
+    selectedDrawer = 'lauren';
+    setActiveCam('lauren');
+    renderDrawer();
+    playSoftChime(587.33);
+  });
+  drawer.querySelectorAll('[data-lauren-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      laurenTab = btn.dataset.laurenTab;
+      renderDrawer();
+    });
+  });
+  drawer.querySelectorAll('[data-toby-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tobyTab = btn.dataset.tobyTab;
+      renderDrawer();
+    });
+  });
+  document.getElementById('lauren-search-input')?.addEventListener('input', (e) => {
+    laurenSearch = e.target.value || '';
+    const pos = e.target.selectionStart;
+    renderDrawer();
+    const nextInp = document.getElementById('lauren-search-input');
+    if (nextInp) {
+      nextInp.focus();
+      nextInp.setSelectionRange(pos, pos);
+    }
+  });
+  document.getElementById('toby-search-input')?.addEventListener('input', (e) => {
+    tobySearch = e.target.value || '';
+    const pos = e.target.selectionStart;
+    renderDrawer();
+    const nextInp = document.getElementById('toby-search-input');
+    if (nextInp) {
+      nextInp.focus();
+      nextInp.setSelectionRange(pos, pos);
+    }
+  });
+  document.getElementById('toby-sort-select')?.addEventListener('change', (e) => {
+    tobySort = e.target.value;
+    renderDrawer();
   });
   document.getElementById('toby-bookmarklet-link')?.addEventListener('click', (e) => {
     e.preventDefault();
-    showToast('👆 Drag "👨‍💻 Toby Autofill" up to your Chrome Bookmarks Bar (Ctrl+Shift+B to show bar)!', 4800);
+    showToast('👆 Drag "👨‍💻 Toby Autofill" up to your Chrome Bookmarks Bar (Ctrl+Shift+B)!', 4800);
     playSoftChime(587.33);
   });
   document.getElementById('drawer-toby-btn')?.addEventListener('click', () => {
     const first = (toby.queue_preview || [])[0];
     triggerAskToby(first || null);
   });
-  document.getElementById('drawer-toby-sync-btn')?.addEventListener('click', () => {
-    syncTobyFromSheet(true);
-  });
-  drawer.querySelectorAll('.toby-prep-btn').forEach((btn) => {
+
+  const findJobByRow = (rowNum) => {
+    const r = Number(rowNum);
+    return (
+      (toby.queue_preview || []).find((j) => Number(j.row) === r) ||
+      (lauren.all_jobs || []).find((j) => Number(j.row) === r) ||
+      (lauren.recent_jobs || []).find((j) => Number(j.row) === r) ||
+      null
+    );
+  };
+
+  drawer.querySelectorAll('.toby-prep-btn, .lauren-toby-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const idx = Number(btn.dataset.qidx);
-      const job = (toby.queue_preview || [])[idx] || null;
-      triggerAskToby(job);
+      triggerAskToby(findJobByRow(btn.dataset.row));
     });
   });
   drawer.querySelectorAll('.toby-done-btn').forEach((btn) => {
@@ -921,6 +1126,11 @@ function renderDrawer() {
   drawer.querySelectorAll('.toby-skip-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       skipTobyJob(btn.dataset.row || 0, btn.dataset.company || '');
+    });
+  });
+  drawer.querySelectorAll('.toby-restore-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      restoreTobyJob(btn.dataset.row || 0, btn.dataset.company || '');
     });
   });
   drawer.querySelectorAll('.toby-dl-btn').forEach((btn) => {
@@ -942,8 +1152,8 @@ const thoughtAnchor = document.getElementById('thought-anchor');
 const tobyThoughtAnchor = document.getElementById('toby-thought-anchor');
 const sceneCtrl = createCozyOfficeScene({
   container: document.getElementById('canvas-mount'),
-  initialJobsCount: lauren.metrics.jobs_today,
-  initialTobyQueueCount: toby.metrics.queue_count,
+  initialJobsCount: lauren.metrics.jobs_today ?? 0,
+  initialTobyQueueCount: toby.metrics.queue_count ?? 0,
   onSelectObject(id, info) {
     if (id === 'mochi') {
       showMochiToast();
@@ -952,18 +1162,19 @@ const sceneCtrl = createCozyOfficeScene({
       selectedDrawer = 'lauren';
       setActiveCam('lauren');
       renderDrawer();
-      syncLaurenFromSheet(false);
+      syncLoftFromSheet(false, false);
       playSoftChime(587.33);
     } else if (id === 'toby') {
       selectedDrawer = 'toby';
       setActiveCam('toby');
       renderDrawer();
-      syncTobyFromSheet(false);
+      syncLoftFromSheet(false, false);
       playSoftChime(622.25);
     } else if (id === 'mail') {
       sceneCtrl.setCameraPreset('mail');
       selectedDrawer = 'lauren';
       renderDrawer();
+      syncLoftFromSheet(false, false);
       playSoftChime(659.25);
     } else if (id === 'vinyl') {
       toggleLofiMusic();
@@ -1007,14 +1218,21 @@ thoughtAnchor.addEventListener('click', () => {
   selectedDrawer = 'lauren';
   setActiveCam('lauren');
   renderDrawer();
-  syncLaurenFromSheet(false);
+  syncLoftFromSheet(false, false);
   playSoftChime(587.33);
 });
 tobyThoughtAnchor?.addEventListener('click', () => {
   selectedDrawer = 'toby';
   setActiveCam('toby');
   renderDrawer();
-  syncTobyFromSheet(false);
+  syncLoftFromSheet(false, false);
+  playSoftChime(622.25);
+});
+document.getElementById('hud-sheet-pill')?.addEventListener('click', () => {
+  selectedDrawer = 'toby';
+  setActiveCam('toby');
+  renderDrawer();
+  syncLoftFromSheet(true, false);
   playSoftChime(622.25);
 });
 
@@ -1031,10 +1249,10 @@ window.addEventListener('message', (event) => {
     }
   }
   if (event.data?.type === 'TOBY_SHEET_UPDATED') {
-    if (event.data?.payload && Array.isArray(event.data.payload.jobs)) {
-      applyLiveTobyQueueData(event.data.payload);
+    if (event.data?.payload?.snapshot) {
+      applyUnifiedLoftSnapshot(event.data.payload.snapshot);
     } else {
-      syncTobyFromSheet(false);
+      syncLoftFromSheet(true, false);
     }
   }
 });
@@ -1045,13 +1263,11 @@ window.addEventListener('toby-extension-ready', () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    syncTobyFromSheet(false);
-    syncLaurenFromSheet(false);
+    syncLoftFromSheet(false, false);
   }
 });
 window.addEventListener('focus', () => {
-  syncTobyFromSheet(false);
-  syncLaurenFromSheet(false);
+  syncLoftFromSheet(false, false);
 });
 
 document.querySelectorAll('[data-mood]').forEach((btn) => {
@@ -1085,9 +1301,22 @@ document.getElementById('sound-btn').addEventListener('click', (e) => {
 
 document.getElementById('inspect-btn').addEventListener('click', () => {
   selectedDrawer = selectedDrawer === 'lauren' ? null : 'lauren';
-  if (selectedDrawer === 'lauren') setActiveCam('lauren');
+  if (selectedDrawer === 'lauren') {
+    setActiveCam('lauren');
+    syncLoftFromSheet(false, false);
+  }
   renderDrawer();
   playSoftChime(587.33);
+});
+
+document.getElementById('inspect-toby-btn')?.addEventListener('click', () => {
+  selectedDrawer = selectedDrawer === 'toby' ? null : 'toby';
+  if (selectedDrawer === 'toby') {
+    setActiveCam('toby');
+    syncLoftFromSheet(false, false);
+  }
+  renderDrawer();
+  playSoftChime(622.25);
 });
 
 document.getElementById('run-lauren-btn').addEventListener('click', () => {
@@ -1095,7 +1324,6 @@ document.getElementById('run-lauren-btn').addEventListener('click', () => {
 });
 
 async function checkLocalBridge() {
-  // On GitHub Pages, go straight to Render cloud (skip 404 self-check & blocked localhost probes on work networks)
   const candidates = IS_GITHUB_PAGES
     ? ['https://jobagent-inj9.onrender.com']
     : ['.', 'https://jobagent-inj9.onrender.com', 'http://localhost:5173', 'http://127.0.0.1:5173'];
@@ -1111,7 +1339,7 @@ async function checkLocalBridge() {
         const st = info.lauren || {};
         liveRunActive = Boolean(st.running);
         updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
-        if (selectedDrawer === 'lauren') renderDrawer();
+        if (selectedDrawer) renderDrawer();
         return;
       }
     } catch {
@@ -1124,8 +1352,10 @@ async function checkLocalBridge() {
   updateRunButtonUI(false);
 }
 
-// Load & poll live telemetry JSON
+// Lightweight live telemetry polling — ONLY polls /api/lauren/status + /state/agents.json while a run is active!
+// When idle, unified /api/loft/sync handles everything every 30s (zero Render memory/request bloat).
 async function pollTelemetry() {
+  if (!liveRunActive) return;
   try {
     if (localBridgeAvailable) {
       const sRes = await fetch(`${bridgeBaseUrl}/api/lauren/status?t=${Date.now()}`);
@@ -1133,18 +1363,13 @@ async function pollTelemetry() {
         const st = await sRes.json();
         const wasRunning = liveRunActive;
         liveRunActive = Boolean(st.running);
-        if (liveRunActive && demoState) {
-          demoState = null;
-          idleActivityOverride = null;
-        }
         updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
         if (wasRunning && !liveRunActive) {
           if (st.last_exit_code === 0) {
             celebrateHoldUntil = Date.now() + 18000;
             showToast('🎉 Lauren finished! Check your inbox & Live Sheet Tracker.', 6000);
             playSoftChime(783.99);
-            syncTobyFromSheet(false);
-            syncLaurenFromSheet(false);
+            syncLoftFromSheet(true, false);
           } else if (st.last_error) {
             showToast(`⚠️ Lauren hit a snag: ${st.last_error}`, 7000);
           }
@@ -1157,46 +1382,35 @@ async function pollTelemetry() {
     const data = await res.json();
     if (data?.agents?.lauren) {
       const incoming = data.agents.lauren;
-      if (laurenLiveSynced) {
-        // Keep live Sheet metrics & recent_jobs while still syncing live working animation & thought bubble
-        lauren = {
-          ...incoming,
-          last_run_date: lauren.last_run_date,
-          metrics: lauren.metrics,
-          recent_jobs: lauren.recent_jobs,
-        };
-      } else {
-        lauren = incoming;
-      }
-      sceneCtrl.updateJobsCount(lauren.metrics?.jobs_today ?? 15);
+      lauren.state = incoming.state || lauren.state;
+      lauren.thought_bubble = incoming.thought_bubble || lauren.thought_bubble;
+      lauren.updated_at = incoming.updated_at;
       syncThoughtBubble();
-      if (selectedDrawer === 'lauren') renderDrawer();
-    }
-    if (data?.agents?.toby && !tobyLiveSynced && Date.now() > tobyLocalStateHoldUntil) {
-      toby = data.agents.toby;
-      if (toby.state && toby.state !== 'idle') tobyIdleOverride = null;
-      sceneCtrl.updateTobyQueueCount(toby.metrics?.queue_count ?? (toby.queue_preview?.length || 0));
-      syncTobyThoughtBubble();
-      if (selectedDrawer === 'toby') renderDrawer();
     }
   } catch {
-    // Fallback already active
+    // Transient network error during run
   }
 }
 
 applyMood(getAutoEasternMood(), false);
 updateCountdown();
 setInterval(updateCountdown, 1000);
+updateHudLiveBadges();
 syncThoughtBubble();
 syncTobyThoughtBubble();
-// Fire live Sheet syncs immediately in parallel for both Toby and Lauren
-syncTobyFromSheet(false);
-syncLaurenFromSheet(false);
-checkLocalBridge().then(() => {
-  pollTelemetry();
-  syncTobyFromSheet(false);
-  syncLaurenFromSheet(false);
-});
-setInterval(pollTelemetry, 2500);
-setInterval(() => syncTobyFromSheet(false), 15000);
-setInterval(() => syncLaurenFromSheet(false), 30000);
+
+// Immediately sync BOTH Lauren & Toby from Live Google Sheet on load (with automatic retry if Render is waking)
+async function initialBootSync() {
+  const ok = await syncLoftFromSheet(false, false);
+  if (!ok) {
+    // Render free tier cold start (~20-40s): retry smoothly until synced
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 7000));
+      if (await syncLoftFromSheet(false, false)) break;
+    }
+  }
+}
+initialBootSync();
+checkLocalBridge();
+setInterval(pollTelemetry, 3000);
+setInterval(() => syncLoftFromSheet(false, false), 30000);

@@ -9,7 +9,8 @@ You MUST follow these non-negotiable constraints on every change:
    - **NEVER** run `lauren_cloud.py` in-process inside `loft_server.py` — always run Lauren in **two sequential isolated subprocesses** (`LAUREN_PHASE=tailor` exits completely so Linux reclaims 100% of `google-genai` + ATS RAM before `LAUREN_PHASE=deliver` starts WeasyPrint).
    - **NEVER** spawn parallel WeasyPrint/PDF worker processes on Render (`max_workers=1`, render sequentially).
    - Keep ATS board fetch concurrency on Render at **`max_workers <= 2`** (`scripts/ats_sources.py`), and explicitly `del` large intermediate lists (`fetched`, `candidates`, `research_map`, `tailored_map`) + `gc.collect()` between stages.
-   - Keep `loft_server.py` lightweight (< 40 MB idle RSS) with zero heavy global caches or in-memory PDF stores.
+   - **NEVER** call `googleapiclient.discovery.build()` inside the long-lived `loft_server.py` process (each `discovery.build(..., cache_discovery=False)` leaks ~15–25 MB of Discovery schema + httplib2 objects per call and will OOM-kill Render in minutes). Always use the single cached OAuth2 Service Account bearer token (`_get_google_bearer_token()`) + Python's built-in `urllib.request` REST calls.
+   - Keep `loft_server.py` lightweight (< 50 MB steady-state RSS, verified via `/api/health` `server_rss_mb`) with a unified TTL-cached `/api/loft/sync` endpoint and zero heavy global caches.
 
 2. **Ephemeral Disk (Wiped on Every Sleep / Redeploy):**
    - **NEVER** rely on Render's local `/app/output/` filesystem for permanent storage of PDFs, state, or seen-job history.

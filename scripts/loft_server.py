@@ -1,15 +1,14 @@
 """
-Nitin's Cozy Agent Loft — Unified Cloud (Render) & Local 3D Workspace Server.
+Nitin's Cozy Agent Loft — Zero-Leak Cloud (Render Free Tier) & Local 3D Workspace Server.
 
-Serves office/ AND exposes live API endpoints so clicking "▶ Run Lauren Now" in the 3D loft
-actually starts Lauren's full workflow, animates her live through every stage, updates your
-Google Drive + Live Sheet Tracker, and emails your Gmail digest!
-
-Runtime modes (auto-detected):
-  - Cloud / Render mode (when GEMINI_API_KEY is set or running on Render with PORT):
-      Runs `scripts/lauren_cloud.py` directly inside the server process.
-  - Local Antigravity mode (on Nitin's Windows PC without GEMINI_API_KEY):
-      Spawns `agentapi new-conversation` for Lauren.
+Key Render Free Tier (512 MB RAM) guarantees:
+  - ZERO `googleapiclient.discovery.build()` calls in this long-lived server process
+    (discovery.build leaks ~15-25 MB per call). All Google Sheets & Drive calls use a single
+    cached OAuth2 Service Account bearer token + Python's built-in `urllib.request`.
+  - Unified `GET /api/loft/sync` with a 5-second TTL cache serves BOTH Lauren & Toby from
+    one tiny Sheets REST call, keeping idle & steady-state RSS at ~30-45 MB (<10% of 512 MB).
+  - Lauren runs in two sequential isolated subprocesses (`tailor` -> exit -> `deliver`).
+  - Toby AI Smart Fill calls Gemini Interactions REST API directly via `urllib.request`.
 
 Usage:
   Render: python scripts/loft_server.py
@@ -21,26 +20,29 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import functools
+import gc
 import json
 import os
 import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
 OFFICE_DIR = ROOT_DIR / "office"
 LOG_FILE = ROOT_DIR / "output" / "last_ondemand_run.log"
+DEFAULT_SHEET_ID = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
 
-# When launched silently via pythonw.exe on Windows, sys.stdout/sys.stderr are None,
-# which causes BaseHTTPRequestHandler.log_message() to crash on the first request.
+# When launched silently via pythonw.exe on Windows, sys.stdout/sys.stderr are None.
 if sys.stdout is None or sys.stderr is None:
     _bridge_log = ROOT_DIR / "output" / "loft_bridge.log"
     _bridge_log.parent.mkdir(parents=True, exist_ok=True)
@@ -55,14 +57,368 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from ats_sources import normalize_url  # noqa: E402
 from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
-from toby import _drive_id_from_url, load_apply_queue, load_apply_queue_with_stats  # noqa: E402
+from toby import _drive_id_from_url, _extract_url, load_apply_queue_with_stats  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Zero-leak Process Memory Telemetry & Cached Google Service Account Bearer Token
+# ---------------------------------------------------------------------------
+def _get_process_rss_mb() -> float:
+    """Return current process RSS in MB on Linux (0.0 on Windows)."""
+    try:
+        status = Path("/proc/self/status").read_text(encoding="utf-8")
+        for line in status.splitlines():
+            if line.startswith("VmRSS:"):
+                kb = int(line.split()[1])
+                return round(kb / 1024.0, 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+_GOOGLE_CRED_LOCK = threading.Lock()
+_GOOGLE_CREDS: Any = None
+_GOOGLE_REQ: Any = None
+
+
+def _get_google_bearer_token() -> str | None:
+    """
+    Maintain ONE cached google.oauth2 Service Account Credentials instance and refresh its
+    bearer token only when expired (~once/hour). Uses ~0 MB per request vs ~20 MB leaked
+    by googleapiclient.discovery.build().
+    """
+    global _GOOGLE_CREDS, _GOOGLE_REQ
+    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not sa_raw:
+        return None
+    with _GOOGLE_CRED_LOCK:
+        try:
+            if _GOOGLE_CREDS is None:
+                from google.auth.transport.requests import Request
+                from google.oauth2 import service_account
+
+                sa_info = json.loads(sa_raw)
+                _GOOGLE_CREDS = service_account.Credentials.from_service_account_info(
+                    sa_info,
+                    scopes=[
+                        "https://www.googleapis.com/auth/spreadsheets",
+                        "https://www.googleapis.com/auth/drive.readonly",
+                    ],
+                )
+                _GOOGLE_REQ = Request()
+            if not _GOOGLE_CREDS.valid or not _GOOGLE_CREDS.token:
+                _GOOGLE_CREDS.refresh(_GOOGLE_REQ)
+            return str(_GOOGLE_CREDS.token)
+        except Exception:
+            return None
+
+
+def _google_rest_json(url: str, method: str = "GET", body: dict | None = None, timeout: int = 18) -> dict | None:
+    token = _get_google_bearer_token()
+    if not token:
+        return None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "User-Agent": "CozyLoft-ZeroLeak/2.0",
+    }
+    data = None
+    if body is not None:
+        headers["Content-Type"] = "application/json; charset=utf-8"
+        data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _download_drive_pdf(file_id: str) -> tuple[bytes | None, str]:
+    """Download a tailored PDF + its exact Drive filename via zero-leak Drive REST API."""
+    if not file_id:
+        return None, ""
+    token = _get_google_bearer_token()
+    if not token:
+        return None, ""
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "CozyLoft-PDF/2.0"}
+    try:
+        meta_url = f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(file_id)}?fields=name"
+        meta = _google_rest_json(meta_url, method="GET", timeout=15) or {}
+        filename = str(meta.get("name") or "").strip()
+
+        media_url = f"https://www.googleapis.com/drive/v3/files/{urllib.parse.quote(file_id)}?alt=media"
+        req = urllib.request.Request(media_url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            data = resp.read()
+        return data, filename
+    except Exception:
+        return None, ""
+
+
+# ---------------------------------------------------------------------------
+# Unified Live Sheet Snapshot (5-second TTL cache — serves BOTH Lauren & Toby!)
+# ---------------------------------------------------------------------------
+_SHEET_CACHE_LOCK = threading.Lock()
+_SHEET_CACHE_TS: float = 0.0
+_SHEET_CACHE_DATA: dict | None = None
+_SHEET_CACHE_TTL_SEC: float = 5.0
+
+
+def _invalidate_sheet_cache() -> None:
+    global _SHEET_CACHE_TS, _SHEET_CACHE_DATA
+    with _SHEET_CACHE_LOCK:
+        _SHEET_CACHE_TS = 0.0
+        _SHEET_CACHE_DATA = None
+
+
+def _parse_sheet_date(raw_val: Any) -> str:
+    if isinstance(raw_val, (int, float)) or (
+        isinstance(raw_val, str) and raw_val.strip().isdigit() and int(raw_val.strip()) > 30000
+    ):
+        try:
+            return (dt.date(1899, 12, 30) + dt.timedelta(days=int(float(raw_val)))).isoformat()
+        except Exception:
+            pass
+    return str(raw_val or "").strip()
+
+
+def _parse_ats_pct(raw_val: Any) -> int | None:
+    s = str(raw_val or "").strip().replace("%", "")
+    if not s:
+        return None
+    try:
+        v = float(s)
+        return round(v * 100) if 0 < v <= 1 else round(v)
+    except Exception:
+        return None
+
+
+def _build_snapshot_from_rows(raw_rows: list[list[Any]], source: str) -> dict:
+    all_jobs: list[dict[str, Any]] = []
+    unticked_jobs: list[dict[str, Any]] = []
+    applied_jobs: list[dict[str, Any]] = []
+    skipped_jobs: list[dict[str, Any]] = []
+
+    for idx, r in enumerate(raw_rows, start=2):
+        if len(r) < 5:
+            continue
+        company = str(r[3] if len(r) > 3 else "").strip()
+        title = str(r[4] if len(r) > 4 else "").strip()
+        if not company and not title:
+            continue
+
+        applied_raw = str(r[0] if len(r) > 0 else "").strip().upper()
+        status = str(r[1] if len(r) > 1 else "To Apply").strip() or "To Apply"
+        date_found = _parse_sheet_date(r[2] if len(r) > 2 else "")
+        url = _extract_url(r[15] if len(r) > 15 else "") or _extract_url(r[5] if len(r) > 5 else "")
+        res_url = _extract_url(r[6] if len(r) > 6 else "")
+        cl_url = _extract_url(r[7] if len(r) > 7 else "")
+        score = r[8] if len(r) > 8 else ""
+        tier = str(r[9] if len(r) > 9 else "Strong Fit").strip()
+        ats_num = _parse_ats_pct(r[10] if len(r) > 10 else "")
+        track = str(r[11] if len(r) > 11 else "").strip()
+        loc = str(r[12] if len(r) > 12 else "").strip()
+        h1b = str(r[13] if len(r) > 13 else "").strip()
+        last_email = str(r[14] if len(r) > 14 else "").strip()
+        nc_local = any(k in loc.lower() for k in ("raleigh", "durham", "cary", "charlotte", "north carolina", ", nc"))
+
+        st_low = status.lower()
+        is_skipped = st_low in ("skipped", "skip", "not interested", "passed", "pass", "archived", "closed")
+        is_applied = (not is_skipped) and (
+            applied_raw in ("TRUE", "YES", "1", "CHECKED")
+            or st_low in ("applied", "assessment", "interview", "offer", "rejected", "withdrawn")
+        )
+        bucket = "skipped" if is_skipped else ("applied" if is_applied else "to_apply")
+
+        item = {
+            "row": idx,
+            "date_found": date_found,
+            "status": status,
+            "bucket": bucket,
+            "applied": is_applied,
+            "company": company,
+            "title": title,
+            "url": url,
+            "resume_url": res_url,
+            "cover_letter_url": cl_url,
+            "resume_drive_url": res_url,
+            "cover_letter_drive_url": cl_url,
+            "match_score": score,
+            "tier": tier,
+            "ats_match_pct": ats_num,
+            "track": track,
+            "location": loc,
+            "h1b_note": h1b,
+            "last_email": last_email,
+            "nc_local": nc_local,
+        }
+        all_jobs.append(item)
+        if bucket == "skipped":
+            skipped_jobs.append(item)
+        elif bucket == "applied":
+            applied_jobs.append(item)
+        else:
+            unticked_jobs.append(item)
+
+    dates = sorted({j["date_found"] for j in all_jobs if j["date_found"]}, reverse=True)
+    latest_date = dates[0] if dates else dt.date.today().isoformat()
+    latest_jobs = [j for j in all_jobs if j["date_found"] == latest_date] if dates else all_jobs[-15:]
+
+    bullseye = sum(1 for j in latest_jobs if "bullseye" in (j.get("tier") or "").lower())
+    ats_vals = [j["ats_match_pct"] for j in latest_jobs if isinstance(j.get("ats_match_pct"), int)]
+    avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 0
+
+    return {
+        "ok": True,
+        "source": source,
+        "synced_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "server_rss_mb": _get_process_rss_mb(),
+        "lauren": {
+            "last_run_date": latest_date,
+            "dates": dates,
+            "metrics": {
+                "jobs_today": len(latest_jobs),
+                "pdfs_today": len(latest_jobs) * 2,
+                "bullseye_count": bullseye,
+                "avg_ats_pct": avg_ats,
+                "total_tracked": len(all_jobs),
+            },
+            "recent_jobs": latest_jobs,
+            "all_jobs": list(reversed(all_jobs))[:120],
+        },
+        "toby": {
+            "count": len(unticked_jobs),
+            "applied_count": len(applied_jobs),
+            "skipped_count": len(skipped_jobs),
+            "total_count": len(all_jobs),
+            "jobs": unticked_jobs[:100],
+            "applied_jobs": list(reversed(applied_jobs))[:60],
+            "skipped_jobs": list(reversed(skipped_jobs))[:60],
+        },
+    }
+
+
+def _get_live_sheet_snapshot(force: bool = False) -> dict:
+    """Fetch unified Lauren + Toby Sheet state via zero-leak REST API with 5s TTL cache."""
+    global _SHEET_CACHE_TS, _SHEET_CACHE_DATA
+    now = time.monotonic()
+    if not force:
+        with _SHEET_CACHE_LOCK:
+            if _SHEET_CACHE_DATA is not None and (now - _SHEET_CACHE_TS) < _SHEET_CACHE_TTL_SEC:
+                snap = dict(_SHEET_CACHE_DATA)
+                snap["server_rss_mb"] = _get_process_rss_mb()
+                return snap
+
+    sheet_id = os.environ.get("TRACKER_SHEET_ID", DEFAULT_SHEET_ID)
+    api_url = (
+        f"https://sheets.googleapis.com/v4/spreadsheets/{urllib.parse.quote(sheet_id)}"
+        "/values/Applications!A2:P1000?valueRenderOption=FORMULA"
+    )
+    try:
+        resp = _google_rest_json(api_url, method="GET", timeout=18)
+        if resp is not None:
+            snap = _build_snapshot_from_rows(resp.get("values") or [], source="google_sheets_rest")
+            with _SHEET_CACHE_LOCK:
+                _SHEET_CACHE_TS = time.monotonic()
+                _SHEET_CACHE_DATA = snap
+            return snap
+    except Exception as exc:
+        # Return cached snapshot if temporarily unreachable, else local fallback
+        with _SHEET_CACHE_LOCK:
+            if _SHEET_CACHE_DATA is not None:
+                return dict(_SHEET_CACHE_DATA)
+        err_msg = str(exc)[:180]
+    else:
+        err_msg = "GOOGLE_SERVICE_ACCOUNT_JSON not configured"
+
+    # Local fallback (e.g., running locally on Windows without Service Account env var)
+    source, jobs, applied_c, total_c = load_apply_queue_with_stats()
+    return {
+        "ok": True,
+        "source": source,
+        "warning": err_msg,
+        "synced_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "server_rss_mb": _get_process_rss_mb(),
+        "lauren": {
+            "last_run_date": dt.date.today().isoformat(),
+            "dates": [],
+            "metrics": {
+                "jobs_today": len(jobs),
+                "pdfs_today": len(jobs) * 2,
+                "bullseye_count": sum(1 for j in jobs if "bullseye" in (j.get("tier") or "").lower()),
+                "avg_ats_pct": 0,
+                "total_tracked": total_c,
+            },
+            "recent_jobs": jobs[:25],
+            "all_jobs": jobs[:60],
+        },
+        "toby": {
+            "count": len(jobs),
+            "applied_count": applied_c,
+            "skipped_count": 0,
+            "total_count": total_c,
+            "jobs": jobs[:60],
+            "applied_jobs": [],
+            "skipped_jobs": [],
+        },
+    }
+
+
+def _update_sheet_range(range_a1: str, values: list[list[Any]]) -> bool:
+    """Update a Google Sheet range via zero-leak Sheets REST API and invalidate cache."""
+    sheet_id = os.environ.get("TRACKER_SHEET_ID", DEFAULT_SHEET_ID)
+    url = (
+        f"https://sheets.googleapis.com/v4/spreadsheets/{urllib.parse.quote(sheet_id)}"
+        f"/values/{urllib.parse.quote(range_a1, safe='!:')}?valueInputOption=USER_ENTERED"
+    )
+    try:
+        res = _google_rest_json(url, method="PUT", body={"values": values}, timeout=18)
+        _invalidate_sheet_cache()
+        return res is not None
+    except Exception:
+        return False
+
+
+def _mark_sheet_row_applied(row_num: int) -> bool:
+    today = dt.date.today().isoformat()
+    ok1 = _update_sheet_range(f"Applications!A{row_num}:B{row_num}", [[True, "Applied"]])
+    _update_sheet_range(f"Applications!O{row_num}", [[f"Applied via Toby on {today}"]])
+    return ok1
+
+
+def _skip_sheet_row(row_num: int) -> bool:
+    return _update_sheet_range(f"Applications!A{row_num}:B{row_num}", [[False, "Skipped"]])
+
+
+def _restore_sheet_row(row_num: int) -> bool:
+    return _update_sheet_range(f"Applications!A{row_num}:B{row_num}", [[False, "To Apply"]])
+
+
+# ---------------------------------------------------------------------------
+# Toby AI-First Multimodal Smart Fill (Direct Interactions REST — 0 MB SDK RAM)
+# ---------------------------------------------------------------------------
+_CANDIDATE_CONTEXT_CACHE: str | None = None
+
+
+def _get_candidate_ai_context() -> str:
+    global _CANDIDATE_CONTEXT_CACHE
+    if _CANDIDATE_CONTEXT_CACHE is not None:
+        return _CANDIDATE_CONTEXT_CACHE
+    parts: list[str] = []
+    prof = ROOT_DIR / "toby" / "profile.yaml"
+    if prof.exists():
+        parts.append("PROFILE:\n" + prof.read_text(encoding="utf-8"))
+    resume = ROOT_DIR / "profile" / "base_resume.md"
+    if resume.exists():
+        parts.append("RESUME FACTS (strictly factual, never invent anything outside this):\n" + resume.read_text(encoding="utf-8")[:4500])
+    _CANDIDATE_CONTEXT_CACHE = "\n\n".join(parts)
+    return _CANDIDATE_CONTEXT_CACHE
 
 
 def _toby_smart_fill_gemini(payload: dict) -> dict:
     """
-    Lightweight multimodal Smart Fill using Gemini 2.5 Flash over pure urllib.request
-    (0 MB extra SDK RAM on Render Free Tier!). Inspects both the visible viewport screenshot
-    and the structured list of unfilled DOM fields to return exact fill actions.
+    AI-First Multimodal Form Filler using Gemini Interactions REST API over built-in urllib.request
+    (0 MB extra SDK RAM on Render Free Tier!). Inspects BOTH the visible viewport screenshot AND
+    the rich structured DOM field map (labels, section headers, types, options, required flags)
+    to fill every field accurately across Greenhouse, Ashby, Lever, SmartRecruiters, and Workday.
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -72,34 +428,38 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     if not fields:
         return {"ok": True, "actions": []}
 
-    profile_path = ROOT_DIR / "toby" / "profile.yaml"
-    profile_txt = profile_path.read_text(encoding="utf-8") if profile_path.exists() else ""
     job = payload.get("job") or {}
     page_url = str(payload.get("page_url") or "")
     page_title = str(payload.get("page_title") or "")
+    has_country_dropdown = bool(payload.get("has_country_dropdown"))
 
     prompt = (
-        "You are Toby, an expert job application form-filling assistant for Nitin Jeremiah Vedanand.\n"
-        "You are looking at a screenshot of a live job application form AND a JSON list of currently UNFILLED visible fields.\n"
-        "Use BOTH the visual layout in the screenshot and the field metadata to decide what to fill for each field.\n\n"
-        "STRICT RULES:\n"
-        "1. NEVER fabricate employers, degrees, certifications, or metrics. Use ONLY facts from Candidate Profile below.\n"
-        "2. NEVER fill passwords, OTP codes, SSN, bank details, or CAPTCHA fields — omit them.\n"
-        "3. NEVER include a Submit button action.\n"
-        "4. If a phone field has a separate Country code dropdown next to it, put '984-382-9995' (no +1) in Phone and select 'United States' in Country. Otherwise put '+1 9843829995'.\n"
-        "5. For any website / portfolio / personal link field, use 'https://nitinjv.me/'.\n"
-        "6. For work authorization: legally authorized in US = Yes; require sponsorship (H-1B/visa now or future) = Yes; willing to relocate / hybrid / onsite = Yes.\n"
-        "7. For EEO / voluntary self-id: Gender = Male / Man, Hispanic/Latino = No, Race = South Asian or Asian, Veteran = Not a protected veteran, Disability = No.\n"
-        "8. For 'Previously worked at <Company>?' or 'Have relatives at <Company>?' = No.\n"
-        "9. For 'How did you hear about us?' = Company Website / Careers Page / Job Board / LinkedIn.\n"
-        "10. For dropdowns/radios/button-groups that provide an 'options' list, pick the EXACT option text from 'options' that best matches.\n"
-        "11. For searchable comboboxes with no pre-listed options, set action='select', value='<target option text>', and search='<short search text to type>'.\n"
-        "12. Skip truly open-ended essay questions (like 'Why do you want to work here?' > 1 sentence) unless it's a short factual field (like expected graduation 'May 2027', GPA '3.9', notice period 'Immediate / May 2027', years of experience '2').\n\n"
-        f"CURRENT JOB: {job.get('company', '')} — {job.get('title', '')} ({page_title} | {page_url})\n\n"
-        f"CANDIDATE PROFILE:\n{profile_txt}\n\n"
-        f"UNFILLED FIELDS JSON:\n{json.dumps(fields[:45], ensure_ascii=False)}\n\n"
-        "Return ONLY JSON matching this schema:\n"
-        '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional string for searchable combobox"}]}'
+        "You are Toby, Nitin Jeremiah Vedanand's AI Application Copilot.\n"
+        "You are given BOTH a live screenshot of a job application page AND a structured JSON map of all visible form fields.\n"
+        "Analyze BOTH the visual layout (what fields sit next to each other, section headings, checkboxes, dropdowns) AND the JSON field metadata, then output exact fill actions.\n\n"
+        "NON-NEGOTIABLE RULES:\n"
+        "1. NEVER fabricate employers, degrees, certifications, dates, or metrics. Use ONLY facts from Candidate Context.\n"
+        "2. NEVER fill passwords, OTP codes, SSN, bank info, CAPTCHAs, or click Submit.\n"
+        "3. PHONE & COUNTRY RULE: "
+        + (
+            "A separate Country code dropdown IS present on this page — select 'United States' (or 'United States +1') in Country and put '984-382-9995' (NO +1) in Phone.\n"
+            if has_country_dropdown
+            else "No separate Country dropdown was detected — put '+1 9843829995' in Phone (unless the screenshot shows a +1 country flag prefix next to the phone box, in which case put '984-382-9995').\n"
+        )
+        + "4. WEBSITE / PORTFOLIO / OTHER LINK: Always use 'https://nitinjv.me/' (LinkedIn: 'https://www.linkedin.com/in/nitinjv/', GitHub: 'https://github.com/NitinJV18').\n"
+        "5. WORK AUTHORIZATION & SPONSORSHIP: Legally authorized to work in the US = 'Yes'; Require sponsorship now or in the future (H-1B / F-1 OPT/CPT) = 'Yes'; Willing to relocate / hybrid / onsite / travel = 'Yes'.\n"
+        "6. VOLUNTARY SELF-ID / EEO: Gender = 'Male' / 'Man'; Hispanic or Latino = 'No'; Race/Ethnicity = 'South Asian' (preferred) or 'Asian'; Protected Veteran = 'I am not a protected veteran' / 'No'; Disability = 'No, I do not have a disability' / 'No'.\n"
+        "7. SCREENING & COMPANY HISTORY: 'Previously worked at <Company>?', 'Former employee?', 'Relatives at <Company>?', 'Government official?' = 'No'. 'At least 18 years old?' = 'Yes'. 'How did you hear about us?' = 'Company Website' / 'Careers Page' / 'Job Board' / 'LinkedIn'.\n"
+        "8. EDUCATION & EXPERIENCE FACTS: Current school = 'North Carolina State University', Degree = 'Master of Engineering Management' (or 'Master\\'s Degree'), Major = 'Engineering Management', GPA = '3.9', Expected Graduation = 'May 2027' (Start: 'August 2025'). Undergrad = 'Vellore Institute of Technology', B.Tech CS & Business Systems (2018-2022). Prior employer = 'Amdocs' (~2 years experience, 2022-2024). Current location = 'Raleigh, NC' (Zip '27606').\n"
+        "9. CONSENT / PRIVACY / ACKNOWLEDGMENT CHECKBOXES: If a required checkbox is simply acknowledging privacy policy, truthful application, or AI/data processing consent, set action='check'. Skip optional marketing/SMS opt-in checkboxes.\n"
+        "10. OPTIONS MATCHING: Whenever a field provides an 'options' list, choose the EXACT string from 'options'. For searchable comboboxes without pre-listed options, set action='select', value='<target text>', and search='<short query like United States, Raleigh, NC, or North Carolina State University>'.\n"
+        "11. SHORT ANSWERS vs LONG ESSAYS: Fill factual short-answer fields (graduation date, years of experience '2', start date 'May 2027', notice period 'Immediate / Flexible', desired location 'Raleigh, NC / Open to Relocate', pronouns 'He/Him'). For open-ended multi-sentence essay prompts (like 'Why do you want to work here?'), you may write a crisp, natural, 2-sentence truthful answer grounded in Nitin's MEM + Amdocs + portfolio background — with ZERO em-dashes or hyphens as punctuation. Skip salary expectation ONLY if optional; if required and numeric, leave it in 'needs_user' so Nitin reviews it.\n"
+        "12. Also return a 'needs_user' array of field IDs that genuinely require Nitin's manual input (e.g. required salary, referral name, portfolio file, CAPTCHA).\n\n"
+        f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n\n"
+        f"{_get_candidate_ai_context()}\n\n"
+        f"VISIBLE FORM FIELDS JSON:\n{json.dumps(fields[:60], ensure_ascii=False)}\n\n"
+        "Return ONLY valid JSON matching this exact schema (no prose outside JSON):\n"
+        '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional search query for combobox"}], "needs_user": ["tf_9"]}'
     )
 
     inputs: list[dict] = [{"type": "text", "text": prompt}]
@@ -111,14 +471,10 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
 
     model = os.environ.get("TOBY_VISION_MODEL", os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")).strip() or "gemini-4-hydrogen"
     endpoint = "https://generativelanguage.googleapis.com/v1beta/interactions"
-    req_body = {
-        "model": model,
-        "input": inputs,
-    }
     try:
         req = urllib.request.Request(
             endpoint,
-            data=json.dumps(req_body).encode("utf-8"),
+            data=json.dumps({"model": model, "input": inputs}).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
                 "x-goog-api-key": api_key,
@@ -126,7 +482,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=35) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         text_chunks: list[str] = []
 
@@ -146,17 +502,19 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         _collect_text(raw)
         text = "\n".join(text_chunks).strip()
         if not text:
-            return {"ok": False, "error": f"Empty text in response steps={str(raw.get('steps'))[:240]}"}
-        # Extract JSON object even if wrapped in markdown fences or prose
+            return {"ok": False, "error": f"Empty text in Gemini response steps={str(raw.get('steps'))[:220]}"}
         s_idx = text.find("{")
         e_idx = text.rfind("}")
         if s_idx != -1 and e_idx > s_idx:
             text = text[s_idx : e_idx + 1]
         parsed = json.loads(text)
         actions = parsed.get("actions") if isinstance(parsed, dict) else []
+        needs_user = parsed.get("needs_user") if isinstance(parsed, dict) else []
         if not isinstance(actions, list):
             actions = []
-        return {"ok": True, "model": model, "actions": actions}
+        if not isinstance(needs_user, list):
+            needs_user = []
+        return {"ok": True, "model": model, "actions": actions, "needs_user": needs_user}
     except urllib.error.HTTPError as exc:
         err_body = ""
         try:
@@ -168,158 +526,13 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         return {"ok": False, "error": str(exc)[:260]}
 
 
-def _load_lauren_sheet_summary() -> dict:
-    """Read live Google Sheet Applications!A2:P1000 and compute Lauren's latest batch metrics + jobs."""
-    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not sa_raw:
-        return {"ok": False, "error": "GOOGLE_SERVICE_ACCOUNT_JSON not configured"}
-    try:
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-        from toby import _extract_url
-
-        sa_info = json.loads(sa_raw)
-        creds = service_account.Credentials.from_service_account_info(
-            sa_info,
-            scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"],
-        )
-        sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
-        sheet_id = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
-        resp = sheets.spreadsheets().values().get(
-            spreadsheetId=sheet_id,
-            range="Applications!A2:P1000",
-            valueRenderOption="FORMULA",
-        ).execute()
-        raw_rows = resp.get("values") or []
-
-        parsed_rows: list[dict] = []
-        for idx, r in enumerate(raw_rows, start=2):
-            if len(r) < 5:
-                continue
-            company = str(r[3] if len(r) > 3 else "").strip()
-            title = str(r[4] if len(r) > 4 else "").strip()
-            if not company and not title:
-                continue
-            date_raw = r[2] if len(r) > 2 else ""
-            if isinstance(date_raw, (int, float)) or (isinstance(date_raw, str) and date_raw.strip().isdigit() and int(date_raw.strip()) > 30000):
-                date_found = (dt.date(1899, 12, 30) + dt.timedelta(days=int(float(date_raw)))).isoformat()
-            else:
-                date_found = str(date_raw).strip()
-            status = str(r[1] if len(r) > 1 else "To Apply").strip()
-            url = _extract_url(r[15] if len(r) > 15 else "") or _extract_url(r[5] if len(r) > 5 else "")
-            res_url = _extract_url(r[6] if len(r) > 6 else "")
-            cl_url = _extract_url(r[7] if len(r) > 7 else "")
-            score = r[8] if len(r) > 8 else ""
-            tier = str(r[9] if len(r) > 9 else "Strong Fit").strip()
-            ats_raw = str(r[10] if len(r) > 10 else "").strip().replace("%", "")
-            ats_num: int | None = None
-            try:
-                v = float(ats_raw)
-                ats_num = round(v * 100) if 0 < v <= 1 else round(v)
-            except Exception:
-                ats_num = None
-            loc = str(r[12] if len(r) > 12 else "").strip()
-            nc_local = any(k in loc.lower() for k in ("raleigh", "durham", "cary", "charlotte", "north carolina", ", nc"))
-            parsed_rows.append({
-                "row": idx,
-                "date_found": date_found,
-                "status": status,
-                "company": company,
-                "title": title,
-                "url": url,
-                "resume_drive_url": res_url,
-                "cover_letter_drive_url": cl_url,
-                "match_score": score,
-                "tier": tier,
-                "ats_match_pct": ats_num,
-                "location": loc,
-                "nc_local": nc_local,
-            })
-
-        dates = sorted({r["date_found"] for r in parsed_rows if r["date_found"]})
-        latest_date = dates[-1] if dates else dt.date.today().isoformat()
-        latest_jobs = [r for r in parsed_rows if r["date_found"] == latest_date]
-        if not latest_jobs:
-            latest_jobs = parsed_rows[-15:]
-
-        bullseye = sum(1 for j in latest_jobs if "bullseye" in (j.get("tier") or "").lower())
-        ats_vals = [j["ats_match_pct"] for j in latest_jobs if isinstance(j.get("ats_match_pct"), int)]
-        avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 0
-
-        return {
-            "ok": True,
-            "last_run_date": latest_date,
-            "metrics": {
-                "jobs_today": len(latest_jobs),
-                "pdfs_today": len(latest_jobs) * 2,
-                "bullseye_count": bullseye,
-                "avg_ats_pct": avg_ats,
-                "total_tracked": len(parsed_rows),
-            },
-            "recent_jobs": latest_jobs,
-        }
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)[:220]}
-
-
-def _skip_sheet_row(row_num: int) -> bool:
-    """Set Applications!B{row_num} = 'Skipped' directly via Service Account."""
-    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not sa_raw or not row_num:
-        return False
-    try:
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-
-        sa_info = json.loads(sa_raw)
-        creds = service_account.Credentials.from_service_account_info(
-            sa_info,
-            scopes=["https://www.googleapis.com/auth/spreadsheets"],
-        )
-        sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
-        sheet_id = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
-        sheets.spreadsheets().values().update(
-            spreadsheetId=sheet_id,
-            range=f"Applications!B{row_num}",
-            valueInputOption="USER_ENTERED",
-            body={"values": [["Skipped"]]},
-        ).execute()
-        return True
-    except Exception:
-        return False
-
-
-def _download_drive_pdf(file_id: str) -> tuple[bytes | None, str]:
-    """Download a tailored PDF + its exact Drive filename via Service Account (read-only uses 0 quota!)."""
-    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not sa_raw or not file_id:
-        return None, ""
-    try:
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-
-        sa_info = json.loads(sa_raw)
-        creds = service_account.Credentials.from_service_account_info(
-            sa_info,
-            scopes=["https://www.googleapis.com/auth/drive.readonly"],
-        )
-        drive = build("drive", "v3", credentials=creds, cache_discovery=False)
-        meta = drive.files().get(fileId=file_id, fields="name").execute()
-        filename = (meta.get("name") or "").strip()
-        data = drive.files().get_media(fileId=file_id).execute()
-        return data, filename
-    except Exception:
-        return None, ""
-
+# ---------------------------------------------------------------------------
+# Lauren Run State & Isolated Two-Phase Cloud Execution
+# ---------------------------------------------------------------------------
 LAUREN_ONDEMAND_PROMPT = (
     "You are Lauren, Nitin Jeremiah Vedanand's Job Search and Application Strategist. "
     "Execute a full on-demand run right now by reading and following every step in "
-    "c:/Users/nitin/OneDrive/Desktop/JobAgent/.gemini/skills/daily-job-hunter/SKILL.md, "
-    "along with profile/preferences.yaml, profile/base_resume.md, profile/portfolio_summary.md, and profile/project_urls.json. "
-    "Fetch newly opened US jobs from the last 24 hours (with a minor preference boost for Raleigh, RTP, Charlotte, and North Carolina), "
-    "research each company, craft strictly truthful 1-page ATS resumes with unique project URLs and witty casual zero-dash cover letters, "
-    "render PDFs in parallel via render-batch, upload PDFs to Google Drive, sync the live Google Sheet tracker, "
-    "email the HTML digest and ZIP to nitinjvedanand@gmail.com, and push updated state to GitHub."
+    "c:/Users/nitin/OneDrive/Desktop/JobAgent/.gemini/skills/daily-job-hunter/SKILL.md."
 )
 
 
@@ -363,7 +576,6 @@ def find_agentapi() -> str | None:
 
 
 def detect_engine() -> tuple[str, list[str]]:
-    """Return (engine_name, missing_env_vars)."""
     has_gemini = bool(os.environ.get("GEMINI_API_KEY", "").strip())
     is_render = bool(os.environ.get("RENDER", "").strip() or os.environ.get("PORT", "").strip())
 
@@ -383,7 +595,7 @@ def detect_engine() -> tuple[str, list[str]]:
     if find_agentapi():
         return ("agentapi_local", [])
 
-    return ("unconfigured", ["GEMINI_API_KEY", "GMAIL_APP_PASSWORD"])
+    return ("unconfigured", ["GEMINI_API_KEY", "RESEND_API_KEY"])
 
 
 def _parse_trailing_json(stdout: str) -> dict | None:
@@ -401,8 +613,8 @@ def _parse_trailing_json(stdout: str) -> dict | None:
 def _run_cloud_worker(hours: int = 24) -> None:
     """
     Run Lauren in TWO sequential isolated subprocesses so peak RAM stays <250MB on 512MB Render Free:
-      Phase 1 (LAUREN_PHASE=tailor):  ATS search + Gemini scoring/research/tailoring -> exits & frees 100% RAM.
-      Phase 2 (LAUREN_PHASE=deliver): Fresh tiny Python process -> WeasyPrint PDFs + Sheet sync + Resend email.
+      Phase 1 (tailor):  ATS search + Gemini scoring/research/tailoring -> exits & frees 100% RAM.
+      Phase 2 (deliver): Fresh tiny Python process -> WeasyPrint PDFs + Sheet sync + Resend email.
     """
     try:
         env1 = os.environ.copy()
@@ -428,7 +640,7 @@ def _run_cloud_worker(hours: int = 24) -> None:
 
         state_file = (res1 or {}).get("state_file")
         if not state_file or not Path(state_file).exists():
-            # Zero new jobs found in Phase 1 (clean completion!)
+            _invalidate_sheet_cache()
             with RUN_STATE.lock:
                 RUN_STATE.last_result = res1
                 RUN_STATE.last_exit_code = 0
@@ -436,7 +648,6 @@ def _run_cloud_worker(hours: int = 24) -> None:
                 RUN_STATE.running = False
             return
 
-        # Phase 1 has completely exited -> Linux has reclaimed 100% of google-genai + ATS memory!
         env2 = os.environ.copy()
         env2["LAUREN_PHASE"] = "deliver"
         env2["LAUREN_STATE_FILE"] = str(state_file)
@@ -451,6 +662,8 @@ def _run_cloud_worker(hours: int = 24) -> None:
         res2 = _parse_trailing_json(p2.stdout)
         ok = p2.returncode == 0 and bool((res2 or {}).get("ok"))
         err_msg = "" if ok else str((res2 or {}).get("error") or (p2.stderr or p2.stdout)[-300:] or f"Phase 2 exit {p2.returncode}")
+        _invalidate_sheet_cache()
+        gc.collect()
         with RUN_STATE.lock:
             RUN_STATE.last_result = res2
             RUN_STATE.last_exit_code = 0 if ok else (p2.returncode or 1)
@@ -476,23 +689,13 @@ def _run_agentapi_worker(agentapi_path: str) -> None:
     ]
     try:
         with LOG_FILE.open("w", encoding="utf-8") as lf:
-            lf.write(f"[{dt.datetime.now().isoformat()}] Starting Lauren via {agentapi_path}\n")
-            lf.flush()
-            proc = subprocess.run(
-                cmd,
-                cwd=str(ROOT_DIR),
-                stdout=lf,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=900,
-            )
+            proc = subprocess.run(cmd, cwd=str(ROOT_DIR), stdout=lf, stderr=subprocess.STDOUT, text=True, timeout=900)
             code = proc.returncode
+        _invalidate_sheet_cache()
         with RUN_STATE.lock:
             RUN_STATE.last_exit_code = code
             RUN_STATE.last_error = "" if code == 0 else f"agentapi exited with code {code}"
             RUN_STATE.running = False
-        if code != 0:
-            emit_lauren_state("idle", "Run stopped early — check the local run log for details.", progress=1.0)
     except Exception as exc:
         with RUN_STATE.lock:
             RUN_STATE.last_exit_code = -1
@@ -501,6 +704,9 @@ def _run_agentapi_worker(agentapi_path: str) -> None:
         emit_lauren_state("idle", "Couldn't start the run — check the local log.", progress=1.0)
 
 
+# ---------------------------------------------------------------------------
+# HTTP Request Handler
+# ---------------------------------------------------------------------------
 class CozyLoftHandler(SimpleHTTPRequestHandler):
     def end_headers(self) -> None:
         origin = self.headers.get("Origin", "*")
@@ -518,12 +724,21 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         self.end_headers()
 
     def _send_json(self, code: int, payload: dict) -> None:
-        body = json.dumps(payload, indent=2).encode("utf-8")
+        body = json.dumps(payload).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _read_json_body(self, max_bytes: int = 3_500_000) -> dict | None:
+        clen = int(self.headers.get("Content-Length", "0"))
+        if clen > max_bytes:
+            return None
+        if clen <= 0:
+            return {}
+        data = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
+        return data if isinstance(data, dict) else {}
 
     def do_GET(self) -> None:
         if self.path.startswith("/pdfs/"):
@@ -541,6 +756,7 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 return
             self._send_json(404, {"error": "PDF not found"})
             return
+
         if self.path.startswith("/api/health"):
             engine, missing = detect_engine()
             is_render = bool(os.environ.get("RENDER", "").strip() or os.environ.get("PORT", "").strip())
@@ -552,45 +768,62 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 "missing_env": missing,
                 "drive_sheets_enabled": bool(os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()),
                 "github_pdf_storage": bool(os.environ.get("GITHUB_TOKEN", "").strip()),
+                "server_rss_mb": _get_process_rss_mb(),
                 "lauren": RUN_STATE.to_dict(),
             })
             return
+
+        if self.path.startswith("/api/loft/sync"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            force = (qs.get("refresh") or [""])[0] in ("1", "true", "yes")
+            snap = _get_live_sheet_snapshot(force=force)
+            snap["run_status"] = RUN_STATE.to_dict()
+            self._send_json(200, snap)
+            return
+
         if self.path.startswith("/api/lauren/status"):
             self._send_json(200, RUN_STATE.to_dict())
             return
+
         if self.path.startswith("/api/lauren/sheet-summary"):
-            res = _load_lauren_sheet_summary()
-            self._send_json(200 if res.get("ok") else 502, res)
+            snap = _get_live_sheet_snapshot(force=False)
+            lauren_data = dict(snap.get("lauren") or {})
+            lauren_data["ok"] = bool(snap.get("ok"))
+            lauren_data["server_rss_mb"] = snap.get("server_rss_mb", 0.0)
+            self._send_json(200, lauren_data)
             return
+
         if self.path.startswith("/api/toby/queue"):
-            source, jobs, applied_count, total_count = load_apply_queue_with_stats()
-            self._send_json(200, {
-                "ok": True,
-                "source": source,
-                "count": len(jobs),
-                "applied_count": applied_count,
-                "total_count": total_count,
-                "jobs": jobs[:50],
-            })
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            force = (qs.get("refresh") or [""])[0] in ("1", "true", "yes")
+            snap = _get_live_sheet_snapshot(force=force)
+            toby_data = dict(snap.get("toby") or {})
+            toby_data["ok"] = bool(snap.get("ok"))
+            toby_data["source"] = snap.get("source", "google_sheets_rest")
+            toby_data["server_rss_mb"] = snap.get("server_rss_mb", 0.0)
+            self._send_json(200, toby_data)
             return
+
         if self.path.startswith("/api/toby/match"):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             target_url = (qs.get("url") or [""])[0].strip()
             norm_target = normalize_url(target_url)
-            _, jobs = load_apply_queue()
+            snap = _get_live_sheet_snapshot(force=False)
+            candidates = (snap.get("toby", {}).get("jobs") or []) + (snap.get("toby", {}).get("applied_jobs") or [])
             matched = None
-            for j in jobs:
+            for j in candidates:
                 if norm_target and normalize_url(j.get("url", "")) == norm_target:
                     matched = j
                     break
             if not matched and target_url:
-                for j in jobs:
+                for j in candidates:
                     ju = (j.get("url") or "").strip()
                     if ju and (ju in target_url or target_url in ju):
                         matched = j
                         break
             self._send_json(200, {"ok": bool(matched), "job": matched})
             return
+
         if self.path.startswith("/api/toby/pdf"):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             raw_url = (qs.get("url") or [""])[0].strip()
@@ -634,34 +867,21 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(pdf_bytes)
             return
+
         super().do_GET()
 
     def do_POST(self) -> None:
         if self.path.startswith("/api/lauren/run"):
             engine, missing = detect_engine()
             if engine == "gemini_cloud" and "GEMINI_API_KEY" in missing:
-                self._send_json(503, {
-                    "started": False,
-                    "error": "Add GEMINI_API_KEY (and GMAIL_APP_PASSWORD) in your Render Environment Variables first!",
-                })
+                self._send_json(503, {"started": False, "error": "Add GEMINI_API_KEY in Render Environment Variables first!"})
                 return
             if engine == "unconfigured":
-                self._send_json(503, {
-                    "started": False,
-                    "error": "Set GEMINI_API_KEY or run locally with Antigravity to trigger Lauren.",
-                })
+                self._send_json(503, {"started": False, "error": "Set GEMINI_API_KEY or run locally with Antigravity."})
                 return
 
-            # Parse optional JSON body (e.g., {"hours": 24})
-            hours = 24
-            try:
-                clen = int(self.headers.get("Content-Length", "0"))
-                if clen > 0:
-                    body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
-                    if isinstance(body, dict) and body.get("hours"):
-                        hours = int(body["hours"])
-            except Exception:
-                pass
+            body = self._read_json_body() or {}
+            hours = int(body.get("hours") or 24)
 
             with RUN_STATE.lock:
                 if RUN_STATE.running:
@@ -699,106 +919,66 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
 
         if self.path.startswith("/api/toby/smart-fill"):
             try:
-                clen = int(self.headers.get("Content-Length", "0"))
-                if clen > 3_500_000:
+                body = self._read_json_body(max_bytes=3_500_000)
+                if body is None:
                     self._send_json(413, {"ok": False, "error": "Payload too large"})
                     return
-                body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore")) if clen > 0 else {}
             except Exception as exc:
                 self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
                 return
-            res = _toby_smart_fill_gemini(body if isinstance(body, dict) else {})
+            res = _toby_smart_fill_gemini(body)
             self._send_json(200 if res.get("ok") else 502, res)
             return
 
         if self.path.startswith("/api/toby/skip"):
-            row_num = 0
-            company = ""
-            try:
-                clen = int(self.headers.get("Content-Length", "0"))
-                if clen > 0:
-                    body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
-                    if isinstance(body, dict):
-                        row_num = int(body.get("row") or 0)
-                        company = str(body.get("company") or "").strip()
-            except Exception:
-                pass
+            body = self._read_json_body() or {}
+            row_num = int(body.get("row") or 0)
+            company = str(body.get("company") or "").strip()
             if not row_num:
                 self._send_json(400, {"ok": False, "error": "Missing row number"})
                 return
             ok = _skip_sheet_row(row_num)
-            source, jobs, applied_count, total_count = load_apply_queue_with_stats()
-            self._send_json(200 if ok else 502, {
-                "ok": ok,
-                "message": f"Skipped {company} in Live Sheet!" if ok else "Failed to update Sheet",
-                "source": source,
-                "count": len(jobs),
-                "applied_count": applied_count,
-                "total_count": total_count,
-                "jobs": jobs[:50],
-            })
+            snap = _get_live_sheet_snapshot(force=True)
+            resp_out = dict(snap.get("toby") or {})
+            resp_out.update({"ok": ok, "message": f"Skipped {company} in Live Sheet!" if ok else "Sheet update failed", "snapshot": snap})
+            self._send_json(200 if ok else 502, resp_out)
             return
 
-        if self.path.startswith("/api/toby/mark-applied"):
-            row_num = 0
-            company = ""
-            title = ""
-            url = ""
-            try:
-                clen = int(self.headers.get("Content-Length", "0"))
-                if clen > 0:
-                    body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
-                    if isinstance(body, dict):
-                        row_num = int(body.get("row") or 0)
-                        company = str(body.get("company") or "").strip()
-                        title = str(body.get("title") or "").strip()
-                        url = str(body.get("url") or "").strip()
-            except Exception:
-                pass
+        if self.path.startswith("/api/toby/restore"):
+            body = self._read_json_body() or {}
+            row_num = int(body.get("row") or 0)
+            company = str(body.get("company") or "").strip()
             if not row_num:
                 self._send_json(400, {"ok": False, "error": "Missing row number"})
                 return
+            ok = _restore_sheet_row(row_num)
+            snap = _get_live_sheet_snapshot(force=True)
+            resp_out = dict(snap.get("toby") or {})
+            resp_out.update({"ok": ok, "message": f"Restored {company} to To Apply!" if ok else "Sheet update failed", "snapshot": snap})
+            self._send_json(200 if ok else 502, resp_out)
+            return
 
-            batch_file = ROOT_DIR / "toby" / "mark_applied_batch.json"
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    str(SCRIPT_DIR / "toby.py"),
-                    "mark-applied",
-                    "--row",
-                    str(row_num),
-                    "--company",
-                    company,
-                    "--title",
-                    title,
-                    "--url",
-                    url,
-                    "--out-batch",
-                    str(batch_file),
-                ],
-                cwd=str(ROOT_DIR),
-                capture_output=True,
-                text=True,
-                timeout=25,
-            )
-            source, jobs, applied_count, total_count = load_apply_queue_with_stats()
+        if self.path.startswith("/api/toby/mark-applied"):
+            body = self._read_json_body() or {}
+            row_num = int(body.get("row") or 0)
+            company = str(body.get("company") or "").strip()
+            if not row_num:
+                self._send_json(400, {"ok": False, "error": "Missing row number"})
+                return
+            ok = _mark_sheet_row_applied(row_num)
+            snap = _get_live_sheet_snapshot(force=True)
+            toby_info = snap.get("toby") or {}
             emit_toby_state(
                 state="celebrating",
-                thought_bubble=f"Checked off {company} in your Live Sheet! {len(jobs)} unticked left.",
-                queue_count=len(jobs),
-                submitted_total=applied_count,
-                queue_preview=jobs[:25],
+                thought_bubble=f"Checked off {company} in your Live Sheet! {toby_info.get('count', 0)} unticked left.",
+                queue_count=int(toby_info.get("count", 0)),
+                submitted_total=int(toby_info.get("applied_count", 0)),
+                queue_preview=(toby_info.get("jobs") or [])[:25],
                 log_entry=f"Marked Row {row_num} ({company}) Applied via Loft/Extension",
             )
-            self._send_json(200, {
-                "ok": proc.returncode == 0,
-                "message": f"Marked {company} as Applied!",
-                "source": source,
-                "count": len(jobs),
-                "applied_count": applied_count,
-                "total_count": total_count,
-                "jobs": jobs[:50],
-            })
+            resp_out = dict(toby_info)
+            resp_out.update({"ok": ok, "message": f"Marked {company} as Applied!" if ok else "Sheet update failed", "snapshot": snap})
+            self._send_json(200 if ok else 502, resp_out)
             return
 
         self._send_json(404, {"error": "Not found"})
@@ -818,7 +998,7 @@ def main() -> None:
     handler = functools.partial(CozyLoftHandler, directory=str(OFFICE_DIR))
     server = ThreadingHTTPServer((args.host, args.port), handler)
     url = f"http://localhost:{args.port}"
-    print(f"Cozy Agent Loft listening on http://{args.host}:{args.port} | engine={engine} | missing_env={missing}", flush=True)
+    print(f"Cozy Agent Loft listening on http://{args.host}:{args.port} | engine={engine} | rss={_get_process_rss_mb()}MB | missing_env={missing}", flush=True)
     if args.open:
         webbrowser.open(url)
     try:

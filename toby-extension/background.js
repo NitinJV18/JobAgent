@@ -1,4 +1,10 @@
 const RENDER_BASE = 'https://jobagent-inj9.onrender.com';
+const LOFT_TAB_URLS = [
+  'https://nitinjv18.github.io/JobAgent/*',
+  'https://jobagent-inj9.onrender.com/*',
+  'http://localhost:5173/*',
+  'http://127.0.0.1:5173/*',
+];
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -35,6 +41,16 @@ async function matchJobByUrl(pageUrl) {
   }
 }
 
+function broadcastSheetUpdateToLoft(payload) {
+  chrome.tabs.query({ url: LOFT_TAB_URLS }, (tabs) => {
+    for (const t of tabs || []) {
+      if (t.id) {
+        chrome.tabs.sendMessage(t.id, { type: 'TOBY_SHEET_UPDATED', payload }).catch(() => {});
+      }
+    }
+  });
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_START_JOB') {
     const job = msg.job || {};
@@ -50,13 +66,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.type === 'TOBY_GET_LOFT_SYNC') {
+    (async () => {
+      try {
+        const res = await fetch(`${RENDER_BASE}/api/loft/sync?t=${Date.now()}`);
+        const data = await res.json();
+        sendResponse(data);
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
   if (msg?.type === 'TOBY_GET_JOB_AND_PDFS') {
     (async () => {
       const pageUrl = msg.pageUrl || sender?.tab?.url || '';
       const stored = await chrome.storage.local.get(['activeJob']);
       let job = stored.activeJob || null;
 
-      // Verify stored activeJob is recent (<30 min) and matches this page (or fetch live match from Render)
       const isFresh = job && Date.now() - (job.savedAt || 0) < 30 * 60 * 1000;
       const urlMatches =
         isFresh &&
@@ -97,7 +125,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const winId = sender?.tab?.windowId;
         if (winId !== undefined) {
           screenshot_b64 = await new Promise((resolve) => {
-            chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 50 }, (dataUrl) => {
+            chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 52 }, (dataUrl) => {
               if (chrome.runtime.lastError || !dataUrl) resolve('');
               else resolve(dataUrl);
             });
@@ -114,6 +142,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           body: JSON.stringify({
             fields: msg.fields || [],
             screenshot_b64,
+            has_country_dropdown: Boolean(msg.hasCountryDropdown),
             page_url: msg.pageUrl || sender?.tab?.url || '',
             page_title: msg.pageTitle || sender?.tab?.title || '',
             job: msg.job || null,
@@ -128,15 +157,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg?.type === 'TOBY_MARK_APPLIED') {
+  if (msg?.type === 'TOBY_MARK_APPLIED' || msg?.type === 'TOBY_SKIP_JOB') {
     (async () => {
       const job = msg.job || {};
       if (!job.row) {
         sendResponse({ ok: false, error: 'Missing sheet row' });
         return;
       }
+      const endpoint = msg.type === 'TOBY_SKIP_JOB' ? '/api/toby/skip' : '/api/toby/mark-applied';
       try {
-        const res = await fetch(`${RENDER_BASE}/api/toby/mark-applied`, {
+        const res = await fetch(`${RENDER_BASE}${endpoint}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -147,25 +177,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }),
         });
         const data = await res.json();
-        if (data.ok) {
-          chrome.tabs.query(
-            {
-              url: [
-                'https://nitinjv18.github.io/JobAgent/*',
-                'https://jobagent-inj9.onrender.com/*',
-                'http://localhost:5173/*',
-                'http://127.0.0.1:5173/*',
-              ],
-            },
-            (tabs) => {
-              for (const t of tabs || []) {
-                if (t.id) {
-                  chrome.tabs.sendMessage(t.id, { type: 'TOBY_SHEET_UPDATED', payload: data }).catch(() => {});
-                }
-              }
-            },
-          );
-        }
+        if (data.ok) broadcastSheetUpdateToLoft(data);
         sendResponse({ ok: Boolean(data.ok), data });
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });

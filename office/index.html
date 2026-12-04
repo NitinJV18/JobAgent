@@ -13,7 +13,7 @@
       href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css?v=20261204f" />
     <script type="importmap">
       {
         "imports": {
@@ -60,7 +60,7 @@
           <div>
             <div class="brand-title">Nitin's Cozy Agent Loft</div>
             <div class="brand-sub">
-              <span class="pill-live">2/3 Active • Lauren &amp; Toby</span>
+              <button id="hud-sheet-pill" class="hud-sheet-pill" title="Click to open Toby's live Sheet queue">⏳ Syncing Sheet...</button>
               <span id="countdown-el">⏱ 9 AM run: --</span>
             </div>
           </div>
@@ -84,7 +84,8 @@
           <button id="lofi-btn" class="ctrl-btn" title="Toggle Cozy Winter Lo-Fi Music">🎵<span>Lo-Fi</span></button>
           <button id="sound-btn" class="ctrl-btn icon-only" title="Toggle Click Chimes">🔊</button>
           <button id="run-lauren-btn" class="ctrl-btn run-now" title="Run Lauren now & email digest">▶ Run Lauren</button>
-          <button id="inspect-btn" class="ctrl-btn cta" title="Open Lauren's Inspector">Inspect</button>
+          <button id="inspect-btn" class="ctrl-btn cta" title="Open Lauren's Jobs Panel">✨ Lauren</button>
+          <button id="inspect-toby-btn" class="ctrl-btn toby-cta" title="Open Toby's Apply Queue">👨‍💻 Toby</button>
         </div>
       </header>
 
@@ -94,6 +95,6 @@
       <aside id="drawer" class="drawer" style="display: none"></aside>
     </div>
 
-    <script type="module" src="./app.js?v=20261204e"></script>
+    <script type="module" src="./app.js?v=20261204f"></script>
   </body>
 </html>

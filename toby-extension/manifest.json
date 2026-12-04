@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Toby — Cozy Agent Loft Application Copilot",
-  "version": "1.0.0",
-  "description": "Automatically attaches Lauren's tailored 1-page Resume & Cover Letter PDFs and fills job application forms on Greenhouse, Ashby, Lever, SmartRecruiters, and Workday.",
+  "name": "Toby AI — Cozy Agent Loft Application Copilot",
+  "version": "2.0.0",
+  "description": "AI-first application copilot: auto-attaches Lauren's tailored 1-page Resume & Cover Letter PDFs and uses Gemini Vision + Layout AI to fill every field accurately.",
   "permissions": ["storage", "tabs", "activeTab", "scripting"],
   "host_permissions": [
     "https://jobagent-inj9.onrender.com/*",
@@ -15,6 +15,10 @@
     "https://careers.datadoghq.com/*",
     "https://jobs.dropbox.com/*",
     "https://careers.toasttab.com/*",
+    "https://careers.duolingo.com/*",
+    "https://www.fivetran.com/*",
+    "https://stripe.com/*",
+    "https://app.careerpuck.com/*",
     "https://lifeattiktok.com/*"
   ],
   "background": {
@@ -22,7 +26,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Toby Application Copilot"
+    "default_title": "Toby AI Application Copilot"
   },
   "content_scripts": [
     {
@@ -45,6 +49,10 @@
         "https://careers.datadoghq.com/*",
         "https://jobs.dropbox.com/*",
         "https://careers.toasttab.com/*",
+        "https://careers.duolingo.com/*",
+        "https://www.fivetran.com/*",
+        "https://stripe.com/*",
+        "https://app.careerpuck.com/*",
         "https://lifeattiktok.com/*"
       ],
       "js": ["autofill.js"],

@@ -423,10 +423,20 @@ function applyLiveTobyQueueData(data) {
   return true;
 }
 
+const IS_GITHUB_PAGES = window.location.hostname.endsWith('github.io');
+
+function getCloudApiBases() {
+  const list = [];
+  if (bridgeBaseUrl) list.push(bridgeBaseUrl);
+  if (!IS_GITHUB_PAGES && localBridgeAvailable && bridgeBaseUrl === '') list.push('');
+  list.push('https://jobagent-inj9.onrender.com');
+  return Array.from(new Set(list));
+}
+
 async function syncTobyFromSheet(showFeedback = false) {
   if (tobySheetSyncInFlight) return false;
   tobySheetSyncInFlight = true;
-  const bases = Array.from(new Set([bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter((b) => b !== null && b !== undefined)));
+  const bases = getCloudApiBases();
   try {
     for (const base of bases) {
       try {
@@ -974,9 +984,10 @@ document.getElementById('run-lauren-btn').addEventListener('click', () => {
 });
 
 async function checkLocalBridge() {
-  // Check same-origin first (works natively on Render & localhost), then Render cloud URL,
-  // then localhost so GitHub Pages also connects live!
-  const candidates = ['.', 'https://jobagent-inj9.onrender.com', 'http://localhost:5173', 'http://127.0.0.1:5173'];
+  // On GitHub Pages, go straight to Render cloud (skip 404 self-check & blocked localhost probes on work networks)
+  const candidates = IS_GITHUB_PAGES
+    ? ['https://jobagent-inj9.onrender.com']
+    : ['.', 'https://jobagent-inj9.onrender.com', 'http://localhost:5173', 'http://127.0.0.1:5173'];
   for (const base of candidates) {
     try {
       const res = await fetch(`${base}/api/health?t=${Date.now()}`);
@@ -1021,6 +1032,7 @@ async function pollTelemetry() {
             celebrateHoldUntil = Date.now() + 18000;
             showToast('🎉 Lauren finished! Check your inbox & Live Sheet Tracker.', 6000);
             playSoftChime(783.99);
+            syncTobyFromSheet(false);
           } else if (st.last_error) {
             showToast(`⚠️ Lauren hit a snag: ${st.last_error}`, 7000);
           }
@@ -1054,6 +1066,8 @@ updateCountdown();
 setInterval(updateCountdown, 1000);
 syncThoughtBubble();
 syncTobyThoughtBubble();
+// Fire Toby live Sheet sync immediately in parallel so Toby never waits on bridge probing
+syncTobyFromSheet(false);
 checkLocalBridge().then(() => {
   pollTelemetry();
   syncTobyFromSheet(false);

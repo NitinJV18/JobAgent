@@ -22,6 +22,7 @@ import datetime as dt
 import gc
 import html
 import json
+import os
 import re
 import urllib.parse
 import urllib.request
@@ -561,9 +562,10 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
     cutoff = now - dt.timedelta(hours=hours)
     seen_set = seen_urls or set()
 
-    # Keep concurrency modest (5 workers) so peak RAM stays tiny (<120MB) on 512MB Render Free instances
+    # Keep concurrency low (2 workers on 512MB Render Free, 5 locally) so peak RAM stays tiny
+    workers = 2 if (os.environ.get("RENDER") or os.environ.get("PORT")) else 5
     tasks = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         for b in sorted(set(GREENHOUSE_BOARDS)):
             tasks.append(pool.submit(fetch_greenhouse, b, cutoff))
         for b in sorted(set(ASHBY_BOARDS)):

@@ -154,15 +154,36 @@ def detect_engine() -> tuple[str, list[str]]:
 
 
 def _run_cloud_worker(hours: int = 24) -> None:
+    """Run lauren_cloud.py in a clean isolated subprocess so Linux reclaims 100% of RAM after each run."""
     try:
-        from lauren_cloud import run_lauren_cloud
-
-        result = run_lauren_cloud(hours=hours)
-        ok = bool(result.get("ok"))
+        env = os.environ.copy()
+        env["SEARCH_HOURS"] = str(hours)
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT_DIR / "lauren_cloud.py")],
+            cwd=str(ROOT_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+        )
+        result: dict | None = None
+        stdout = (proc.stdout or "").strip()
+        if stdout:
+            # Parse final JSON object printed by lauren_cloud.py
+            idx = stdout.rfind("\n{")
+            cand = stdout[idx + 1:] if idx != -1 else stdout
+            try:
+                result = json.loads(cand)
+            except Exception:
+                result = None
+        ok = proc.returncode == 0 and bool((result or {}).get("ok", True))
+        err_msg = ""
+        if not ok:
+            err_msg = str((result or {}).get("error") or (proc.stderr or stdout)[-300:] or f"Exit code {proc.returncode}")
         with RUN_STATE.lock:
             RUN_STATE.last_result = result
-            RUN_STATE.last_exit_code = 0 if ok else 1
-            RUN_STATE.last_error = "" if ok else str(result.get("error", "Unknown error"))
+            RUN_STATE.last_exit_code = 0 if ok else (proc.returncode or 1)
+            RUN_STATE.last_error = err_msg
             RUN_STATE.running = False
     except Exception as exc:
         with RUN_STATE.lock:

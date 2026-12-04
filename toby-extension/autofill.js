@@ -15,6 +15,7 @@
     full: 'Nitin Jeremiah Vedanand',
     email: 'nitinjvedanand@gmail.com',
     phone: '+1 9843829995',
+    phoneLocal: '984-382-9995',
     city: 'Raleigh',
     loc: 'Raleigh, NC',
     zip: '27606',
@@ -92,6 +93,12 @@
     return parts.join(' | ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   }
 
+  function hasCountryCodeDropdown() {
+    return Array.from(document.querySelectorAll('input[role="combobox"], select')).some((el) =>
+      /\bcountry\b/.test(getHint(el)),
+    );
+  }
+
   function matchText(h) {
     if (!h || /password|otp|security code|verify code|captcha|salary|compensation|country|search/.test(h)) return null;
     if (/first name|\bfname\b|given name/.test(h)) return P.first;
@@ -100,7 +107,7 @@
     if (/preferred name|nickname/.test(h)) return P.first;
     if (/full name|legal name|your name|^name$/.test(h)) return P.full;
     if (/email/.test(h)) return P.email;
-    if (/phone|mobile|telephone/.test(h)) return P.phone;
+    if (/phone|mobile|telephone/.test(h)) return hasCountryCodeDropdown() ? P.phoneLocal : P.phone;
     if (/linkedin/.test(h)) return P.linkedin;
     if (/github/.test(h)) return P.github;
     if (/portfolio|website|web site|homepage|home page|personal site|personal url|other website|blog|link|url/.test(h)) return P.portfolio;
@@ -121,7 +128,11 @@
     if (/country/.test(h)) {
       return {
         search: 'United States',
-        test: (t) => t === 'united states' || t === 'united states of america' || t.startsWith('united states ('),
+        test: (t) =>
+          /\bunited states\b/.test(t) &&
+          !t.includes('minor') &&
+          !t.includes('virgin') &&
+          !t.includes('outlying'),
       };
     }
     if (/location|city/.test(h)) {

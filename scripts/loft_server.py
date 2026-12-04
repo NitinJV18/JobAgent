@@ -128,14 +128,25 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         )
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
-        text = str(raw.get("output_text") or "").strip()
+        text_chunks: list[str] = []
+        if raw.get("output_text"):
+            text_chunks.append(str(raw["output_text"]))
+        for item in raw.get("outputs") or []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("text"):
+                text_chunks.append(str(item["text"]))
+            for sub in item.get("content") or item.get("parts") or []:
+                if isinstance(sub, dict) and sub.get("text"):
+                    text_chunks.append(str(sub["text"]))
+        text = "\n".join(text_chunks).strip()
         if not text:
-            for item in raw.get("outputs") or []:
-                if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
-                    text = str(item["text"]).strip()
-                    break
-        if text.startswith("```"):
-            text = text.strip("`").lstrip("json").strip()
+            return {"ok": False, "error": f"Empty text in response keys={list(raw.keys())}, outputs={str(raw.get('outputs'))[:200]}"}
+        # Extract JSON object even if wrapped in markdown fences or prose
+        s_idx = text.find("{")
+        e_idx = text.rfind("}")
+        if s_idx != -1 and e_idx > s_idx:
+            text = text[s_idx : e_idx + 1]
         parsed = json.loads(text)
         actions = parsed.get("actions") if isinstance(parsed, dict) else []
         if not isinstance(actions, list):

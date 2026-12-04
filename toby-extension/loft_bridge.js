@@ -6,9 +6,26 @@ window.addEventListener('message', (event) => {
   if (event.source !== window) return;
   const msg = event.data;
   if (msg?.type === 'TOBY_FILL_JOB' && msg.job) {
-    chrome.runtime.sendMessage({ type: 'TOBY_START_JOB', job: msg.job }, (resp) => {
-      window.postMessage({ type: 'TOBY_FILL_JOB_ACK', ok: Boolean(resp?.ok), job: msg.job }, '*');
-    });
+    if (!chrome.runtime?.id) {
+      delete document.documentElement.dataset.tobyExtension;
+      window.postMessage({ type: 'TOBY_FILL_JOB_ACK', ok: false, reason: 'context_invalidated', job: msg.job }, '*');
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage({ type: 'TOBY_START_JOB', job: msg.job }, (resp) => {
+        if (chrome.runtime.lastError || !resp?.ok) {
+          window.postMessage(
+            { type: 'TOBY_FILL_JOB_ACK', ok: false, reason: chrome.runtime.lastError?.message || 'failed', job: msg.job },
+            '*',
+          );
+          return;
+        }
+        window.postMessage({ type: 'TOBY_FILL_JOB_ACK', ok: true, job: msg.job }, '*');
+      });
+    } catch {
+      delete document.documentElement.dataset.tobyExtension;
+      window.postMessage({ type: 'TOBY_FILL_JOB_ACK', ok: false, reason: 'context_invalidated', job: msg.job }, '*');
+    }
   }
 });
 

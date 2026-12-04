@@ -463,6 +463,8 @@ async function syncTobyFromSheet(showFeedback = false) {
   }
 }
 
+let pendingTobyOpenFallback = null;
+
 function triggerAskToby(jobObj = null) {
   const job = jobObj || (toby.queue_preview || [])[0] || null;
   const label = job ? `${job.company} — ${job.title}` : 'your next role';
@@ -474,6 +476,18 @@ function triggerAskToby(jobObj = null) {
     tobyLocalStateHoldUntil = Date.now() + 18000;
     toby.thought_bubble = `Opening ${job.company} — attaching your tailored PDFs & filling out the form...`;
     syncTobyThoughtBubble();
+
+    // Wait briefly for extension ACK; if extension was reloaded on an open tab (invalidated context),
+    // automatically fall back to window.open so a tab ALWAYS opens!
+    if (pendingTobyOpenFallback) clearTimeout(pendingTobyOpenFallback);
+    pendingTobyOpenFallback = setTimeout(() => {
+      pendingTobyOpenFallback = null;
+      if (job?.url) {
+        window.open(job.url, '_blank', 'noopener,noreferrer');
+        showToast(`🌐 Opened ${job.company}! (Refresh this Loft tab once if you recently reloaded Toby in chrome://extensions.)`, 5500);
+      }
+    }, 450);
+
     window.postMessage({ type: 'TOBY_FILL_JOB', job }, '*');
     showToast(`👨‍💻 Toby Extension opened ${job.company} — attaching PDFs & filling fields automatically!`, 5000);
     setTimeout(() => {
@@ -921,6 +935,16 @@ tobyThoughtAnchor?.addEventListener('click', () => {
 
 window.addEventListener('message', (event) => {
   if (event.source !== window) return;
+  if (event.data?.type === 'TOBY_FILL_JOB_ACK') {
+    if (pendingTobyOpenFallback) {
+      clearTimeout(pendingTobyOpenFallback);
+      pendingTobyOpenFallback = null;
+    }
+    if (!event.data.ok && event.data.job?.url) {
+      window.open(event.data.job.url, '_blank', 'noopener,noreferrer');
+      showToast(`🌐 Opened ${event.data.job.company || 'role'}! Refresh this Loft tab once to reconnect Toby Extension.`, 5500);
+    }
+  }
   if (event.data?.type === 'TOBY_SHEET_UPDATED') {
     if (event.data?.payload && Array.isArray(event.data.payload.jobs)) {
       applyLiveTobyQueueData(event.data.payload);

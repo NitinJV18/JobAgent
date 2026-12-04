@@ -1,7 +1,7 @@
 /**
  * Toby 1-Click Application Autofill Bookmarklet
  * Works on ANY PC/Mac/browser straight from GitHub Pages (zero install, syncs via Chrome bookmarks).
- * Supports native inputs, <select>, radio buttons, AND Greenhouse/Ashby React-Select comboboxes.
+ * Supports native inputs, <select>, radio buttons, AND Greenhouse/Ashby/Workday React-Select comboboxes.
  * NEVER clicks Submit or touches CAPTCHAs.
  */
 
@@ -21,7 +21,7 @@ async function tobyBookmarkletPayload() {
     portfolio: 'https://nitinjv18.github.io/pm-portfolio/',
     github: 'https://github.com/NitinJV18',
     school: 'North Carolina State University',
-    degree: 'Master of Engineering Management',
+    degree: 'Master',
     major: 'Engineering Management',
     gpa: '3.9',
     grad: '2027',
@@ -37,15 +37,18 @@ async function tobyBookmarkletPayload() {
     else el.value = val;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('blur', { bubbles: true }));
   };
 
   const getHint = (el, doc) => {
     const parts = [];
-    ['id', 'name', 'placeholder', 'aria-label', 'autocomplete', 'data-testid'].forEach((a) => {
-      const v = el.getAttribute(a);
-      if (v) parts.push(v);
-    });
+    // 1. Highest-precision: explicit aria-labelledby or label[for=id]
+    const lby = el.getAttribute('aria-labelledby');
+    if (lby) {
+      lby.split(/\s+/).forEach((id) => {
+        const node = doc.getElementById(id);
+        if (node) parts.push(node.innerText || '');
+      });
+    }
     if (el.id) {
       try {
         const lbl = doc.querySelector('label[for="' + CSS.escape(el.id) + '"]');
@@ -54,16 +57,23 @@ async function tobyBookmarkletPayload() {
     }
     const wl = el.closest('label');
     if (wl) parts.push(wl.innerText || '');
-    const wrap = el.closest('.field,.application-question,.select,.select-shell,[class*="field"],[class*="Field"],[class*="question"],[class*="Question"],.ashby-application-form-field-entry,fieldset');
-    if (wrap) {
-      const l = wrap.querySelector('label,legend,h3,h4,.label');
-      if (l) parts.push((l.innerText || '').slice(0, 180));
+    ['id', 'name', 'aria-label', 'placeholder', 'autocomplete'].forEach((a) => {
+      const v = el.getAttribute(a);
+      if (v) parts.push(v);
+    });
+    // 2. Fallback to nearest question wrapper ONLY if no direct label was found
+    if (parts.join('').trim().length < 3) {
+      const wrap = el.closest('.application-question,.ashby-application-form-field-entry,fieldset');
+      if (wrap) {
+        const l = wrap.querySelector('label,legend,h3,h4');
+        if (l) parts.push((l.innerText || '').slice(0, 160));
+      }
     }
     return parts.join(' | ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   };
 
   const matchText = (h) => {
-    if (!h || /password|otp|security code|verify code|captcha|salary|compensation/.test(h)) return null;
+    if (!h || /password|otp|security code|verify code|captcha|salary|compensation|country|search/.test(h)) return null;
     if (/first name|\bfname\b|given name/.test(h)) return P.first;
     if (/last name|\blname\b|family name|surname/.test(h)) return P.last;
     if (/middle name/.test(h)) return P.middle;
@@ -87,32 +97,62 @@ async function tobyBookmarkletPayload() {
   };
 
   const matchChoice = (h) => {
+    if (!h || /sms|whatsapp|privacy|acknowledge/.test(h)) return null;
+    if (/country/.test(h)) {
+      return {
+        search: 'United States',
+        test: (t) => t === 'united states' || t === 'united states of america' || t.startsWith('united states ('),
+      };
+    }
+    if (/location|city/.test(h)) {
+      return {
+        search: 'Raleigh, NC',
+        asyncSearch: true,
+        test: (t) => t.includes('raleigh') && (t.includes('north carolina') || t.includes('nc')),
+      };
+    }
+    if (/school|university|college/.test(h)) {
+      return {
+        search: 'North Carolina State University',
+        asyncSearch: true,
+        test: (t) => t.includes('north carolina state'),
+      };
+    }
+    if (/degree/.test(h)) {
+      return {
+        search: 'Master',
+        test: (t) => t.includes('master'),
+      };
+    }
     if (/authorized|legally|eligible to work|right to work|relocat/.test(h)) {
-      return (t) => t === 'yes' || t.startsWith('yes');
+      return { test: (t) => t === 'yes' || t.startsWith('yes') };
     }
     if (/sponsor|visa|h 1b|h1b|immigration/.test(h)) {
-      return (t) => t === 'yes' || t.startsWith('yes');
+      return { test: (t) => t === 'yes' || t.startsWith('yes') };
+    }
+    if (/have you worked|previously worked|former employee|worked at/.test(h)) {
+      return { test: (t) => t === 'no' || t.startsWith('no') };
     }
     if (/gender|sex/.test(h)) {
-      return (t) => (t === 'male' || t === 'man' || (t.includes('male') && !t.includes('female')));
+      return { test: (t) => t === 'male' || t === 'man' || (t.includes('male') && !t.includes('female')) };
     }
     if (/hispanic|latino/.test(h)) {
-      return (t) => t === 'no' || t.startsWith('no,') || t.startsWith('no ');
+      return { test: (t) => t === 'no' || t.startsWith('no,') || t.startsWith('no ') };
     }
     if (/race|ethnic/.test(h)) {
-      return (t) => t.includes('asian') && !t.includes('not');
+      return {
+        prefer: (t) => t.includes('south asian') || t === 'asian' || t.startsWith('asian ('),
+        test: (t) => t.includes('asian') && !t.includes('not'),
+      };
     }
     if (/veteran/.test(h)) {
-      return (t) => t.includes('not a protected veteran') || t.includes('not a veteran') || t === 'no';
+      return { test: (t) => t.includes('not a protected veteran') || t.includes('not a veteran') || t === 'no' || t.startsWith('no,') };
     }
     if (/disab/.test(h)) {
-      return (t) => t.includes('no, i do not') || t.includes('do not have a disability') || t === 'no';
-    }
-    if (/country/.test(h)) {
-      return (t) => t === 'united states' || t.includes('united states of america') || t.includes('united states (+1)');
+      return { test: (t) => t.includes('no, i do not') || t.includes('do not have a disability') || t === 'no' || t.startsWith('no,') };
     }
     if (/how did you hear|source/.test(h)) {
-      return (t) => t.includes('company website') || t.includes('career') || t.includes('job board');
+      return { test: (t) => t.includes('company website') || t.includes('career') || t.includes('job board') };
     }
     return null;
   };
@@ -126,15 +166,17 @@ async function tobyBookmarkletPayload() {
   });
 
   for (const doc of docs) {
-    // 1. Standard text / email / tel / url inputs (skip comboboxes handled below)
+    // 1. Standard text / email / tel / url inputs (skip comboboxes & phone country search)
     doc.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio])').forEach((el) => {
       if (el.disabled || el.readOnly || (el.value || '').trim()) return;
       if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return;
+      if ((el.id || '').includes('iti-')) return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
       const val = matchText(getHint(el, doc));
       if (val) {
         setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
         filled += 1;
       }
     });
@@ -142,11 +184,11 @@ async function tobyBookmarkletPayload() {
     // 2. Native <select> dropdowns
     doc.querySelectorAll('select').forEach((sel) => {
       if (sel.disabled) return;
-      const matcher = matchChoice(getHint(sel, doc));
-      if (!matcher) return;
+      const rule = matchChoice(getHint(sel, doc));
+      if (!rule) return;
       for (const opt of Array.from(sel.options || [])) {
         const txt = (opt.text || '').trim().toLowerCase();
-        if (txt && matcher(txt)) {
+        if (txt && rule.test(txt)) {
           sel.value = opt.value;
           sel.dispatchEvent(new Event('change', { bubbles: true }));
           filled += 1;
@@ -155,18 +197,18 @@ async function tobyBookmarkletPayload() {
       }
     });
 
-    // 3. Radio button groups (Ashby / custom forms)
+    // 3. Radio button groups
     const handledNames = new Set();
     doc.querySelectorAll('input[type=radio]').forEach((rad) => {
       if (rad.disabled || !rad.name || handledNames.has(rad.name)) return;
-      const wrap = rad.closest('fieldset,.field,.application-question,[class*="field"],[class*="Field"],[class*="question"]');
+      const wrap = rad.closest('fieldset,.field,.application-question,[class*="field"],[class*="question"]');
       const qHint = (wrap ? (wrap.querySelector('legend,label,h3,h4')?.innerText || '') : getHint(rad, doc)).toLowerCase();
-      const matcher = matchChoice(qHint);
-      if (!matcher) return;
+      const rule = matchChoice(qHint);
+      if (!rule) return;
       const group = Array.from(doc.querySelectorAll('input[type=radio][name="' + CSS.escape(rad.name) + '"]'));
       for (const r of group) {
         const lbl = (r.closest('label')?.innerText || (r.id && doc.querySelector('label[for="' + CSS.escape(r.id) + '"]')?.innerText) || r.value || '').trim().toLowerCase();
-        if (lbl && matcher(lbl)) {
+        if (lbl && rule.test(lbl)) {
           r.click();
           handledNames.add(rad.name);
           filled += 1;
@@ -175,38 +217,58 @@ async function tobyBookmarkletPayload() {
       }
     });
 
-    // 4. React-Select / ARIA comboboxes (Greenhouse, Ashby, Workday)
     const combos = Array.from(doc.querySelectorAll('input[role="combobox"]'));
     for (const cb of combos) {
-      if (cb.disabled) continue;
+      if (cb.disabled || (cb.id || '').includes('iti-')) continue;
       const rect = cb.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) continue;
       const hint = getHint(cb, doc);
-      const matcher = matchChoice(hint);
-      const textVal = !matcher ? matchText(hint) : null;
-      if (!matcher && !textVal) continue;
+      const rule = matchChoice(hint);
+      if (!rule) continue;
       try {
+        const ctrl = cb.closest('.select__control, [class*="control"]');
+        const toggleBtn = ctrl ? ctrl.querySelector('button') : null;
+        if (toggleBtn) {
+          toggleBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+          toggleBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+          toggleBtn.click();
+        } else if (ctrl) {
+          ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        }
         cb.focus();
-        cb.click();
-        if (textVal) setVal(cb, textVal);
-        else cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
-        await sleep(180);
-        const opts = Array.from(doc.querySelectorAll('[role="option"], [class*="select__option"]'));
+        if (rule.search) {
+          setVal(cb, rule.search);
+          await sleep(rule.asyncSearch ? 700 : 250);
+        } else {
+          await sleep(220);
+        }
+        const opts = Array.from(doc.querySelectorAll('.select__option, [class*="select__option"], [role="option"]')).filter((o) => {
+          if (o.closest('.iti__country-list')) return false;
+          const r = o.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
         let picked = false;
-        for (const o of opts) {
-          const txt = (o.innerText || '').trim().toLowerCase();
-          if (!txt) continue;
-          if ((matcher && matcher(txt)) || (textVal && txt.includes(textVal.toLowerCase()))) {
-            o.click();
-            filled += 1;
-            picked = true;
-            break;
+        const pickOpt = (fn) => {
+          for (const o of opts) {
+            const txt = (o.innerText || '').trim().toLowerCase();
+            if (txt && fn(txt)) {
+              o.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              o.click();
+              filled += 1;
+              picked = true;
+              return true;
+            }
           }
+          return false;
+        };
+        if (!(rule.prefer && pickOpt(rule.prefer))) {
+          pickOpt(rule.test);
         }
         if (!picked) {
-          cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+          if (toggleBtn) toggleBtn.click();
+          else cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
         }
-        await sleep(60);
+        await sleep(120);
       } catch {}
     }
   }
@@ -232,6 +294,10 @@ async function tobyBookmarkletPayload() {
 }
 
 export function getTobyBookmarkletHref() {
-  const src = tobyBookmarkletPayload.toString().replace(/\s+/g, ' ').trim();
+  const src = tobyBookmarkletPayload
+    .toString()
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   return `javascript:void((${src})());`;
 }

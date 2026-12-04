@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Toby — Cozy Agent Loft Application Copilot",
+  "version": "1.0.0",
+  "description": "Automatically attaches Lauren's tailored 1-page Resume & Cover Letter PDFs and fills job application forms on Greenhouse, Ashby, Lever, SmartRecruiters, and Workday.",
+  "permissions": ["storage", "tabs", "activeTab", "scripting"],
+  "host_permissions": [
+    "https://jobagent-inj9.onrender.com/*",
+    "https://nitinjv18.github.io/*",
+    "https://*.greenhouse.io/*",
+    "https://jobs.ashbyhq.com/*",
+    "https://jobs.lever.co/*",
+    "https://jobs.smartrecruiters.com/*",
+    "https://*.myworkdayjobs.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Toby Application Copilot"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://nitinjv18.github.io/JobAgent/*",
+        "https://jobagent-inj9.onrender.com/*",
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "js": ["loft_bridge.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*.greenhouse.io/*",
+        "https://jobs.ashbyhq.com/*",
+        "https://jobs.lever.co/*",
+        "https://jobs.smartrecruiters.com/*",
+        "https://*.myworkdayjobs.com/*"
+      ],
+      "js": ["autofill.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}

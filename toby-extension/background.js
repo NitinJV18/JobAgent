@@ -1,0 +1,116 @@
+const RENDER_BASE = 'https://jobagent-inj9.onrender.com';
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function fetchPdfBase64(pdfUrl) {
+  if (!pdfUrl) return null;
+  try {
+    const proxyUrl = `${RENDER_BASE}/api/toby/pdf?url=${encodeURIComponent(pdfUrl)}`;
+    const res = await fetch(proxyUrl);
+    if (!res.ok) return null;
+    const buf = await res.arrayBuffer();
+    return arrayBufferToBase64(buf);
+  } catch {
+    return null;
+  }
+}
+
+async function matchJobByUrl(pageUrl) {
+  try {
+    const res = await fetch(`${RENDER_BASE}/api/toby/match?url=${encodeURIComponent(pageUrl)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.ok ? data.job : null;
+  } catch {
+    return null;
+  }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg?.type === 'TOBY_START_JOB') {
+    const job = msg.job || {};
+    chrome.storage.local.set({ activeJob: { ...job, savedAt: Date.now() } }, () => {
+      if (job.url) {
+        chrome.tabs.create({ url: job.url }, (tab) => {
+          sendResponse({ ok: true, tabId: tab?.id });
+        });
+      } else {
+        sendResponse({ ok: false, error: 'Missing job URL' });
+      }
+    });
+    return true;
+  }
+
+  if (msg?.type === 'TOBY_GET_JOB_AND_PDFS') {
+    (async () => {
+      const pageUrl = msg.pageUrl || sender?.tab?.url || '';
+      const stored = await chrome.storage.local.get(['activeJob']);
+      let job = stored.activeJob || null;
+
+      // Verify stored activeJob is recent (<30 min) and matches this page (or fetch live match from Render)
+      const isFresh = job && Date.now() - (job.savedAt || 0) < 30 * 60 * 1000;
+      const urlMatches =
+        isFresh &&
+        job.url &&
+        (pageUrl.includes(job.url.split('?')[0]) || job.url.includes(pageUrl.split('?')[0]));
+
+      if (!urlMatches) {
+        const matched = await matchJobByUrl(pageUrl);
+        if (matched) {
+          job = { ...matched, savedAt: Date.now() };
+          await chrome.storage.local.set({ activeJob: job });
+        } else if (!isFresh) {
+          job = null;
+        }
+      }
+
+      const [resumeB64, coverLetterB64] = await Promise.all([
+        job?.resume_url ? fetchPdfBase64(job.resume_url) : Promise.resolve(null),
+        job?.cover_letter_url ? fetchPdfBase64(job.cover_letter_url) : Promise.resolve(null),
+      ]);
+
+      sendResponse({
+        ok: true,
+        job,
+        resumeB64,
+        coverLetterB64,
+      });
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'TOBY_MARK_APPLIED') {
+    (async () => {
+      const job = msg.job || {};
+      if (!job.row) {
+        sendResponse({ ok: false, error: 'Missing sheet row' });
+        return;
+      }
+      try {
+        const res = await fetch(`${RENDER_BASE}/api/toby/mark-applied`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            row: Number(job.row),
+            company: job.company || '',
+            title: job.title || '',
+            url: job.url || '',
+          }),
+        });
+        const data = await res.json();
+        sendResponse({ ok: Boolean(data.ok), data });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+});

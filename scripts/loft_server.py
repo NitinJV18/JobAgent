@@ -51,8 +51,29 @@ if sys.stdout is None or sys.stderr is None:
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from ats_sources import normalize_url  # noqa: E402
 from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
-from toby import load_apply_queue  # noqa: E402
+from toby import _drive_id_from_url, load_apply_queue  # noqa: E402
+
+
+def _download_drive_pdf_bytes(file_id: str) -> bytes | None:
+    """Download a tailored PDF from Google Drive via Service Account (read-only uses 0 quota!)."""
+    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not sa_raw or not file_id:
+        return None
+    try:
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+
+        sa_info = json.loads(sa_raw)
+        creds = service_account.Credentials.from_service_account_info(
+            sa_info,
+            scopes=["https://www.googleapis.com/auth/drive.readonly"],
+        )
+        drive = build("drive", "v3", credentials=creds, cache_discovery=False)
+        return drive.files().get_media(fileId=file_id).execute()
+    except Exception:
+        return None
 
 LAUREN_ONDEMAND_PROMPT = (
     "You are Lauren, Nitin Jeremiah Vedanand's Job Search and Application Strategist. "
@@ -243,6 +264,46 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/toby/queue"):
             source, jobs = load_apply_queue()
             self._send_json(200, {"ok": True, "source": source, "count": len(jobs), "jobs": jobs[:25]})
+            return
+        if self.path.startswith("/api/toby/match"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            target_url = (qs.get("url") or [""])[0].strip()
+            norm_target = normalize_url(target_url)
+            _, jobs = load_apply_queue()
+            matched = None
+            for j in jobs:
+                if norm_target and normalize_url(j.get("url", "")) == norm_target:
+                    matched = j
+                    break
+            if not matched and target_url:
+                for j in jobs:
+                    ju = (j.get("url") or "").strip()
+                    if ju and (ju in target_url or target_url in ju):
+                        matched = j
+                        break
+            self._send_json(200, {"ok": bool(matched), "job": matched})
+            return
+        if self.path.startswith("/api/toby/pdf"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            raw_url = (qs.get("url") or [""])[0].strip()
+            file_id = (qs.get("file_id") or [""])[0].strip() or _drive_id_from_url(raw_url)
+            pdf_bytes: bytes | None = None
+            if file_id:
+                pdf_bytes = _download_drive_pdf_bytes(file_id)
+            if not pdf_bytes and raw_url and "/pdfs/" in raw_url:
+                rel_raw = urllib.parse.unquote(raw_url.split("/pdfs/", 1)[1].split("?", 1)[0]).lstrip("/")
+                pdf_root = (ROOT_DIR / "output").resolve()
+                target = (pdf_root / rel_raw).resolve()
+                if str(target).startswith(str(pdf_root)) and target.is_file() and target.suffix.lower() == ".pdf":
+                    pdf_bytes = target.read_bytes()
+            if not pdf_bytes:
+                self._send_json(404, {"error": "PDF not found or Drive read unavailable"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(pdf_bytes)))
+            self.end_headers()
+            self.wfile.write(pdf_bytes)
             return
         super().do_GET()
 

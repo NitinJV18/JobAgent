@@ -379,17 +379,39 @@ function syncTobyThoughtBubble() {
   sceneCtrl.setTobyState(activeState);
 }
 
-function triggerAskToby(targetLabel = '', rowNum = 0, jobUrl = '') {
+function isTobyExtensionInstalled() {
+  return document.documentElement.dataset.tobyExtension === '1';
+}
+
+function triggerAskToby(jobObj = null) {
+  const job = jobObj || (toby.queue_preview || [])[0] || null;
+  const label = job ? `${job.company} — ${job.title}` : 'your next role';
   setActiveCam('toby');
   tobyIdleOverride = null;
+
+  if (job && isTobyExtensionInstalled()) {
+    toby.state = 'filling';
+    toby.thought_bubble = `Opening ${job.company} — attaching your tailored PDFs & filling out the form...`;
+    syncTobyThoughtBubble();
+    window.postMessage({ type: 'TOBY_FILL_JOB', job }, '*');
+    showToast(`👨‍💻 Toby Extension opened ${job.company} — attaching PDFs & filling fields automatically!`, 5000);
+    setTimeout(() => {
+      toby.state = 'waiting_user';
+      toby.thought_bubble = `Filled ${job.company}! Review the open tab and click Submit.`;
+      syncTobyThoughtBubble();
+    }, 4500);
+    playSoftChime(659.25);
+    return;
+  }
+
   toby.state = 'waiting_user';
-  toby.thought_bubble = `Opened ${targetLabel || 'your role'}! Click "👨‍💻 Toby Autofill" in your bookmarks bar to fill the form.`;
+  toby.thought_bubble = `Opened ${label}! Click "👨‍💻 Toby Autofill" in your bookmarks bar to fill the form.`;
   syncTobyThoughtBubble();
-  if (jobUrl) {
-    window.open(jobUrl, '_blank', 'noopener,noreferrer');
-    showToast(`🌐 Opened ${targetLabel || 'form'}! Click "👨‍💻 Toby Autofill" on your bookmarks bar to fill it in 1 click.`, 6000);
+  if (job?.url) {
+    window.open(job.url, '_blank', 'noopener,noreferrer');
+    showToast(`🌐 Opened ${job.company}! Click "👨‍💻 Toby Autofill" on your bookmarks bar (or install toby-extension for auto-PDFs).`, 6000);
   } else {
-    showToast('👆 Drag "👨‍💻 Toby Autofill" to your bookmarks bar, then click Fill with Toby on any role!', 5500);
+    showToast('👆 Load toby-extension in Chrome or drag "👨‍💻 Toby Autofill" to your bookmarks bar!', 5500);
   }
   playSoftChime(659.25);
 }
@@ -510,8 +532,7 @@ function renderDrawer() {
     const queue = toby.queue_preview || [];
     const sheetUrl = toby.links?.tracker_sheet || FALLBACK_TOBY.links.tracker_sheet;
     const queueHtml = queue
-      .map((job) => {
-        const label = `${job.company} — ${job.title}`;
+      .map((job, idx) => {
         return `
           <div class="job-item">
             <div class="job-top">
@@ -520,7 +541,7 @@ function renderDrawer() {
             </div>
             <div class="job-title">${esc(job.title)}</div>
             <div class="job-actions">
-              <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" data-row="${esc(job.row || 0)}" data-url="${esc(job.url || '')}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
+              <button class="mini-link primary toby-prep-btn" data-qidx="${idx}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
               <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
               ${job.resume_url ? `<a class="mini-link pdf" href="${esc(job.resume_url)}" target="_blank" rel="noreferrer">Resume</a>` : ''}
               ${job.cover_letter_url ? `<a class="mini-link pdf" href="${esc(job.cover_letter_url)}" target="_blank" rel="noreferrer">Cover Letter</a>` : ''}
@@ -530,25 +551,34 @@ function renderDrawer() {
       })
       .join('');
 
+    const extActive = isTobyExtensionInstalled();
     const bookmarkletHref = getTobyBookmarkletHref();
     drawer.innerHTML = `
       <div class="drawer-header">
         <div>
           <div class="drawer-title">Toby 👨‍💻</div>
-          <div class="drawer-role">${esc(toby.role)} • Desk #2 • Works on Any PC</div>
+          <div class="drawer-role">${esc(toby.role)} • Desk #2 • ${extActive ? 'Chrome Extension Active' : 'Works on Any PC'}</div>
         </div>
         <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
       </div>
       <div class="drawer-body">
         <div class="run-now-banner" style="flex-direction:column;align-items:stretch;gap:8px;">
-          <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
-            ⭐ 1-Time Setup (Syncs Across All Your PCs)<br>
-            <span style="font-weight:600;color:#047857;">Drag this button to your bookmarks bar, then click it on any job form you open below:</span>
-          </div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <a id="toby-bookmarklet-link" class="ctrl-btn run-now" href="${esc(bookmarkletHref)}" draggable="true" style="text-decoration:none;flex:1;justify-content:center;" title="Drag me onto your Chrome Bookmarks Bar!">👨‍💻 Toby Autofill</a>
-            <button id="drawer-toby-btn" class="ctrl-btn" style="background:#ffffff;border:1px solid #6ee7b7;color:#065f46;">Next Role ↗</button>
-          </div>
+          ${
+            extActive
+              ? `<div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
+                  🟢 Toby Chrome Extension Active<br>
+                  <span style="font-weight:600;color:#047857;">Click any role below — Toby opens the tab, attaches Resume + Cover Letter PDFs, and fills the form automatically!</span>
+                </div>
+                <button id="drawer-toby-btn" class="ctrl-btn run-now" style="justify-content:center;">👨‍💻 Fill Top Role Now</button>`
+              : `<div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
+                  ⭐ Auto-PDF Extension or 1-Click Bookmarklet<br>
+                  <span style="font-weight:600;color:#047857;">Load <code>toby-extension/</code> in Chrome for automatic PDF uploads, or drag this bookmarklet to your bar:</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <a id="toby-bookmarklet-link" class="ctrl-btn run-now" href="${esc(bookmarkletHref)}" draggable="true" style="text-decoration:none;flex:1;justify-content:center;" title="Drag me onto your Chrome Bookmarks Bar!">👨‍💻 Toby Autofill</a>
+                  <button id="drawer-toby-btn" class="ctrl-btn" style="background:#ffffff;border:1px solid #6ee7b7;color:#065f46;">Next Role ↗</button>
+                </div>`
+          }
         </div>
         <div class="metrics-grid">
           <div class="metric-tile">
@@ -607,11 +637,13 @@ function renderDrawer() {
   });
   document.getElementById('drawer-toby-btn')?.addEventListener('click', () => {
     const first = (toby.queue_preview || [])[0];
-    triggerAskToby(first ? `${first.company} — ${first.title}` : '', first?.row || 0, first?.url || '');
+    triggerAskToby(first || null);
   });
   drawer.querySelectorAll('.toby-prep-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      triggerAskToby(btn.dataset.target || '', btn.dataset.row || 0, btn.dataset.url || '');
+      const idx = Number(btn.dataset.qidx);
+      const job = (toby.queue_preview || [])[idx] || null;
+      triggerAskToby(job);
     });
   });
   drawer.querySelectorAll('.toby-done-btn').forEach((btn) => {

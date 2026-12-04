@@ -1,11 +1,11 @@
 /**
  * Toby 1-Click Application Autofill Bookmarklet
  * Works on ANY PC/Mac/browser straight from GitHub Pages (zero install, syncs via Chrome bookmarks).
- * Uses React/Vue-safe native value setters + input/change/blur events across Greenhouse, Ashby,
- * Lever, SmartRecruiters, and Workday forms. NEVER clicks Submit or touches CAPTCHAs.
+ * Supports native inputs, <select>, radio buttons, AND Greenhouse/Ashby React-Select comboboxes.
+ * NEVER clicks Submit or touches CAPTCHAs.
  */
 
-function tobyBookmarkletPayload() {
+async function tobyBookmarkletPayload() {
   const P = {
     first: 'Nitin',
     middle: 'Jeremiah',
@@ -27,6 +27,8 @@ function tobyBookmarkletPayload() {
     grad: '2027',
     company: 'North Carolina State University',
   };
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const setVal = (el, val) => {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -52,10 +54,10 @@ function tobyBookmarkletPayload() {
     }
     const wl = el.closest('label');
     if (wl) parts.push(wl.innerText || '');
-    const wrap = el.closest('.field,.application-question,[class*="field"],[class*="Field"],[class*="question"],[class*="Question"],.ashby-application-form-field-entry');
+    const wrap = el.closest('.field,.application-question,.select,.select-shell,[class*="field"],[class*="Field"],[class*="question"],[class*="Question"],.ashby-application-form-field-entry,fieldset');
     if (wrap) {
-      const l = wrap.querySelector('label,legend,h3,h4,span');
-      if (l) parts.push((l.innerText || '').slice(0, 140));
+      const l = wrap.querySelector('label,legend,h3,h4,.label');
+      if (l) parts.push((l.innerText || '').slice(0, 180));
     }
     return parts.join(' | ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   };
@@ -84,6 +86,37 @@ function tobyBookmarkletPayload() {
     return null;
   };
 
+  const matchChoice = (h) => {
+    if (/authorized|legally|eligible to work|right to work|relocat/.test(h)) {
+      return (t) => t === 'yes' || t.startsWith('yes');
+    }
+    if (/sponsor|visa|h 1b|h1b|immigration/.test(h)) {
+      return (t) => t === 'yes' || t.startsWith('yes');
+    }
+    if (/gender|sex/.test(h)) {
+      return (t) => (t === 'male' || t === 'man' || (t.includes('male') && !t.includes('female')));
+    }
+    if (/hispanic|latino/.test(h)) {
+      return (t) => t === 'no' || t.startsWith('no,') || t.startsWith('no ');
+    }
+    if (/race|ethnic/.test(h)) {
+      return (t) => t.includes('asian') && !t.includes('not');
+    }
+    if (/veteran/.test(h)) {
+      return (t) => t.includes('not a protected veteran') || t.includes('not a veteran') || t === 'no';
+    }
+    if (/disab/.test(h)) {
+      return (t) => t.includes('no, i do not') || t.includes('do not have a disability') || t === 'no';
+    }
+    if (/country/.test(h)) {
+      return (t) => t === 'united states' || t.includes('united states of america') || t.includes('united states (+1)');
+    }
+    if (/how did you hear|source/.test(h)) {
+      return (t) => t.includes('company website') || t.includes('career') || t.includes('job board');
+    }
+    return null;
+  };
+
   let filled = 0;
   const docs = [document];
   document.querySelectorAll('iframe').forEach((f) => {
@@ -92,9 +125,11 @@ function tobyBookmarkletPayload() {
     } catch {}
   });
 
-  docs.forEach((doc) => {
+  for (const doc of docs) {
+    // 1. Standard text / email / tel / url inputs (skip comboboxes handled below)
     doc.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio])').forEach((el) => {
       if (el.disabled || el.readOnly || (el.value || '').trim()) return;
+      if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
       const val = matchText(getHint(el, doc));
@@ -104,20 +139,14 @@ function tobyBookmarkletPayload() {
       }
     });
 
+    // 2. Native <select> dropdowns
     doc.querySelectorAll('select').forEach((sel) => {
       if (sel.disabled) return;
-      const h = getHint(sel, doc);
-      let kws = null;
-      if (/authorized|legally|eligible to work|relocat/.test(h)) kws = ['yes'];
-      else if (/sponsor|visa|h 1b|h1b/.test(h)) kws = ['yes'];
-      else if (/veteran/.test(h)) kws = ['not a protected', 'decline', 'prefer not', 'do not wish'];
-      else if (/gender|race|ethnic|hispanic|disab/.test(h)) kws = ['decline', 'prefer not', 'do not wish', 'choose not'];
-      else if (/country/.test(h)) kws = ['united states'];
-      else if (/how did you hear|source/.test(h)) kws = ['company website', 'career', 'job board', 'other'];
-      if (!kws) return;
+      const matcher = matchChoice(getHint(sel, doc));
+      if (!matcher) return;
       for (const opt of Array.from(sel.options || [])) {
         const txt = (opt.text || '').trim().toLowerCase();
-        if (kws.some((k) => txt.includes(k))) {
+        if (txt && matcher(txt)) {
           sel.value = opt.value;
           sel.dispatchEvent(new Event('change', { bubbles: true }));
           filled += 1;
@@ -125,7 +154,62 @@ function tobyBookmarkletPayload() {
         }
       }
     });
-  });
+
+    // 3. Radio button groups (Ashby / custom forms)
+    const handledNames = new Set();
+    doc.querySelectorAll('input[type=radio]').forEach((rad) => {
+      if (rad.disabled || !rad.name || handledNames.has(rad.name)) return;
+      const wrap = rad.closest('fieldset,.field,.application-question,[class*="field"],[class*="Field"],[class*="question"]');
+      const qHint = (wrap ? (wrap.querySelector('legend,label,h3,h4')?.innerText || '') : getHint(rad, doc)).toLowerCase();
+      const matcher = matchChoice(qHint);
+      if (!matcher) return;
+      const group = Array.from(doc.querySelectorAll('input[type=radio][name="' + CSS.escape(rad.name) + '"]'));
+      for (const r of group) {
+        const lbl = (r.closest('label')?.innerText || (r.id && doc.querySelector('label[for="' + CSS.escape(r.id) + '"]')?.innerText) || r.value || '').trim().toLowerCase();
+        if (lbl && matcher(lbl)) {
+          r.click();
+          handledNames.add(rad.name);
+          filled += 1;
+          break;
+        }
+      }
+    });
+
+    // 4. React-Select / ARIA comboboxes (Greenhouse, Ashby, Workday)
+    const combos = Array.from(doc.querySelectorAll('input[role="combobox"]'));
+    for (const cb of combos) {
+      if (cb.disabled) continue;
+      const rect = cb.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) continue;
+      const hint = getHint(cb, doc);
+      const matcher = matchChoice(hint);
+      const textVal = !matcher ? matchText(hint) : null;
+      if (!matcher && !textVal) continue;
+      try {
+        cb.focus();
+        cb.click();
+        if (textVal) setVal(cb, textVal);
+        else cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
+        await sleep(180);
+        const opts = Array.from(doc.querySelectorAll('[role="option"], [class*="select__option"]'));
+        let picked = false;
+        for (const o of opts) {
+          const txt = (o.innerText || '').trim().toLowerCase();
+          if (!txt) continue;
+          if ((matcher && matcher(txt)) || (textVal && txt.includes(textVal.toLowerCase()))) {
+            o.click();
+            filled += 1;
+            picked = true;
+            break;
+          }
+        }
+        if (!picked) {
+          cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        }
+        await sleep(60);
+      } catch {}
+    }
+  }
 
   let el = document.getElementById('toby-autofill-banner');
   if (!el) {
@@ -149,5 +233,5 @@ function tobyBookmarkletPayload() {
 
 export function getTobyBookmarkletHref() {
   const src = tobyBookmarkletPayload.toString().replace(/\s+/g, ' ').trim();
-  return `javascript:(${src})();`;
+  return `javascript:void((${src})());`;
 }

@@ -64,10 +64,11 @@ work_authorization:
   earliest_start_date: "May 2027 (full-time) / Immediate for internship or co-op"
 
 voluntary_self_id_defaults:
-  gender: "Decline to self-identify"
-  race_ethnicity: "Decline to self-identify"
+  gender: "Male"
+  hispanic_latino: "No"
+  race_ethnicity: "Asian"
   veteran_status: "I am not a protected veteran"
-  disability_status: "I do not wish to answer"
+  disability_status: "No, I do not have a disability"
 
 google_workspace:
   tracker_sheet_id: "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg"

@@ -238,9 +238,14 @@
     });
 
     const job = resp?.job || null;
-    const compSlug = (job?.company || 'Application').replace(/[^A-Za-z0-9]+/g, '_');
-    const resumeFile = resp?.resumeB64 ? base64ToPdfFile(resp.resumeB64, `Nitin_Vedanand_Resume_${compSlug}.pdf`) : null;
-    const clFile = resp?.coverLetterB64 ? base64ToPdfFile(resp.coverLetterB64, `Nitin_Vedanand_CoverLetter_${compSlug}.pdf`) : null;
+    const slug = (s) => (s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    const roleSlug = [slug(job?.company || 'Application'), slug(job?.title || '').slice(0, 42)]
+      .filter(Boolean)
+      .join('_');
+    const resumeFileName = resp?.resumeName || `Nitin_Vedanand_Resume_${roleSlug}.pdf`;
+    const clFileName = resp?.coverLetterName || `Nitin_Vedanand_CoverLetter_${roleSlug}.pdf`;
+    const resumeFile = resp?.resumeB64 ? base64ToPdfFile(resp.resumeB64, resumeFileName) : null;
+    const clFile = resp?.coverLetterB64 ? base64ToPdfFile(resp.coverLetterB64, clFileName) : null;
 
     let filled = 0;
     let attachedRes = false;

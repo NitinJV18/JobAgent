@@ -10,14 +10,15 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
-async function fetchPdfBase64(pdfUrl) {
+async function fetchPdfAsset(pdfUrl) {
   if (!pdfUrl) return null;
   try {
     const proxyUrl = `${RENDER_BASE}/api/toby/pdf?url=${encodeURIComponent(pdfUrl)}`;
     const res = await fetch(proxyUrl);
     if (!res.ok) return null;
+    const filename = (res.headers.get('X-Filename') || '').trim();
     const buf = await res.arrayBuffer();
-    return arrayBufferToBase64(buf);
+    return { b64: arrayBufferToBase64(buf), filename };
   } catch {
     return null;
   }
@@ -72,16 +73,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
-      const [resumeB64, coverLetterB64] = await Promise.all([
-        job?.resume_url ? fetchPdfBase64(job.resume_url) : Promise.resolve(null),
-        job?.cover_letter_url ? fetchPdfBase64(job.cover_letter_url) : Promise.resolve(null),
+      const [resumeAsset, coverLetterAsset] = await Promise.all([
+        job?.resume_url ? fetchPdfAsset(job.resume_url) : Promise.resolve(null),
+        job?.cover_letter_url ? fetchPdfAsset(job.cover_letter_url) : Promise.resolve(null),
       ]);
 
       sendResponse({
         ok: true,
         job,
-        resumeB64,
-        coverLetterB64,
+        resumeB64: resumeAsset?.b64 || null,
+        resumeName: resumeAsset?.filename || '',
+        coverLetterB64: coverLetterAsset?.b64 || null,
+        coverLetterName: coverLetterAsset?.filename || '',
       });
     })();
     return true;

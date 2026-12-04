@@ -56,11 +56,11 @@ from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
 from toby import _drive_id_from_url, load_apply_queue  # noqa: E402
 
 
-def _download_drive_pdf_bytes(file_id: str) -> bytes | None:
-    """Download a tailored PDF from Google Drive via Service Account (read-only uses 0 quota!)."""
+def _download_drive_pdf(file_id: str) -> tuple[bytes | None, str]:
+    """Download a tailored PDF + its exact Drive filename via Service Account (read-only uses 0 quota!)."""
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if not sa_raw or not file_id:
-        return None
+        return None, ""
     try:
         from google.oauth2 import service_account
         from googleapiclient.discovery import build
@@ -71,9 +71,12 @@ def _download_drive_pdf_bytes(file_id: str) -> bytes | None:
             scopes=["https://www.googleapis.com/auth/drive.readonly"],
         )
         drive = build("drive", "v3", credentials=creds, cache_discovery=False)
-        return drive.files().get_media(fileId=file_id).execute()
+        meta = drive.files().get(fileId=file_id, fields="name").execute()
+        filename = (meta.get("name") or "").strip()
+        data = drive.files().get_media(fileId=file_id).execute()
+        return data, filename
     except Exception:
-        return None
+        return None, ""
 
 LAUREN_ONDEMAND_PROMPT = (
     "You are Lauren, Nitin Jeremiah Vedanand's Job Search and Application Strategist. "
@@ -212,6 +215,7 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Expose-Headers", "X-Filename, Content-Disposition")
         self.send_header("Access-Control-Allow-Private-Network", "true")
         if self.path.startswith("/state/") or self.path.startswith("/api/"):
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -288,20 +292,26 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             raw_url = (qs.get("url") or [""])[0].strip()
             file_id = (qs.get("file_id") or [""])[0].strip() or _drive_id_from_url(raw_url)
             pdf_bytes: bytes | None = None
+            pdf_name = ""
             if file_id:
-                pdf_bytes = _download_drive_pdf_bytes(file_id)
+                pdf_bytes, pdf_name = _download_drive_pdf(file_id)
             if not pdf_bytes and raw_url and "/pdfs/" in raw_url:
                 rel_raw = urllib.parse.unquote(raw_url.split("/pdfs/", 1)[1].split("?", 1)[0]).lstrip("/")
                 pdf_root = (ROOT_DIR / "output").resolve()
                 target = (pdf_root / rel_raw).resolve()
                 if str(target).startswith(str(pdf_root)) and target.is_file() and target.suffix.lower() == ".pdf":
                     pdf_bytes = target.read_bytes()
+                    pdf_name = target.name
             if not pdf_bytes:
                 self._send_json(404, {"error": "PDF not found or Drive read unavailable"})
                 return
             self.send_response(200)
             self.send_header("Content-Type", "application/pdf")
             self.send_header("Content-Length", str(len(pdf_bytes)))
+            if pdf_name:
+                safe_name = pdf_name.replace('"', "").replace("\r", "").replace("\n", "")
+                self.send_header("X-Filename", safe_name)
+                self.send_header("Content-Disposition", f'inline; filename="{safe_name}"')
             self.end_headers()
             self.wfile.write(pdf_bytes)
             return

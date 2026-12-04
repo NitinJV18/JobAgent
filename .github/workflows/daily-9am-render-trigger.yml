@@ -2,31 +2,52 @@ name: Daily 9 AM ET — Trigger Lauren on Render
 
 on:
   schedule:
-    # 14:00 UTC = 9:00 AM EST (winter); runs daily automatically even when your PC is off!
-    - cron: "0 14 * * *"
+    # Off-minute cron (14:07 UTC = 9:07 AM EST) avoids GitHub Actions :00 top-of-the-hour drops!
+    - cron: "7 14 * * *"
   workflow_dispatch:
 
 jobs:
   trigger-lauren:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - name: Wake Render Cozy Agent Loft & Trigger Lauren
+      - name: Wake Render, Trigger Lauren & Keep Alive Until Email Sent
         env:
           RENDER_LOFT_URL: ${{ secrets.RENDER_LOFT_URL }}
         run: |
           URL="${RENDER_LOFT_URL:-https://jobagent-inj9.onrender.com}"
           URL="${URL%/}"
           echo "Waking Render service at $URL/api/health ..."
-          for i in 1 2 3 4 5; do
-            if curl -fsS --max-time 25 "$URL/api/health"; then
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS --max-time 30 "$URL/api/health"; then
               echo ""
               break
             fi
-            echo "Waiting for Render cold start ($i/5)..."
+            echo "Waiting for Render cold start ($i/6)..."
             sleep 10
           done
+
           echo "Triggering Lauren live run at $URL/api/lauren/run ..."
           curl -fsS -X POST "$URL/api/lauren/run" \
             -H "Content-Type: application/json" \
             -d '{"hours": 24}'
           echo ""
+
+          echo "Keeping Render awake and polling until Lauren finishes..."
+          for i in $(seq 1 36); do
+            sleep 20
+            STATUS=$(curl -fsS --max-time 20 "$URL/api/lauren/status" || echo '{"running":true}')
+            echo "[$((i*20))s] $STATUS"
+            RUNNING=$(echo "$STATUS" | python3 -c "import sys,json; print(json.load(sys.stdin).get('running', False))")
+            if [ "$RUNNING" = "False" ]; then
+              EXIT_CODE=$(echo "$STATUS" | python3 -c "import sys,json; print(json.load(sys.stdin).get('last_exit_code', 1))")
+              if [ "$EXIT_CODE" != "0" ]; then
+                echo "Lauren run failed with exit code $EXIT_CODE"
+                exit 1
+              fi
+              echo "Lauren finished cleanly!"
+              exit 0
+            fi
+          done
+          echo "Timed out waiting for Lauren after 12 minutes."
+          exit 1

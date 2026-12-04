@@ -269,7 +269,7 @@ function updateRunButtonUI(running, elapsedSec = 0) {
     btn.textContent = `⏳ Working (${mins}:${secs})`;
     btn.classList.add('working');
   } else {
-    btn.textContent = localBridgeAvailable ? '▶ Run Lauren' : '▶ Watch Lauren';
+    btn.textContent = '▶ Run Lauren';
     btn.classList.remove('working');
   }
 }
@@ -279,52 +279,62 @@ async function triggerRunLaurenNow() {
   demoSequenceTimers.forEach((id) => clearTimeout(id));
   demoSequenceTimers = [];
 
-  if (localBridgeAvailable) {
+  const btn = document.getElementById('run-lauren-btn');
+  const drawerBtn = document.getElementById('drawer-run-btn');
+
+  // Always connect to Render (or local bridge) — NEVER silently fake a run when Render is waking from cold start!
+  if (!localBridgeAvailable) {
+    if (btn) btn.textContent = '⏳ Waking cloud...';
+    if (drawerBtn) drawerBtn.textContent = '⏳ Waking cloud...';
+    showToast('☁️ Waking Lauren on Render (free tier cold start takes ~25–45s)...', 8000);
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await checkLocalBridge();
+      if (localBridgeAvailable) break;
+      await new Promise((r) => setTimeout(r, 9000));
+    }
+  }
+
+  const targetBases = Array.from(
+    new Set([bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter((b) => b !== null && b !== undefined)),
+  );
+  for (const base of targetBases) {
     try {
-      const res = await fetch(`${bridgeBaseUrl}/api/lauren/run`, { method: 'POST' });
+      const res = await fetch(`${base}/api/lauren/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hours: 24 }),
+      });
       const data = await res.json();
       if (res.status === 202 || data.started) {
+        localBridgeAvailable = true;
+        bridgeBaseUrl = base;
         liveRunActive = true;
         demoState = null;
         idleActivityOverride = null;
         updateRunButtonUI(true, 0);
         setActiveCam('lauren');
-        showToast('🚀 Lauren started a fresh job scan! Watch her work — your email digest is on the way.', 5500);
+        showToast('🚀 Lauren started a live cloud job scan! Your Gmail digest & Sheet will update in ~4–6 min.', 6500);
         playSoftChime(659.25);
         pollTelemetry();
         return;
       }
-      showToast(data.message || data.error || 'Lauren is already working!', 3500);
+      if (res.status === 409) {
+        liveRunActive = true;
+        updateRunButtonUI(true, data.status?.elapsed_sec || 0);
+        showToast(data.message || 'Lauren is already mid-hunt! Watch her live in the loft.', 4500);
+        return;
+      }
+      showToast(data.message || data.error || 'Could not start Lauren — check Render status.', 5000);
+      updateRunButtonUI(false);
       return;
     } catch {
-      // Fall through to hosted demo walkthrough
+      // Try next endpoint
     }
   }
 
-  // Hosted static preview fallback (no Render/local bridge): brief walkthrough then return to idle roaming
-  showToast('✨ Playing workflow preview! (Open on Render or run start_loft.bat for live runs)', 5500);
-  playSoftChime(659.25);
-  const steps = [
-    { delay: 0, state: 'searching', cam: 'lauren' },
-    { delay: 4500, state: 'tailoring', cam: 'lauren' },
-    { delay: 9500, state: 'delivering', cam: 'mail' },
-    { delay: 14500, state: 'celebrating', cam: 'overview' },
-    { delay: 20500, state: null, cam: 'overview' },
-  ];
-  updateRunButtonUI(true, 0);
-  steps.forEach((step, idx) => {
-    const tid = setTimeout(() => {
-      demoState = step.state;
-      if (step.state) idleActivityOverride = null;
-      syncThoughtBubble();
-      sceneCtrl.setCameraPreset(step.cam);
-      if (step.state === 'celebrating') {
-        updateRunButtonUI(false);
-        playSoftChime(783.99);
-      }
-    }, step.delay);
-    demoSequenceTimers.push(tid);
-  });
+  updateRunButtonUI(false);
+  if (drawerBtn) drawerBtn.textContent = '▶ Run Now';
+  showToast('⚠️ Could not reach Render cloud server right now. Wait 30s and click Run Lauren again!', 6000);
 }
 
 function getEffectiveLaurenState() {

@@ -24,6 +24,7 @@ import json
 import os
 import re
 import smtplib
+import subprocess
 import sys
 import time
 import traceback
@@ -780,6 +781,8 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             log_entry=f"Reviewing {len(candidates)} candidate roles",
         )
         selected = _score_and_select_jobs(client, candidates, ctx)
+        del fetched, candidates
+        gc.collect()
         _log(f"[2/6] Selected {len(selected)} strong matches via {DEFAULT_GEMINI_MODEL}")
         if not selected:
             emit_lauren_state("idle", "Checked today's listings — nothing strong enough to send over yet.", progress=1.0)
@@ -852,6 +855,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
                     f"Finished {done_ai} of {len(selected)} drafts — working through the rest...",
                     progress=0.58 + 0.14 * (done_ai / len(selected)),
                 )
+        del research_map
         gc.collect()
 
         rendered_count = 0
@@ -864,9 +868,31 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
                 slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
                 job_dir = day_dir / slug
                 job_dir.mkdir(parents=True, exist_ok=True)
-                (job_dir / "spec.json").write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
+                spec_path = job_dir / "spec.json"
+                spec_path.write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
 
-                rendered = render_single_bundle(tailored["spec"], job_dir, bank)
+                # Render each bundle in an isolated short-lived subprocess so Linux immediately reclaims
+                # 100% of WeasyPrint/Pango/Cairo C-heap RAM after every role (prevents 512MB Render OOM!).
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPT_DIR / "jobagent.py"),
+                        "render-bundle",
+                        "--spec",
+                        str(spec_path),
+                        "--out-dir",
+                        str(job_dir),
+                    ],
+                    cwd=str(ROOT_DIR),
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        f"render-bundle exited {proc.returncode}: {(proc.stderr or proc.stdout or '')[-260:]}"
+                    )
+                rendered = json.loads(proc.stdout)
                 meta = dict(job)
                 meta["folder"] = str(job_dir.resolve())
                 meta["projects_highlighted"] = tailored["projects_highlighted"]
@@ -886,8 +912,6 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
                     f"Formatting PDF {rendered_count} of {total_to_render} and checking page fit...",
                     progress=0.72 + 0.12 * (rendered_count / max(1, total_to_render)),
                 )
-                if rendered_count % 3 == 0:
-                    gc.collect()
             except Exception as r_exc:
                 msg = f"{job.get('company')} - {job.get('title')}: {r_exc}"
                 _log(f"  PDF render skip [{idx}] {msg}")

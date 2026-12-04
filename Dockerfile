@@ -6,6 +6,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Lightweight WeasyPrint + font libraries (~35 MB RAM vs Chromium's 250+ MB per process!)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpango-1.0-0 \
+    libpangoft2-1.0-0 \
     libpangocairo-1.0-0 \
     libcairo2 \
     libgdk-pixbuf-2.0-0 \

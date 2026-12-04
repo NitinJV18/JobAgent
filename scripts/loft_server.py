@@ -129,19 +129,24 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         with urllib.request.urlopen(req, timeout=30) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         text_chunks: list[str] = []
-        if raw.get("output_text"):
-            text_chunks.append(str(raw["output_text"]))
-        for item in raw.get("outputs") or []:
-            if not isinstance(item, dict):
-                continue
-            if item.get("text"):
-                text_chunks.append(str(item["text"]))
-            for sub in item.get("content") or item.get("parts") or []:
-                if isinstance(sub, dict) and sub.get("text"):
-                    text_chunks.append(str(sub["text"]))
+
+        def _collect_text(node: object) -> None:
+            if isinstance(node, dict):
+                if node.get("type") == "text" and isinstance(node.get("text"), str):
+                    text_chunks.append(node["text"])
+                elif isinstance(node.get("output_text"), str):
+                    text_chunks.append(node["output_text"])
+                for k in ("steps", "outputs", "content", "parts", "message"):
+                    if k in node:
+                        _collect_text(node[k])
+            elif isinstance(node, list):
+                for item in node:
+                    _collect_text(item)
+
+        _collect_text(raw)
         text = "\n".join(text_chunks).strip()
         if not text:
-            return {"ok": False, "error": f"Empty text in response keys={list(raw.keys())}, outputs={str(raw.get('outputs'))[:200]}"}
+            return {"ok": False, "error": f"Empty text in response steps={str(raw.get('steps'))[:240]}"}
         # Extract JSON object even if wrapped in markdown fences or prose
         s_idx = text.find("{")
         e_idx = text.rfind("}")

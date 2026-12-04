@@ -168,6 +168,96 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         return {"ok": False, "error": str(exc)[:260]}
 
 
+def _load_lauren_sheet_summary() -> dict:
+    """Read live Google Sheet Applications!A2:P1000 and compute Lauren's latest batch metrics + jobs."""
+    sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    if not sa_raw:
+        return {"ok": False, "error": "GOOGLE_SERVICE_ACCOUNT_JSON not configured"}
+    try:
+        from google.oauth2 import service_account
+        from googleapiclient.discovery import build
+        from toby import _extract_url
+
+        sa_info = json.loads(sa_raw)
+        creds = service_account.Credentials.from_service_account_info(
+            sa_info,
+            scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"],
+        )
+        sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
+        sheet_id = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
+        resp = sheets.spreadsheets().values().get(
+            spreadsheetId=sheet_id,
+            range="Applications!A2:P1000",
+            valueRenderOption="FORMULA",
+        ).execute()
+        raw_rows = resp.get("values") or []
+
+        parsed_rows: list[dict] = []
+        for idx, r in enumerate(raw_rows, start=2):
+            if len(r) < 5:
+                continue
+            company = str(r[3] if len(r) > 3 else "").strip()
+            title = str(r[4] if len(r) > 4 else "").strip()
+            if not company and not title:
+                continue
+            date_found = str(r[2] if len(r) > 2 else "").strip()
+            status = str(r[1] if len(r) > 1 else "To Apply").strip()
+            url = _extract_url(r[15] if len(r) > 15 else "") or _extract_url(r[5] if len(r) > 5 else "")
+            res_url = _extract_url(r[6] if len(r) > 6 else "")
+            cl_url = _extract_url(r[7] if len(r) > 7 else "")
+            score = r[8] if len(r) > 8 else ""
+            tier = str(r[9] if len(r) > 9 else "Strong Fit").strip()
+            ats_raw = str(r[10] if len(r) > 10 else "").strip().replace("%", "")
+            ats_num: int | None = None
+            try:
+                v = float(ats_raw)
+                ats_num = round(v * 100) if 0 < v <= 1 else round(v)
+            except Exception:
+                ats_num = None
+            loc = str(r[12] if len(r) > 12 else "").strip()
+            nc_local = any(k in loc.lower() for k in ("raleigh", "durham", "cary", "charlotte", "north carolina", ", nc"))
+            parsed_rows.append({
+                "row": idx,
+                "date_found": date_found,
+                "status": status,
+                "company": company,
+                "title": title,
+                "url": url,
+                "resume_drive_url": res_url,
+                "cover_letter_drive_url": cl_url,
+                "match_score": score,
+                "tier": tier,
+                "ats_match_pct": ats_num,
+                "location": loc,
+                "nc_local": nc_local,
+            })
+
+        dates = sorted({r["date_found"] for r in parsed_rows if r["date_found"]})
+        latest_date = dates[-1] if dates else dt.date.today().isoformat()
+        latest_jobs = [r for r in parsed_rows if r["date_found"] == latest_date]
+        if not latest_jobs:
+            latest_jobs = parsed_rows[-15:]
+
+        bullseye = sum(1 for j in latest_jobs if "bullseye" in (j.get("tier") or "").lower())
+        ats_vals = [j["ats_match_pct"] for j in latest_jobs if isinstance(j.get("ats_match_pct"), int)]
+        avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 0
+
+        return {
+            "ok": True,
+            "last_run_date": latest_date,
+            "metrics": {
+                "jobs_today": len(latest_jobs),
+                "pdfs_today": len(latest_jobs) * 2,
+                "bullseye_count": bullseye,
+                "avg_ats_pct": avg_ats,
+                "total_tracked": len(parsed_rows),
+            },
+            "recent_jobs": latest_jobs,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:220]}
+
+
 def _skip_sheet_row(row_num: int) -> bool:
     """Set Applications!B{row_num} = 'Skipped' directly via Service Account."""
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
@@ -463,6 +553,10 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             return
         if self.path.startswith("/api/lauren/status"):
             self._send_json(200, RUN_STATE.to_dict())
+            return
+        if self.path.startswith("/api/lauren/sheet-summary"):
+            res = _load_lauren_sheet_summary()
+            self._send_json(200 if res.get("ok") else 502, res)
             return
         if self.path.startswith("/api/toby/queue"):
             source, jobs, applied_count, total_count = load_apply_queue_with_stats()

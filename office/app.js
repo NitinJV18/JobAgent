@@ -396,6 +396,40 @@ function isTobyExtensionInstalled() {
 let tobyLiveSynced = false;
 let tobySheetSyncInFlight = false;
 let tobyLocalStateHoldUntil = 0;
+let laurenLiveSynced = false;
+let laurenSheetSyncInFlight = false;
+
+async function syncLaurenFromSheet(showFeedback = false) {
+  if (laurenSheetSyncInFlight) return false;
+  laurenSheetSyncInFlight = true;
+  try {
+    for (const base of getCloudApiBases()) {
+      try {
+        const res = await fetch(`${base}/api/lauren/sheet-summary?t=${Date.now()}`);
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data?.ok) {
+          laurenLiveSynced = true;
+          lauren.last_run_date = data.last_run_date || lauren.last_run_date;
+          lauren.metrics = { ...(lauren.metrics || {}), ...(data.metrics || {}) };
+          lauren.recent_jobs = Array.isArray(data.recent_jobs) ? data.recent_jobs : [];
+          sceneCtrl.updateJobsCount(lauren.metrics?.jobs_today ?? lauren.recent_jobs.length);
+          if (selectedDrawer === 'lauren') renderDrawer();
+          if (showFeedback) {
+            showToast(`🔄 Synced Lauren with Live Sheet: ${lauren.metrics.jobs_today} roles from ${lauren.last_run_date}!`, 3200);
+            playSoftChime(659.25);
+          }
+          return true;
+        }
+      } catch {
+        // Try next endpoint
+      }
+    }
+    return false;
+  } finally {
+    laurenSheetSyncInFlight = false;
+  }
+}
 
 function applyLiveTobyQueueData(data) {
   if (!data || !data.ok) return false;
@@ -676,7 +710,11 @@ function renderDrawer() {
     const jobsHtml = (lauren.recent_jobs || [])
       .map((job) => {
         const stretchCls = String(job.tier || '').includes('Stretch') ? 'stretch' : '';
-        const atsLabel = job.ats_match_pct ? `${job.ats_match_pct}% ATS` : job.tier;
+        const atsLabel = formatAtsBadge(job.ats_match_pct, job.tier);
+        const slug = (s) => String(s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+        const roleSlug = [slug(job.company), slug(job.title).slice(0, 40)].filter(Boolean).join('_');
+        const resFallback = `Nitin_Vedanand_Resume_${roleSlug || 'Role'}.pdf`;
+        const clFallback = `Nitin_Vedanand_CoverLetter_${roleSlug || 'Role'}.pdf`;
         return `
           <div class="job-item">
             <div class="job-top">
@@ -686,8 +724,8 @@ function renderDrawer() {
             <div class="job-title">${esc(job.title)}</div>
             <div class="job-actions">
               <a class="mini-link primary" href="${esc(job.url)}" target="_blank" rel="noreferrer">Apply ↗</a>
-              ${job.resume_drive_url ? `<a class="mini-link pdf" href="${esc(job.resume_drive_url)}" target="_blank" rel="noreferrer">Resume PDF</a>` : ''}
-              ${job.cover_letter_drive_url ? `<a class="mini-link pdf" href="${esc(job.cover_letter_drive_url)}" target="_blank" rel="noreferrer">Cover Letter</a>` : ''}
+              ${job.resume_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_drive_url)}" data-pdf-name="${esc(resFallback)}" style="border:none;cursor:pointer;">⬇ Resume</button>` : ''}
+              ${job.cover_letter_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_drive_url)}" data-pdf-name="${esc(clFallback)}" style="border:none;cursor:pointer;">⬇ Cover Letter</button>` : ''}
             </div>
           </div>
         `;
@@ -735,11 +773,11 @@ function renderDrawer() {
         </div>
         <div class="action-links">
           <a class="action-link sheet" href="${esc(links.tracker_sheet)}" target="_blank" rel="noreferrer">📊 Live Sheet Tracker</a>
-          <a class="action-link drive" href="${esc(links.drive_folder)}" target="_blank" rel="noreferrer">📁 Drive PDFs</a>
+          <button id="drawer-lauren-sync-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">🔄 Sync Sheet</button>
         </div>
         <div class="section-heading">
-          <span>Latest Batch (${esc(lauren.last_run_date || 'Today')})</span>
-          <span style="font-size:11px;color:#6c6278">${(lauren.recent_jobs || []).length} roles</span>
+          <span>Latest Batch (${esc(lauren.last_run_date || 'Today')}) ${laurenLiveSynced ? '• 🟢 Live' : ''}</span>
+          <span style="font-size:11px;color:#6c6278">${(lauren.recent_jobs || []).length} roles • ${esc(m.total_tracked ?? 0)} total</span>
         </div>
         <div class="job-list">${jobsHtml || '<div class="future-box">No roles loaded yet.</div>'}</div>
       </div>
@@ -853,6 +891,9 @@ function renderDrawer() {
   document.getElementById('drawer-run-btn')?.addEventListener('click', () => {
     triggerRunLaurenNow();
   });
+  document.getElementById('drawer-lauren-sync-btn')?.addEventListener('click', () => {
+    syncLaurenFromSheet(true);
+  });
   document.getElementById('toby-bookmarklet-link')?.addEventListener('click', (e) => {
     e.preventDefault();
     showToast('👆 Drag "👨‍💻 Toby Autofill" up to your Chrome Bookmarks Bar (Ctrl+Shift+B to show bar)!', 4800);
@@ -911,6 +952,7 @@ const sceneCtrl = createCozyOfficeScene({
       selectedDrawer = 'lauren';
       setActiveCam('lauren');
       renderDrawer();
+      syncLaurenFromSheet(false);
       playSoftChime(587.33);
     } else if (id === 'toby') {
       selectedDrawer = 'toby';
@@ -965,6 +1007,7 @@ thoughtAnchor.addEventListener('click', () => {
   selectedDrawer = 'lauren';
   setActiveCam('lauren');
   renderDrawer();
+  syncLaurenFromSheet(false);
   playSoftChime(587.33);
 });
 tobyThoughtAnchor?.addEventListener('click', () => {
@@ -1003,10 +1046,12 @@ window.addEventListener('toby-extension-ready', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     syncTobyFromSheet(false);
+    syncLaurenFromSheet(false);
   }
 });
 window.addEventListener('focus', () => {
   syncTobyFromSheet(false);
+  syncLaurenFromSheet(false);
 });
 
 document.querySelectorAll('[data-mood]').forEach((btn) => {
@@ -1099,6 +1144,7 @@ async function pollTelemetry() {
             showToast('🎉 Lauren finished! Check your inbox & Live Sheet Tracker.', 6000);
             playSoftChime(783.99);
             syncTobyFromSheet(false);
+            syncLaurenFromSheet(false);
           } else if (st.last_error) {
             showToast(`⚠️ Lauren hit a snag: ${st.last_error}`, 7000);
           }
@@ -1110,7 +1156,18 @@ async function pollTelemetry() {
     if (!res.ok) return;
     const data = await res.json();
     if (data?.agents?.lauren) {
-      lauren = data.agents.lauren;
+      const incoming = data.agents.lauren;
+      if (laurenLiveSynced) {
+        // Keep live Sheet metrics & recent_jobs while still syncing live working animation & thought bubble
+        lauren = {
+          ...incoming,
+          last_run_date: lauren.last_run_date,
+          metrics: lauren.metrics,
+          recent_jobs: lauren.recent_jobs,
+        };
+      } else {
+        lauren = incoming;
+      }
       sceneCtrl.updateJobsCount(lauren.metrics?.jobs_today ?? 15);
       syncThoughtBubble();
       if (selectedDrawer === 'lauren') renderDrawer();
@@ -1132,11 +1189,14 @@ updateCountdown();
 setInterval(updateCountdown, 1000);
 syncThoughtBubble();
 syncTobyThoughtBubble();
-// Fire Toby live Sheet sync immediately in parallel so Toby never waits on bridge probing
+// Fire live Sheet syncs immediately in parallel for both Toby and Lauren
 syncTobyFromSheet(false);
+syncLaurenFromSheet(false);
 checkLocalBridge().then(() => {
   pollTelemetry();
   syncTobyFromSheet(false);
+  syncLaurenFromSheet(false);
 });
 setInterval(pollTelemetry, 2500);
 setInterval(() => syncTobyFromSheet(false), 15000);
+setInterval(() => syncLaurenFromSheet(false), 30000);

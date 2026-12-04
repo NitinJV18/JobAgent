@@ -1,4 +1,5 @@
 import { createCozyOfficeScene } from './scene/buildOfficeScene.js';
+import { getTobyBookmarkletHref } from './tobyBookmarklet.js';
 
 const STATE_BUBBLES = {
   idle: 'Coffee is fresh. Ready whenever you want me to check new openings.',
@@ -67,7 +68,6 @@ let toastTimer = null;
 let localBridgeAvailable = false;
 let bridgeMode = 'static';
 let bridgeBaseUrl = '';
-let tobyLocalBridgeUrl = '';
 let liveRunActive = false;
 let demoSequenceTimers = [];
 
@@ -379,52 +379,23 @@ function syncTobyThoughtBubble() {
   sceneCtrl.setTobyState(activeState);
 }
 
-async function triggerAskToby(targetLabel = '', rowNum = 0, jobUrl = '') {
-  // Always try the local Windows Toby bridge first so clicking "Fill with Toby" on GitHub Pages
-  // or Render immediately pops open Chrome on your desktop and starts filling!
-  const endpoints = [];
-  if (localBridgeAvailable && bridgeMode === 'live_local') {
-    endpoints.push(`${bridgeBaseUrl}/api/toby/run`);
-  }
-  endpoints.push('http://127.0.0.1:5173/api/toby/run', 'http://localhost:5173/api/toby/run');
-
-  for (const url of endpoints) {
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ target: targetLabel, row: Number(rowNum) || 0 }),
-      });
-      const data = await res.json();
-      if (data.started) {
-        tobyLocalBridgeUrl = url.replace('/api/toby/run', '');
-        setActiveCam('toby');
-        tobyIdleOverride = null;
-        toby.state = 'filling';
-        toby.thought_bubble = `Opening Chrome and filling out ${targetLabel || 'your next role'}...`;
-        syncTobyThoughtBubble();
-        showToast(data.message || '👨‍💻 Toby opened Chrome and is filling your application now!', 5500);
-        playSoftChime(659.25);
-        setTimeout(pollTelemetry, 700);
-        return;
-      }
-    } catch {
-      // Try next endpoint
-    }
-  }
-
-  // Fallback if the local bridge isn't running yet (e.g. on phone): open the job form directly!
+function triggerAskToby(targetLabel = '', rowNum = 0, jobUrl = '') {
+  setActiveCam('toby');
+  tobyIdleOverride = null;
+  toby.state = 'waiting_user';
+  toby.thought_bubble = `Opened ${targetLabel || 'your role'}! Click "👨‍💻 Toby Autofill" in your bookmarks bar to fill the form.`;
+  syncTobyThoughtBubble();
   if (jobUrl) {
     window.open(jobUrl, '_blank', 'noopener,noreferrer');
-    showToast('🌐 Opened the form directly! (Run scripts/start_toby_silent.vbs once on your PC for instant auto-fill)', 6000);
+    showToast(`🌐 Opened ${targetLabel || 'form'}! Click "👨‍💻 Toby Autofill" on your bookmarks bar to fill it in 1 click.`, 6000);
   } else {
-    showToast('💻 Double-click scripts/start_toby_silent.vbs once on your PC (auto-starts on reboot) so Toby can auto-fill!', 6000);
+    showToast('👆 Drag "👨‍💻 Toby Autofill" to your bookmarks bar, then click Fill with Toby on any role!', 5500);
   }
-  playSoftChime(523.25);
+  playSoftChime(659.25);
 }
 
 async function markTobyApplied(rowNum, company, title, jobUrl) {
-  const bases = [tobyLocalBridgeUrl, 'http://127.0.0.1:5173', 'http://localhost:5173', bridgeBaseUrl].filter(Boolean);
+  const bases = [bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter(Boolean);
   for (const base of bases) {
     try {
       const res = await fetch(`${base}/api/toby/mark-applied`, {
@@ -434,16 +405,22 @@ async function markTobyApplied(rowNum, company, title, jobUrl) {
       });
       const data = await res.json();
       if (data.ok) {
-        showToast(`✅ Marked ${company} as Applied!`, 3500);
+        toby.state = 'celebrating';
+        toby.thought_bubble = `Checked off ${company} in your Live Google Sheet!`;
+        syncTobyThoughtBubble();
+        showToast(`✅ Marked ${company} as Applied in your Live Sheet!`, 4000);
         playSoftChime(783.99);
-        setTimeout(pollTelemetry, 900);
+        setTimeout(() => {
+          toby.state = 'idle';
+          syncTobyThoughtBubble();
+        }, 6000);
         return;
       }
     } catch {
-      // Try next bridge
+      // Try next endpoint
     }
   }
-  showToast('⚠️ Could not reach local Toby bridge to mark Applied.', 3500);
+  showToast('⚠️ Could not reach cloud tracker right now — tick the checkbox directly in your Google Sheet!', 4500);
 }
 
 function renderDrawer() {
@@ -545,29 +522,33 @@ function renderDrawer() {
             <div class="job-actions">
               <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" data-row="${esc(job.row || 0)}" data-url="${esc(job.url || '')}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
               <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
-              ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open Form ↗</a>` : ''}
               ${job.resume_url ? `<a class="mini-link pdf" href="${esc(job.resume_url)}" target="_blank" rel="noreferrer">Resume</a>` : ''}
+              ${job.cover_letter_url ? `<a class="mini-link pdf" href="${esc(job.cover_letter_url)}" target="_blank" rel="noreferrer">Cover Letter</a>` : ''}
             </div>
           </div>
         `;
       })
       .join('');
 
+    const bookmarkletHref = getTobyBookmarkletHref();
     drawer.innerHTML = `
       <div class="drawer-header">
         <div>
           <div class="drawer-title">Toby 👨‍💻</div>
-          <div class="drawer-role">${esc(toby.role)} • Desk #2 • ${esc(toby.schedule)}</div>
+          <div class="drawer-role">${esc(toby.role)} • Desk #2 • Works on Any PC</div>
         </div>
         <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
       </div>
       <div class="drawer-body">
-        <div class="run-now-banner">
-          <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.3;">
-            🟢 Human-in-the-Loop Copilot<br>
-            <span style="font-weight:600;color:#047857;">Fills forms, attaches PDFs, fetches Gmail codes &amp; pauses before Submit</span>
+        <div class="run-now-banner" style="flex-direction:column;align-items:stretch;gap:8px;">
+          <div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
+            ⭐ 1-Time Setup (Syncs Across All Your PCs)<br>
+            <span style="font-weight:600;color:#047857;">Drag this button to your bookmarks bar, then click it on any job form you open below:</span>
           </div>
-          <button id="drawer-toby-btn" class="ctrl-btn run-now">▶ Ask Toby</button>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <a id="toby-bookmarklet-link" class="ctrl-btn run-now" href="${esc(bookmarkletHref)}" draggable="true" style="text-decoration:none;flex:1;justify-content:center;" title="Drag me onto your Chrome Bookmarks Bar!">👨‍💻 Toby Autofill</a>
+            <button id="drawer-toby-btn" class="ctrl-btn" style="background:#ffffff;border:1px solid #6ee7b7;color:#065f46;">Next Role ↗</button>
+          </div>
         </div>
         <div class="metrics-grid">
           <div class="metric-tile">
@@ -618,6 +599,11 @@ function renderDrawer() {
   });
   document.getElementById('drawer-run-btn')?.addEventListener('click', () => {
     triggerRunLaurenNow();
+  });
+  document.getElementById('toby-bookmarklet-link')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    showToast('👆 Drag "👨‍💻 Toby Autofill" up to your Chrome Bookmarks Bar (Ctrl+Shift+B to show bar)!', 4800);
+    playSoftChime(587.33);
   });
   document.getElementById('drawer-toby-btn')?.addEventListener('click', () => {
     const first = (toby.queue_preview || [])[0];
@@ -829,25 +815,6 @@ async function pollTelemetry() {
       sceneCtrl.updateTobyQueueCount(toby.metrics?.queue_count ?? (toby.queue_preview?.length || 0));
       syncTobyThoughtBubble();
       if (selectedDrawer === 'toby') renderDrawer();
-    }
-    // If Toby was launched on the local Windows bridge while viewing Render/GitHub Pages,
-    // also sync Toby's live filling/waiting_user state from the local bridge!
-    if (tobyLocalBridgeUrl && tobyLocalBridgeUrl !== bridgeBaseUrl) {
-      try {
-        const tRes = await fetch(`${tobyLocalBridgeUrl}/state/agents.json?t=${Date.now()}`);
-        if (tRes.ok) {
-          const tData = await tRes.json();
-          if (tData?.agents?.toby) {
-            toby = tData.agents.toby;
-            if (toby.state && toby.state !== 'idle') tobyIdleOverride = null;
-            sceneCtrl.updateTobyQueueCount(toby.metrics?.queue_count ?? (toby.queue_preview?.length || 0));
-            syncTobyThoughtBubble();
-            if (selectedDrawer === 'toby') renderDrawer();
-          }
-        }
-      } catch {
-        // Ignore if local bridge closed
-      }
     }
   } catch {
     // Fallback already active

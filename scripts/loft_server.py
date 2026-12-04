@@ -54,15 +54,6 @@ if str(SCRIPT_DIR) not in sys.path:
 from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
 from toby import load_apply_queue  # noqa: E402
 
-TOBY_COPILOT_PROMPT = (
-    "You are Toby, Nitin Jeremiah Vedanand's Application Copilot at Desk #2 in Nitin's Cozy Agent Loft. "
-    "Read and follow c:/Users/nitin/OneDrive/Desktop/JobAgent/.gemini/skills/toby-apply-copilot/SKILL.md "
-    "and c:/Users/nitin/OneDrive/Desktop/JobAgent/toby/profile.yaml. "
-    "Pull Lauren's unticked ('To Apply') roles from the Live Google Sheet (1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg), "
-    "stage the exact tailored 1-page Resume PDF and Cover Letter PDF, fill the application form in the browser as far as possible "
-    "(using Gmail to read any email verification code if prompted), and ALWAYS pause to ask Nitin before clicking final Submit or on any CAPTCHA/login."
-)
-
 LAUREN_ONDEMAND_PROMPT = (
     "You are Lauren, Nitin Jeremiah Vedanand's Job Search and Application Strategist. "
     "Execute a full on-demand run right now by reading and following every step in "
@@ -313,64 +304,6 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 "started": True,
                 "engine": engine,
                 "message": "Lauren is on the move! Watch her live in the loft — your Gmail digest & Sheet will update when she finishes.",
-            })
-            return
-
-        if self.path.startswith("/api/toby/run"):
-            # Parse optional target role & row from JSON body
-            target_hint = ""
-            row_num = 0
-            try:
-                clen = int(self.headers.get("Content-Length", "0"))
-                if clen > 0:
-                    body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore"))
-                    if isinstance(body, dict):
-                        if body.get("target"):
-                            target_hint = str(body["target"]).strip()
-                        if body.get("row"):
-                            row_num = int(body["row"])
-            except Exception:
-                pass
-
-            is_render_cloud = bool(os.environ.get("RENDER", "").strip())
-            if is_render_cloud:
-                self._send_json(200, {
-                    "started": False,
-                    "mode": "cloud_info",
-                    "message": "Run start_loft.bat on your PC so Toby can open a real Chrome window on your desktop and fill the form live!",
-                })
-                return
-
-            emit_toby_state(
-                state="filling",
-                thought_bubble=f"Opening Chrome to fill out {target_hint or 'the next role from Lauren\'s sheet'}...",
-                progress=0.15,
-                current_job=target_hint,
-                log_entry=f"Launching live browser autofill ({target_hint or 'next in queue'})",
-            )
-
-            def _launch_toby_autofill() -> None:
-                cmd = [sys.executable, str(SCRIPT_DIR / "toby_autofill.py")]
-                if row_num:
-                    cmd.extend(["--row", str(row_num)])
-                if target_hint:
-                    cmd.extend(["--target", target_hint])
-                try:
-                    popen_kwargs: dict = {"cwd": str(ROOT_DIR)}
-                    if sys.platform == "win32":
-                        si = subprocess.STARTUPINFO()
-                        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                        si.wShowWindow = 1  # SW_SHOWNORMAL
-                        popen_kwargs["startupinfo"] = si
-                        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-                    subprocess.Popen(cmd, **popen_kwargs)
-                except Exception as exc:
-                    emit_toby_state("idle", f"Couldn't launch Toby autofiller: {str(exc)[:80]}", progress=1.0)
-
-            threading.Thread(target=_launch_toby_autofill, daemon=True).start()
-            self._send_json(202, {
-                "started": True,
-                "message": f"Toby opened Chrome and is filling out {target_hint or 'your next application'}! Review & hit Submit when ready.",
             })
             return
 

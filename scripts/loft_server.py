@@ -37,6 +37,17 @@ ROOT_DIR = SCRIPT_DIR.parent
 OFFICE_DIR = ROOT_DIR / "office"
 LOG_FILE = ROOT_DIR / "output" / "last_ondemand_run.log"
 
+# When launched silently via pythonw.exe on Windows, sys.stdout/sys.stderr are None,
+# which causes BaseHTTPRequestHandler.log_message() to crash on the first request.
+if sys.stdout is None or sys.stderr is None:
+    _bridge_log = ROOT_DIR / "output" / "loft_bridge.log"
+    _bridge_log.parent.mkdir(parents=True, exist_ok=True)
+    _log_fh = _bridge_log.open("a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = _log_fh
+    if sys.stderr is None:
+        sys.stderr = _log_fh
+
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 

@@ -379,17 +379,14 @@ function syncTobyThoughtBubble() {
   sceneCtrl.setTobyState(activeState);
 }
 
-async function triggerAskToby(targetLabel = '', rowNum = 0) {
-  // Try current live server first, then local Windows bridge (localhost:5173) so even Render/GitHub Pages
-  // can launch Toby's visible Chrome autofiller on your PC whenever start_loft.bat is running!
+async function triggerAskToby(targetLabel = '', rowNum = 0, jobUrl = '') {
+  // Always try the local Windows Toby bridge first so clicking "Fill with Toby" on GitHub Pages
+  // or Render immediately pops open Chrome on your desktop and starts filling!
   const endpoints = [];
   if (localBridgeAvailable && bridgeMode === 'live_local') {
     endpoints.push(`${bridgeBaseUrl}/api/toby/run`);
   }
   endpoints.push('http://127.0.0.1:5173/api/toby/run', 'http://localhost:5173/api/toby/run');
-  if (localBridgeAvailable && bridgeMode !== 'live_local') {
-    endpoints.push(`${bridgeBaseUrl}/api/toby/run`);
-  }
 
   for (const url of endpoints) {
     try {
@@ -411,17 +408,18 @@ async function triggerAskToby(targetLabel = '', rowNum = 0) {
         setTimeout(pollTelemetry, 700);
         return;
       }
-      if (data.mode === 'cloud_info') {
-        showToast('💻 Double-click start_loft.bat on your PC so Toby can open Chrome & fill forms live!', 5500);
-        playSoftChime(523.25);
-        return;
-      }
     } catch {
       // Try next endpoint
     }
   }
 
-  showToast('💻 Start your local loft (start_loft.bat) so Toby can open Chrome and fill forms live!', 5500);
+  // Fallback if the local bridge isn't running yet (e.g. on phone): open the job form directly!
+  if (jobUrl) {
+    window.open(jobUrl, '_blank', 'noopener,noreferrer');
+    showToast('🌐 Opened the form directly! (Run scripts/start_toby_silent.vbs once on your PC for instant auto-fill)', 6000);
+  } else {
+    showToast('💻 Double-click scripts/start_toby_silent.vbs once on your PC (auto-starts on reboot) so Toby can auto-fill!', 6000);
+  }
   playSoftChime(523.25);
 }
 
@@ -545,7 +543,7 @@ function renderDrawer() {
             </div>
             <div class="job-title">${esc(job.title)}</div>
             <div class="job-actions">
-              <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" data-row="${esc(job.row || 0)}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
+              <button class="mini-link primary toby-prep-btn" data-target="${esc(label)}" data-row="${esc(job.row || 0)}" data-url="${esc(job.url || '')}" style="border:none;cursor:pointer;">👨‍💻 Fill with Toby</button>
               <button class="mini-link toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}" style="border:1px solid #cbd5e1;cursor:pointer;background:#ffffff;color:#475569;">Mark Applied</button>
               ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open Form ↗</a>` : ''}
               ${job.resume_url ? `<a class="mini-link pdf" href="${esc(job.resume_url)}" target="_blank" rel="noreferrer">Resume</a>` : ''}
@@ -622,11 +620,12 @@ function renderDrawer() {
     triggerRunLaurenNow();
   });
   document.getElementById('drawer-toby-btn')?.addEventListener('click', () => {
-    triggerAskToby('', 0);
+    const first = (toby.queue_preview || [])[0];
+    triggerAskToby(first ? `${first.company} — ${first.title}` : '', first?.row || 0, first?.url || '');
   });
   drawer.querySelectorAll('.toby-prep-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      triggerAskToby(btn.dataset.target || '', btn.dataset.row || 0);
+      triggerAskToby(btn.dataset.target || '', btn.dataset.row || 0, btn.dataset.url || '');
     });
   });
   drawer.querySelectorAll('.toby-done-btn').forEach((btn) => {

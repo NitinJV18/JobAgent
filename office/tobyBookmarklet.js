@@ -18,7 +18,7 @@ async function tobyBookmarkletPayload() {
     zip: '27606',
     country: 'United States',
     linkedin: 'https://www.linkedin.com/in/nitinjv/',
-    portfolio: 'https://nitinjv18.github.io/pm-portfolio/',
+    portfolio: 'https://nitinjv.me/',
     github: 'https://github.com/NitinJV18',
     school: 'North Carolina State University',
     degree: 'Master',

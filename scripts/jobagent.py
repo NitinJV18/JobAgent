@@ -189,7 +189,7 @@ def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float =
         esc(hdr.get("phone") or "984-382-9995"),
         f'<a href="mailto:{esc(hdr.get("email") or "nitinjvedanand@gmail.com")}">{esc(hdr.get("email") or "nitinjvedanand@gmail.com")}</a>',
         f'<a href="{esc(hdr.get("linkedin") or "https://www.linkedin.com/in/nitinjv/")}">linkedin.com/in/nitinjv</a>',
-        f'<a href="{esc(hdr.get("portfolio") or "https://nitinjv18.github.io/pm-portfolio/")}">Portfolio</a>',
+        f'<a href="{esc(hdr.get("portfolio") or "https://nitinjv.me/")}">Portfolio</a>',
     ]
     if hdr.get("academic_email"):
         contact_parts.insert(3, f'<a href="mailto:{esc(hdr["academic_email"])}">{esc(hdr["academic_email"])}</a>')
@@ -345,7 +345,7 @@ def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: f
         esc(hdr.get("phone") or "984-382-9995"),
         esc(hdr.get("email") or "nitinjvedanand@gmail.com"),
         "linkedin.com/in/nitinjv",
-        "nitinjv18.github.io/pm-portfolio",
+        "nitinjv.me",
     ])
     today_str = cl.get("date") or dt.date.today().strftime("%B %d, %Y")
     company = cl.get("company") or ""

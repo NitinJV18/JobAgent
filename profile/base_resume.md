@@ -5,7 +5,7 @@
 - **Phone:** 984-382-9995
 - **Emails:** nitinjvedanand@gmail.com | njvedana@ncsu.edu
 - **LinkedIn:** https://www.linkedin.com/in/nitinjv/
-- **Portfolio:** https://nitinjv18.github.io/pm-portfolio/
+- **Portfolio:** https://nitinjv.me/
 
 ## Education
 

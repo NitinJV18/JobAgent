@@ -11,7 +11,7 @@ This skill orchestrates the end-to-end daily job search, application tailoring, 
 1. **Strict Truthfulness**: NEVER fabricate employers, titles, dates, degrees, GPAs, certifications, skills, or numerical metrics. Every bullet and claim MUST come strictly from:
    - `c:/Users/nitin/OneDrive/Desktop/JobAgent/profile/base_resume.md`
    - `c:/Users/nitin/OneDrive/Desktop/JobAgent/profile/portfolio_summary.md`
-   - `c:/Users/nitin/OneDrive/Desktop/JobAgent/profile/project_urls.json` (ALWAYS link every project on tailored resumes to its exact unique portfolio URL `https://nitinjv18.github.io/pm-portfolio/projects/<id>`, never the generic homepage!)
+   - `c:/Users/nitin/OneDrive/Desktop/JobAgent/profile/project_urls.json` (ALWAYS link every project on tailored resumes to its exact unique portfolio URL `https://nitinjv.me/projects/<id>`, never the generic homepage!)
    - `c:/Users/nitin/OneDrive/Desktop/JobAgent/profile/portfolio.json`
 2. **24-Hour Freshness & Strict Filtering**: Only include US roles opened in the last 24 hours not yet in `history/seen_jobs.json`. Auto-exclude roles requiring `8+ years` experience, US citizenship, security clearances, or explicitly stating no visa sponsorship. Tag every kept role as **`Bullseye Fit`**, **`Strong Fit`**, or **`Smart Stretch`**.
 3. **Mandatory Company Research + Human, Witty, Casual, Dash-Free Cover Letters**:

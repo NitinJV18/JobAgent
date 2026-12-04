@@ -1,70 +1,70 @@
 {
-  "portfolio_base": "https://nitinjv18.github.io/pm-portfolio/",
+  "portfolio_base": "https://nitinjv.me/",
   "projects": [
     {
       "id": "fitseal-pil",
       "title": "FitSeal: Brand-Neutral Scan-to-Fit Snorkel Ecosystem (PIL)",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/fitseal-pil",
+      "url": "https://nitinjv.me/projects/fitseal-pil",
       "match_keywords": ["fitseal", "snorkel", "scan-to-fit", "ocean-view-pil", "product innovation lab"]
     },
     {
       "id": "ncsu-camp",
       "title": "Inside Alex's Brain: NCSU AI Admissions Simulator & Strategy Studio",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/ncsu-camp",
+      "url": "https://nitinjv.me/projects/ncsu-camp",
       "match_keywords": ["inside alex", "admissions simulator", "college application assistant", "ncsu-camp", "ncsu ai admissions"]
     },
     {
       "id": "student-ai-math-ml",
       "title": "Student-AI Math Performance Prediction & Educator Triage",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/student-ai-math-ml",
+      "url": "https://nitinjv.me/projects/student-ai-math-ml",
       "match_keywords": ["student-ai math", "educator triage", "math performance", "em 538", "student ai math"]
     },
     {
       "id": "openai-smb",
       "title": "OpenAI: ChatGPT Business (\"The Missing Middle\")",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/openai-smb",
+      "url": "https://nitinjv.me/projects/openai-smb",
       "match_keywords": ["chatgpt business", "missing middle", "openai-smb", "openai smb"]
     },
     {
       "id": "caterpillar-taas",
       "title": "Caterpillar Inc.: Throughput-as-a-Service (TaaS)",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/caterpillar-taas",
+      "url": "https://nitinjv.me/projects/caterpillar-taas",
       "match_keywords": ["caterpillar", "throughput-as-a-service", "taas", "cat 793", "autonomous haulage"]
     },
     {
       "id": "nvidia-rubin",
       "title": "NVIDIA Rubin Platform: \"Control Over Scale\"",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/nvidia-rubin",
+      "url": "https://nitinjv.me/projects/nvidia-rubin",
       "match_keywords": ["nvidia rubin", "control over scale", "rubin platform"]
     },
     {
       "id": "medical-nlp",
       "title": "Clinical NLP: Automated Medical Note De-Identification",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/medical-nlp",
+      "url": "https://nitinjv.me/projects/medical-nlp",
       "match_keywords": ["medical note", "clinical nlp", "de-identification", "phi detection", "medical-nlp"]
     },
     {
       "id": "eeg-ml",
       "title": "Neurological Biometrics: EEG Cognitive State Classification",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/eeg-ml",
+      "url": "https://nitinjv.me/projects/eeg-ml",
       "match_keywords": ["eeg", "neurological biometrics", "cognitive state"]
     },
     {
       "id": "tesla-cybertruck",
       "title": "Tesla Cybertruck: Product Lifecycle Management (PLM)",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/tesla-cybertruck",
+      "url": "https://nitinjv.me/projects/tesla-cybertruck",
       "match_keywords": ["cybertruck", "tesla cybertruck", "em 507"]
     },
     {
       "id": "nexaflow-cascade",
       "title": "NexaFlow Logistics: The Cascade Interceptor",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/nexaflow-cascade",
+      "url": "https://nitinjv.me/projects/nexaflow-cascade",
       "match_keywords": ["nexaflow", "cascade interceptor"]
     },
     {
       "id": "jwst-csa",
       "title": "James Webb Space Telescope (JWST) & CSA",
-      "url": "https://nitinjv18.github.io/pm-portfolio/projects/jwst-csa",
+      "url": "https://nitinjv.me/projects/jwst-csa",
       "match_keywords": ["james webb", "jwst", "canadian space agency"]
     },
     {

@@ -80,7 +80,7 @@ HEADER_INFO = {
     "email": "nitinjvedanand@gmail.com",
     "academic_email": "njvedana@ncsu.edu",
     "linkedin": "https://www.linkedin.com/in/nitinjv/",
-    "portfolio": "https://nitinjv18.github.io/pm-portfolio/",
+    "portfolio": "https://nitinjv.me/",
 }
 
 
@@ -321,7 +321,7 @@ Return ONLY a valid JSON object matching this exact schema:
         "id": "exact-id-from-project_urls",
         "name": "Project Title",
         "subtitle": "Short subtitle",
-        "url": "https://nitinjv18.github.io/pm-portfolio/projects/<id>",
+        "url": "https://nitinjv.me/projects/<id>",
         "dates": "Period",
         "bullets": ["1 concise impact bullet with **bolded metrics**"]
       }}

@@ -11,7 +11,7 @@ candidate:
   phone: "984-382-9995"
   current_location: "Raleigh, NC"
   linkedin: "https://www.linkedin.com/in/nitinjv/"
-  portfolio_url: "https://nitinjv18.github.io/pm-portfolio/"
+  portfolio_url: "https://nitinjv.me/"
   graduation_date: "May 2027"
   prior_experience_years: 4
 
@@ -94,7 +94,7 @@ tailoring:
     - "NEVER fabricate experience, titles, employers, dates, degrees, certifications, or metrics."
     - "Draw ONLY from profile/base_resume.md and profile/portfolio_summary.md (and profile/portfolio.json for exact case study details)."
     - "Select the 3–4 most relevant portfolio case studies/projects for each specific job description."
-    - "ALWAYS link every project on tailored resumes directly to its unique portfolio URL from profile/project_urls.json (https://nitinjv18.github.io/pm-portfolio/projects/<id>), never to the generic portfolio homepage."
+    - "ALWAYS link every project on tailored resumes directly to its unique portfolio URL from profile/project_urls.json (https://nitinjv.me/projects/<id>), never to the generic portfolio homepage."
     - "Mirror the job description's keywords naturally across bullets, skills, and project selection."
     - "Keep resume strictly to 1 crisp ATS-friendly page and cover letter to 1 crisp page."
   cover_letter_style:

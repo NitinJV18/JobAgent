@@ -12,7 +12,7 @@ async function tobyBookmarkletPayload() {
     last: 'Vedanand',
     full: 'Nitin Jeremiah Vedanand',
     email: 'nitinjvedanand@gmail.com',
-    phone: '984-382-9995',
+    phone: '+1 9843829995',
     city: 'Raleigh',
     loc: 'Raleigh, NC',
     zip: '27606',
@@ -73,7 +73,7 @@ async function tobyBookmarkletPayload() {
     if (/phone|mobile|telephone/.test(h)) return P.phone;
     if (/linkedin/.test(h)) return P.linkedin;
     if (/github/.test(h)) return P.github;
-    if (/portfolio|website|personal site|personal url|other website/.test(h)) return P.portfolio;
+    if (/portfolio|website|web site|homepage|home page|personal site|personal url|other website|blog|link|url/.test(h)) return P.portfolio;
     if (/postal|zip/.test(h)) return P.zip;
     if (/^city$|current city/.test(h)) return P.city;
     if (/location|where are you located|where are you based/.test(h)) return P.loc;

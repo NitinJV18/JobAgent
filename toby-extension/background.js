@@ -90,6 +90,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.type === 'TOBY_SMART_FILL') {
+    (async () => {
+      let screenshot_b64 = '';
+      try {
+        const winId = sender?.tab?.windowId;
+        if (winId !== undefined) {
+          screenshot_b64 = await new Promise((resolve) => {
+            chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 50 }, (dataUrl) => {
+              if (chrome.runtime.lastError || !dataUrl) resolve('');
+              else resolve(dataUrl);
+            });
+          });
+        }
+      } catch {
+        screenshot_b64 = '';
+      }
+
+      try {
+        const res = await fetch(`${RENDER_BASE}/api/toby/smart-fill`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fields: msg.fields || [],
+            screenshot_b64,
+            page_url: msg.pageUrl || sender?.tab?.url || '',
+            page_title: msg.pageTitle || sender?.tab?.title || '',
+            job: msg.job || null,
+          }),
+        });
+        const data = await res.json();
+        sendResponse(data);
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
   if (msg?.type === 'TOBY_MARK_APPLIED') {
     (async () => {
       const job = msg.job || {};

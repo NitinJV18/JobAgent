@@ -57,6 +57,86 @@ from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
 from toby import _drive_id_from_url, load_apply_queue, load_apply_queue_with_stats  # noqa: E402
 
 
+def _toby_smart_fill_gemini(payload: dict) -> dict:
+    """
+    Lightweight multimodal Smart Fill using Gemini 2.5 Flash over pure urllib.request
+    (0 MB extra SDK RAM on Render Free Tier!). Inspects both the visible viewport screenshot
+    and the structured list of unfilled DOM fields to return exact fill actions.
+    """
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {"ok": False, "error": "GEMINI_API_KEY not configured"}
+
+    fields = payload.get("fields") or []
+    if not fields:
+        return {"ok": True, "actions": []}
+
+    profile_path = ROOT_DIR / "toby" / "profile.yaml"
+    profile_txt = profile_path.read_text(encoding="utf-8") if profile_path.exists() else ""
+    job = payload.get("job") or {}
+    page_url = str(payload.get("page_url") or "")
+    page_title = str(payload.get("page_title") or "")
+
+    prompt = (
+        "You are Toby, an expert job application form-filling assistant for Nitin Jeremiah Vedanand.\n"
+        "You are looking at a screenshot of a live job application form AND a JSON list of currently UNFILLED visible fields.\n"
+        "Use BOTH the visual layout in the screenshot and the field metadata to decide what to fill for each field.\n\n"
+        "STRICT RULES:\n"
+        "1. NEVER fabricate employers, degrees, certifications, or metrics. Use ONLY facts from Candidate Profile below.\n"
+        "2. NEVER fill passwords, OTP codes, SSN, bank details, or CAPTCHA fields — omit them.\n"
+        "3. NEVER include a Submit button action.\n"
+        "4. If a phone field has a separate Country code dropdown next to it, put '984-382-9995' (no +1) in Phone and select 'United States' in Country. Otherwise put '+1 9843829995'.\n"
+        "5. For any website / portfolio / personal link field, use 'https://nitinjv.me/'.\n"
+        "6. For work authorization: legally authorized in US = Yes; require sponsorship (H-1B/visa now or future) = Yes; willing to relocate / hybrid / onsite = Yes.\n"
+        "7. For EEO / voluntary self-id: Gender = Male / Man, Hispanic/Latino = No, Race = South Asian or Asian, Veteran = Not a protected veteran, Disability = No.\n"
+        "8. For 'Previously worked at <Company>?' or 'Have relatives at <Company>?' = No.\n"
+        "9. For 'How did you hear about us?' = Company Website / Careers Page / Job Board / LinkedIn.\n"
+        "10. For dropdowns/radios/button-groups that provide an 'options' list, pick the EXACT option text from 'options' that best matches.\n"
+        "11. For searchable comboboxes with no pre-listed options, set action='select', value='<target option text>', and search='<short search text to type>'.\n"
+        "12. Skip truly open-ended essay questions (like 'Why do you want to work here?' > 1 sentence) unless it's a short factual field (like expected graduation 'May 2027', GPA '3.9', notice period 'Immediate / May 2027', years of experience '2').\n\n"
+        f"CURRENT JOB: {job.get('company', '')} — {job.get('title', '')} ({page_title} | {page_url})\n\n"
+        f"CANDIDATE PROFILE:\n{profile_txt}\n\n"
+        f"UNFILLED FIELDS JSON:\n{json.dumps(fields[:45], ensure_ascii=False)}\n\n"
+        "Return ONLY JSON matching this schema:\n"
+        '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional string for searchable combobox"}]}'
+    )
+
+    parts: list[dict] = [{"text": prompt}]
+    shot = str(payload.get("screenshot_b64") or "").strip()
+    if shot:
+        if "," in shot[:60]:
+            shot = shot.split(",", 1)[1]
+        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": shot}})
+
+    model = os.environ.get("TOBY_VISION_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
+    req_body = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {
+            "temperature": 0.1,
+            "responseMimeType": "application/json",
+            "maxOutputTokens": 2048,
+        },
+    }
+    try:
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(req_body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        text = raw["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+        actions = parsed.get("actions") if isinstance(parsed, dict) else []
+        if not isinstance(actions, list):
+            actions = []
+        return {"ok": True, "model": model, "actions": actions}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:260]}
+
+
 def _download_drive_pdf(file_id: str) -> tuple[bytes | None, str]:
     """Download a tailored PDF + its exact Drive filename via Service Account (read-only uses 0 quota!)."""
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
@@ -459,6 +539,20 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 "engine": engine,
                 "message": "Lauren is on the move! Watch her live in the loft — your Gmail digest & Sheet will update when she finishes.",
             })
+            return
+
+        if self.path.startswith("/api/toby/smart-fill"):
+            try:
+                clen = int(self.headers.get("Content-Length", "0"))
+                if clen > 3_500_000:
+                    self._send_json(413, {"ok": False, "error": "Payload too large"})
+                    return
+                body = json.loads(self.rfile.read(clen).decode("utf-8", errors="ignore")) if clen > 0 else {}
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                return
+            res = _toby_smart_fill_gemini(body if isinstance(body, dict) else {})
+            self._send_json(200 if res.get("ok") else 502, res)
             return
 
         if self.path.startswith("/api/toby/mark-applied"):

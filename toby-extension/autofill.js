@@ -210,8 +210,9 @@
       ${
         ready
           ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="toby-smart-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#fef08a;color:#713f12;font-weight:700;font-size:12px;cursor:pointer;" title="Have Toby visually scan the current screen and fill any missed fields">🧠 Smart Fill</button>
               <button id="toby-refill-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#ffffff;color:#065f46;font-weight:700;font-size:12px;cursor:pointer;">↻ Re-Fill</button>
-              ${job?.row ? `<button id="toby-applied-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#10b981;color:#ffffff;font-weight:700;font-size:12px;cursor:pointer;">✅ Mark Applied in Sheet</button>` : ''}
+              ${job?.row ? `<button id="toby-applied-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#10b981;color:#ffffff;font-weight:700;font-size:12px;cursor:pointer;">✅ Mark Applied</button>` : ''}
               <button id="toby-close-btn" style="border:1px solid rgba(255,255,255,0.4);border-radius:8px;padding:5px 9px;background:transparent;color:#ffffff;font-weight:700;font-size:12px;cursor:pointer;margin-left:auto;">✕</button>
             </div>`
           : ''
@@ -219,6 +220,11 @@
     `;
     bar.querySelector('#toby-close-btn')?.addEventListener('click', () => bar.remove());
     bar.querySelector('#toby-refill-btn')?.addEventListener('click', () => runTobyFill(true));
+    bar.querySelector('#toby-smart-btn')?.addEventListener('click', async () => {
+      showBanner('🧠 Toby is looking at the screen layout to fill remaining fields...', job, false);
+      const extra = await runSmartVisionFill(job);
+      showBanner(`🧠 Smart Fill updated ${extra} more field${extra === 1 ? '' : 's'}! Review & hit Submit.`, job, true);
+    });
     bar.querySelector('#toby-applied-btn')?.addEventListener('click', (e) => {
       const btn = e.currentTarget;
       btn.textContent = 'Saving...';
@@ -405,13 +411,266 @@
       } catch {}
     }
 
+    // 6. Visual + Layout Smart Fill Pass (inspects screenshot + remaining unfilled fields via Gemini 2.5 Flash)
+    const remainingBefore = collectUnfilledFields();
+    let smartFilled = 0;
+    if (remainingBefore.length > 0) {
+      showBanner(`🧠 Toby filled ${filled} fields — scanning screen layout for ${remainingBefore.length} remaining...`, job, false);
+      smartFilled = await runSmartVisionFill(job, remainingBefore);
+      filled += smartFilled;
+    }
+
     const pdfSummary =
       attachedRes && attachedCl
         ? 'Resume + Cover Letter PDFs attached'
         : attachedRes
           ? 'Resume PDF attached'
           : 'PDFs ready in Toby sidebar';
-    showBanner(`✅ Toby filled ${filled} fields (${pdfSummary})! Review below & hit Submit.`, job, true);
+    const smartNote = smartFilled > 0 ? ` (+${smartFilled} via layout AI)` : '';
+    showBanner(`✅ Toby filled ${filled} fields${smartNote} (${pdfSummary})! Review & hit Submit.`, job, true);
+  }
+
+  function isVisible(el) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return false;
+    const cs = window.getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none';
+  }
+
+  function getRichLabel(el) {
+    const base = [];
+    const lby = el.getAttribute('aria-labelledby');
+    if (lby) {
+      lby.split(/\s+/).forEach((id) => {
+        const n = document.getElementById(id);
+        if (n) base.push((n.innerText || '').trim());
+      });
+    }
+    if (el.id) {
+      try {
+        const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (l) base.push((l.innerText || '').trim());
+      } catch {}
+    }
+    const wrap = el.closest('.application-question,.ashby-application-form-field-entry,fieldset,.field,[class*="field"],[class*="question"]');
+    if (wrap) {
+      const qEl = wrap.querySelector('legend,label,h3,h4,[class*="label"]');
+      if (qEl) base.push((qEl.innerText || '').trim());
+    }
+    ['aria-label', 'placeholder', 'name', 'id'].forEach((a) => {
+      const v = el.getAttribute(a);
+      if (v) base.push(v);
+    });
+    return Array.from(new Set(base.filter(Boolean))).join(' | ').slice(0, 260);
+  }
+
+  function collectUnfilledFields() {
+    document.querySelectorAll('[data-toby-id]').forEach((n) => n.removeAttribute('data-toby-id'));
+    const fields = [];
+    let seq = 0;
+
+    // A. Text inputs & textareas
+    document
+      .querySelectorAll(
+        'input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password]), textarea',
+      )
+      .forEach((el) => {
+        if (el.disabled || el.readOnly || !isVisible(el)) return;
+        if ((el.id || '').includes('iti-')) return;
+        if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return;
+        if ((el.value || '').trim().length > 0) return;
+        const id = `tf_${seq++}`;
+        el.setAttribute('data-toby-id', id);
+        fields.push({
+          id,
+          kind: el.tagName === 'TEXTAREA' ? 'textarea' : 'text',
+          label: getRichLabel(el),
+          placeholder: el.getAttribute('placeholder') || '',
+        });
+      });
+
+    // B. Native <select>
+    document.querySelectorAll('select').forEach((sel) => {
+      if (sel.disabled || !isVisible(sel)) return;
+      const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
+      if (sel.value && curTxt && !/^select|^choose|^--/.test(curTxt)) return;
+      const id = `tf_${seq++}`;
+      sel.setAttribute('data-toby-id', id);
+      const options = Array.from(sel.options || [])
+        .map((o) => (o.text || '').trim())
+        .filter((t) => t && !/^select|^choose|^--/i.test(t))
+        .slice(0, 40);
+      fields.push({ id, kind: 'select', label: getRichLabel(sel), options });
+    });
+
+    // C. React-Select / ARIA comboboxes
+    document.querySelectorAll('input[role="combobox"]').forEach((cb) => {
+      if (cb.disabled || !isVisible(cb) || (cb.id || '').includes('iti-')) return;
+      const ctrl = cb.closest('.select__control, [class*="control"]');
+      const existingVal = ctrl?.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value');
+      if (existingVal && (existingVal.innerText || '').trim()) return;
+      const id = `tf_${seq++}`;
+      cb.setAttribute('data-toby-id', id);
+      fields.push({ id, kind: 'combobox', label: getRichLabel(cb) });
+    });
+
+    // D. Unchecked radio groups
+    const seenRadios = new Set();
+    document.querySelectorAll('input[type=radio]').forEach((rad) => {
+      if (rad.disabled || !rad.name || seenRadios.has(rad.name)) return;
+      seenRadios.add(rad.name);
+      const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(rad.name)}"]`));
+      if (group.some((r) => r.checked)) return;
+      const wrap = rad.closest('fieldset,.field,.application-question,.ashby-application-form-field-entry,[class*="question"]');
+      const label = (wrap?.querySelector('legend,label,h3,h4')?.innerText || getRichLabel(rad)).trim().slice(0, 260);
+      const options = [];
+      const id = `tf_${seq++}`;
+      group.forEach((r) => {
+        r.setAttribute('data-toby-id', id);
+        const optTxt = (
+          r.closest('label')?.innerText ||
+          (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText) ||
+          r.value ||
+          ''
+        ).trim();
+        if (optTxt) options.push(optTxt);
+      });
+      if (options.length > 0) fields.push({ id, kind: 'radio', label, options });
+    });
+
+    // E. Ashby / custom Yes-No pill button groups
+    document.querySelectorAll('.ashby-application-form-yesno, [role="radiogroup"]').forEach((grp) => {
+      if (!isVisible(grp) || grp.querySelector('input[type=radio]')) return;
+      const btns = Array.from(grp.querySelectorAll('button')).filter((b) => isVisible(b));
+      if (btns.length < 2 || btns.length > 6) return;
+      if (btns.some((b) => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true')) return;
+      const id = `tf_${seq++}`;
+      grp.setAttribute('data-toby-id', id);
+      const wrap = grp.closest('.ashby-application-form-field-entry,.application-question,fieldset,[class*="field"]');
+      const label = (wrap?.querySelector('label,legend,h3,h4')?.innerText || grp.getAttribute('aria-label') || '').trim().slice(0, 260);
+      fields.push({
+        id,
+        kind: 'button_group',
+        label,
+        options: btns.map((b) => (b.innerText || '').trim()).filter(Boolean),
+      });
+    });
+
+    return fields;
+  }
+
+  async function runSmartVisionFill(job, preScannedFields = null) {
+    const fields = preScannedFields || collectUnfilledFields();
+    if (!fields.length) return 0;
+
+    const resp = await new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        {
+          type: 'TOBY_SMART_FILL',
+          fields,
+          pageUrl: window.location.href,
+          pageTitle: document.title || '',
+          job,
+        },
+        (r) => resolve(r || { ok: false }),
+      );
+    });
+    if (!resp?.ok || !Array.isArray(resp.actions)) return 0;
+
+    let count = 0;
+    for (const act of resp.actions) {
+      if (!act?.id || !act?.action) continue;
+      const val = String(act.value || '').trim();
+      const nodes = Array.from(document.querySelectorAll(`[data-toby-id="${CSS.escape(act.id)}"]`));
+      if (!nodes.length) continue;
+      const el = nodes[0];
+
+      try {
+        if (act.action === 'type' && val) {
+          if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+            setVal(el, val);
+            el.dispatchEvent(new Event('blur', { bubbles: true }));
+            count += 1;
+          }
+        } else if (act.action === 'select' && val) {
+          const targetLower = val.toLowerCase();
+          if (el.tagName === 'SELECT') {
+            const opt =
+              Array.from(el.options).find((o) => (o.text || '').trim().toLowerCase() === targetLower) ||
+              Array.from(el.options).find((o) => (o.text || '').trim().toLowerCase().includes(targetLower));
+            if (opt) {
+              el.value = opt.value;
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              count += 1;
+            }
+          } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
+            const ctrl = el.closest('.select__control, [class*="control"]');
+            const toggleBtn = ctrl ? ctrl.querySelector('button') : null;
+            if (toggleBtn) {
+              toggleBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              toggleBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+              toggleBtn.click();
+            } else if (ctrl) {
+              ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            }
+            el.focus();
+            const searchTxt = String(act.search || '').trim();
+            if (searchTxt) {
+              setVal(el, searchTxt);
+              await sleep(450);
+            } else {
+              await sleep(220);
+            }
+            const opts = Array.from(document.querySelectorAll('.select__option, [class*="select__option"], [role="option"]')).filter(
+              (o) => !o.closest('.iti__country-list') && isVisible(o),
+            );
+            const chosen =
+              opts.find((o) => (o.innerText || '').trim().toLowerCase() === targetLower) ||
+              opts.find((o) => (o.innerText || '').trim().toLowerCase().includes(targetLower));
+            if (chosen) {
+              chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+              chosen.click();
+              count += 1;
+            } else if (toggleBtn) {
+              toggleBtn.click();
+            }
+            await sleep(110);
+          }
+        } else if (act.action === 'click' && val) {
+          const targetLower = val.toLowerCase();
+          if (el.type === 'radio') {
+            const matchRad = nodes.find((r) => {
+              const t = (
+                r.closest('label')?.innerText ||
+                (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText) ||
+                r.value ||
+                ''
+              )
+                .trim()
+                .toLowerCase();
+              return t === targetLower || t.includes(targetLower);
+            });
+            if (matchRad) {
+              matchRad.click();
+              count += 1;
+            }
+          } else {
+            const btns = Array.from(el.querySelectorAll('button')).filter((b) => isVisible(b));
+            const matchBtn =
+              btns.find((b) => (b.innerText || '').trim().toLowerCase() === targetLower) ||
+              btns.find((b) => (b.innerText || '').trim().toLowerCase().includes(targetLower));
+            if (matchBtn) {
+              matchBtn.click();
+              count += 1;
+            }
+          }
+        } else if (act.action === 'check' && el.type === 'checkbox' && !el.checked) {
+          el.click();
+          count += 1;
+        }
+      } catch {}
+    }
+    return count;
   }
 
   chrome.runtime.onMessage.addListener((msg) => {

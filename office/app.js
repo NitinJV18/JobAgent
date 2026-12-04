@@ -383,6 +383,66 @@ function isTobyExtensionInstalled() {
   return document.documentElement.dataset.tobyExtension === '1';
 }
 
+let tobyLiveSynced = false;
+let tobySheetSyncInFlight = false;
+let tobyLocalStateHoldUntil = 0;
+
+function applyLiveTobyQueueData(data) {
+  if (!data || !data.ok) return false;
+  const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+  const count = typeof data.count === 'number' ? data.count : jobs.length;
+  const appliedCount =
+    typeof data.applied_count === 'number' ? data.applied_count : (toby.metrics?.submitted_total ?? 0);
+  tobyLiveSynced = true;
+  toby.queue_preview = jobs;
+  toby.metrics = {
+    ...(toby.metrics || {}),
+    queue_count: count,
+    submitted_total: appliedCount,
+    total_count: data.total_count ?? count + appliedCount,
+  };
+  if ((toby.state || 'idle') === 'idle' && Date.now() > tobyLocalStateHoldUntil) {
+    toby.thought_bubble =
+      count > 0
+        ? `${count} unticked role${count === 1 ? '' : 's'} in your Sheet — click me to fill the next one!`
+        : 'All caught up! Zero unticked roles left in your Sheet.';
+  }
+  sceneCtrl.updateTobyQueueCount(count);
+  syncTobyThoughtBubble();
+  if (selectedDrawer === 'toby') renderDrawer();
+  return true;
+}
+
+async function syncTobyFromSheet(showFeedback = false) {
+  if (tobySheetSyncInFlight) return false;
+  tobySheetSyncInFlight = true;
+  const bases = Array.from(new Set([bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter((b) => b !== null && b !== undefined)));
+  try {
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/api/toby/queue?t=${Date.now()}`);
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (applyLiveTobyQueueData(data)) {
+          if (showFeedback) {
+            showToast(`🔄 Synced live Sheet: ${data.count} unticked, ${data.applied_count ?? 0} applied!`, 3200);
+            playSoftChime(659.25);
+          }
+          return true;
+        }
+      } catch {
+        // Try next endpoint
+      }
+    }
+    if (showFeedback) {
+      showToast('⚠️ Could not reach cloud Sheet sync right now — retrying shortly.', 3600);
+    }
+    return false;
+  } finally {
+    tobySheetSyncInFlight = false;
+  }
+}
+
 function triggerAskToby(jobObj = null) {
   const job = jobObj || (toby.queue_preview || [])[0] || null;
   const label = job ? `${job.company} — ${job.title}` : 'your next role';
@@ -391,6 +451,7 @@ function triggerAskToby(jobObj = null) {
 
   if (job && isTobyExtensionInstalled()) {
     toby.state = 'filling';
+    tobyLocalStateHoldUntil = Date.now() + 18000;
     toby.thought_bubble = `Opening ${job.company} — attaching your tailored PDFs & filling out the form...`;
     syncTobyThoughtBubble();
     window.postMessage({ type: 'TOBY_FILL_JOB', job }, '*');
@@ -405,6 +466,7 @@ function triggerAskToby(jobObj = null) {
   }
 
   toby.state = 'waiting_user';
+  tobyLocalStateHoldUntil = Date.now() + 12000;
   toby.thought_bubble = `Opened ${label}! Click "👨‍💻 Toby Autofill" in your bookmarks bar to fill the form.`;
   syncTobyThoughtBubble();
   if (job?.url) {
@@ -417,16 +479,40 @@ function triggerAskToby(jobObj = null) {
 }
 
 async function markTobyApplied(rowNum, company, title, jobUrl) {
-  const bases = [bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter(Boolean);
+  // Optimistic instant UI update while the cloud Sheet write completes
+  const rowInt = Number(rowNum);
+  const prevQueue = [...(toby.queue_preview || [])];
+  const prevCount = toby.metrics?.queue_count ?? prevQueue.length;
+  const prevSubmitted = toby.metrics?.submitted_total ?? 0;
+
+  toby.queue_preview = prevQueue.filter((j) => Number(j.row) !== rowInt);
+  toby.metrics = {
+    ...(toby.metrics || {}),
+    queue_count: Math.max(0, prevCount - 1),
+    submitted_total: prevSubmitted + 1,
+  };
+  toby.state = 'celebrating';
+  tobyLocalStateHoldUntil = Date.now() + 9000;
+  toby.thought_bubble = `Checking off ${company} in your Live Google Sheet...`;
+  sceneCtrl.updateTobyQueueCount(toby.metrics.queue_count);
+  syncTobyThoughtBubble();
+  if (selectedDrawer === 'toby') renderDrawer();
+
+  const bases = Array.from(new Set([bridgeBaseUrl, 'https://jobagent-inj9.onrender.com'].filter((b) => b !== null && b !== undefined)));
   for (const base of bases) {
     try {
       const res = await fetch(`${base}/api/toby/mark-applied`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ row: Number(rowNum), company, title, url: jobUrl }),
+        body: JSON.stringify({ row: rowInt, company, title, url: jobUrl }),
       });
       const data = await res.json();
       if (data.ok) {
+        if (Array.isArray(data.jobs)) {
+          applyLiveTobyQueueData(data);
+        } else {
+          syncTobyFromSheet(false);
+        }
         toby.state = 'celebrating';
         toby.thought_bubble = `Checked off ${company} in your Live Google Sheet!`;
         syncTobyThoughtBubble();
@@ -434,14 +520,23 @@ async function markTobyApplied(rowNum, company, title, jobUrl) {
         playSoftChime(783.99);
         setTimeout(() => {
           toby.state = 'idle';
-          syncTobyThoughtBubble();
-        }, 6000);
+          tobyLocalStateHoldUntil = 0;
+          syncTobyFromSheet(false);
+        }, 5500);
         return;
       }
     } catch {
       // Try next endpoint
     }
   }
+  // Roll back optimistic state if cloud failed
+  toby.queue_preview = prevQueue;
+  toby.metrics = { ...(toby.metrics || {}), queue_count: prevCount, submitted_total: prevSubmitted };
+  toby.state = 'idle';
+  tobyLocalStateHoldUntil = 0;
+  sceneCtrl.updateTobyQueueCount(prevCount);
+  syncTobyThoughtBubble();
+  if (selectedDrawer === 'toby') renderDrawer();
   showToast('⚠️ Could not reach cloud tracker right now — tick the checkbox directly in your Google Sheet!', 4500);
 }
 
@@ -591,10 +686,11 @@ function renderDrawer() {
           </div>
         </div>
         <div class="action-links">
-          <a class="action-link sheet" href="${esc(sheetUrl)}" target="_blank" rel="noreferrer" style="grid-column:1/-1;">📊 Open Lauren's Live Sheet Tracker</a>
+          <a class="action-link sheet" href="${esc(sheetUrl)}" target="_blank" rel="noreferrer">📊 Live Sheet Tracker</a>
+          <button id="drawer-toby-sync-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">🔄 Sync Sheet</button>
         </div>
         <div class="section-heading">
-          <span>Ready-to-Apply Queue</span>
+          <span>Ready-to-Apply Queue ${tobyLiveSynced ? '• 🟢 Live' : ''}</span>
           <span style="font-size:11px;color:#6c6278">${queue.length} shown</span>
         </div>
         <div class="job-list">${queueHtml || '<div class="future-box">No unticked roles in queue yet!</div>'}</div>
@@ -639,6 +735,9 @@ function renderDrawer() {
     const first = (toby.queue_preview || [])[0];
     triggerAskToby(first || null);
   });
+  document.getElementById('drawer-toby-sync-btn')?.addEventListener('click', () => {
+    syncTobyFromSheet(true);
+  });
   drawer.querySelectorAll('.toby-prep-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.qidx);
@@ -680,6 +779,7 @@ const sceneCtrl = createCozyOfficeScene({
       selectedDrawer = 'toby';
       setActiveCam('toby');
       renderDrawer();
+      syncTobyFromSheet(false);
       playSoftChime(622.25);
     } else if (id === 'mail') {
       sceneCtrl.setCameraPreset('mail');
@@ -734,7 +834,32 @@ tobyThoughtAnchor?.addEventListener('click', () => {
   selectedDrawer = 'toby';
   setActiveCam('toby');
   renderDrawer();
+  syncTobyFromSheet(false);
   playSoftChime(622.25);
+});
+
+window.addEventListener('message', (event) => {
+  if (event.source !== window) return;
+  if (event.data?.type === 'TOBY_SHEET_UPDATED') {
+    if (event.data?.payload && Array.isArray(event.data.payload.jobs)) {
+      applyLiveTobyQueueData(event.data.payload);
+    } else {
+      syncTobyFromSheet(false);
+    }
+  }
+});
+
+window.addEventListener('toby-extension-ready', () => {
+  if (selectedDrawer === 'toby') renderDrawer();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncTobyFromSheet(false);
+  }
+});
+window.addEventListener('focus', () => {
+  syncTobyFromSheet(false);
 });
 
 document.querySelectorAll('[data-mood]').forEach((btn) => {
@@ -841,7 +966,7 @@ async function pollTelemetry() {
       syncThoughtBubble();
       if (selectedDrawer === 'lauren') renderDrawer();
     }
-    if (data?.agents?.toby) {
+    if (data?.agents?.toby && !tobyLiveSynced && Date.now() > tobyLocalStateHoldUntil) {
       toby = data.agents.toby;
       if (toby.state && toby.state !== 'idle') tobyIdleOverride = null;
       sceneCtrl.updateTobyQueueCount(toby.metrics?.queue_count ?? (toby.queue_preview?.length || 0));
@@ -858,5 +983,9 @@ updateCountdown();
 setInterval(updateCountdown, 1000);
 syncThoughtBubble();
 syncTobyThoughtBubble();
-checkLocalBridge().then(pollTelemetry);
+checkLocalBridge().then(() => {
+  pollTelemetry();
+  syncTobyFromSheet(false);
+});
 setInterval(pollTelemetry, 2500);
+setInterval(() => syncTobyFromSheet(false), 15000);

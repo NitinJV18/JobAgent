@@ -11,7 +11,11 @@
     "https://jobs.ashbyhq.com/*",
     "https://jobs.lever.co/*",
     "https://jobs.smartrecruiters.com/*",
-    "https://*.myworkdayjobs.com/*"
+    "https://*.myworkdayjobs.com/*",
+    "https://careers.datadoghq.com/*",
+    "https://jobs.dropbox.com/*",
+    "https://careers.toasttab.com/*",
+    "https://lifeattiktok.com/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -37,7 +41,11 @@
         "https://jobs.ashbyhq.com/*",
         "https://jobs.lever.co/*",
         "https://jobs.smartrecruiters.com/*",
-        "https://*.myworkdayjobs.com/*"
+        "https://*.myworkdayjobs.com/*",
+        "https://careers.datadoghq.com/*",
+        "https://jobs.dropbox.com/*",
+        "https://careers.toasttab.com/*",
+        "https://lifeattiktok.com/*"
       ],
       "js": ["autofill.js"],
       "all_frames": true,

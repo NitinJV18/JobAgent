@@ -175,7 +175,10 @@
   }
 
   function showBanner(text, job, ready = false) {
-    if (window !== window.top) return;
+    // Allow banner inside embedded ATS iframes (e.g. Datadog/Dropbox/Toast Greenhouse embeds) if this frame has the form
+    if (window !== window.top && !document.querySelector('input[type="file"], input[id="first_name"], input[role="combobox"]')) {
+      return;
+    }
     let bar = document.getElementById('toby-ext-banner');
     if (!bar) {
       bar = document.createElement('div');

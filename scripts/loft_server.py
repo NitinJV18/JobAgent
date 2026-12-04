@@ -53,7 +53,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from ats_sources import normalize_url  # noqa: E402
 from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
-from toby import _drive_id_from_url, load_apply_queue  # noqa: E402
+from toby import _drive_id_from_url, load_apply_queue, load_apply_queue_with_stats  # noqa: E402
 
 
 def _download_drive_pdf(file_id: str) -> tuple[bytes | None, str]:
@@ -266,8 +266,15 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             self._send_json(200, RUN_STATE.to_dict())
             return
         if self.path.startswith("/api/toby/queue"):
-            source, jobs = load_apply_queue()
-            self._send_json(200, {"ok": True, "source": source, "count": len(jobs), "jobs": jobs[:25]})
+            source, jobs, applied_count, total_count = load_apply_queue_with_stats()
+            self._send_json(200, {
+                "ok": True,
+                "source": source,
+                "count": len(jobs),
+                "applied_count": applied_count,
+                "total_count": total_count,
+                "jobs": jobs[:50],
+            })
             return
         if self.path.startswith("/api/toby/match"):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -398,31 +405,46 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "Missing row number"})
                 return
 
-            def _mark_done() -> None:
-                batch_file = ROOT_DIR / "toby" / "mark_applied_batch.json"
-                subprocess.run(
-                    [
-                        sys.executable,
-                        str(SCRIPT_DIR / "toby.py"),
-                        "mark-applied",
-                        "--row",
-                        str(row_num),
-                        "--company",
-                        company,
-                        "--title",
-                        title,
-                        "--url",
-                        url,
-                        "--out-batch",
-                        str(batch_file),
-                    ],
-                    cwd=str(ROOT_DIR),
-                )
-                # Refresh queue preview in agents.json
-                subprocess.run([sys.executable, str(SCRIPT_DIR / "toby.py"), "queue", "--limit", "15"], cwd=str(ROOT_DIR))
-
-            threading.Thread(target=_mark_done, daemon=True).start()
-            self._send_json(200, {"ok": True, "message": f"Marked {company} as Applied!"})
+            batch_file = ROOT_DIR / "toby" / "mark_applied_batch.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT_DIR / "toby.py"),
+                    "mark-applied",
+                    "--row",
+                    str(row_num),
+                    "--company",
+                    company,
+                    "--title",
+                    title,
+                    "--url",
+                    url,
+                    "--out-batch",
+                    str(batch_file),
+                ],
+                cwd=str(ROOT_DIR),
+                capture_output=True,
+                text=True,
+                timeout=25,
+            )
+            source, jobs, applied_count, total_count = load_apply_queue_with_stats()
+            emit_toby_state(
+                state="celebrating",
+                thought_bubble=f"Checked off {company} in your Live Sheet! {len(jobs)} unticked left.",
+                queue_count=len(jobs),
+                submitted_total=applied_count,
+                queue_preview=jobs[:25],
+                log_entry=f"Marked Row {row_num} ({company}) Applied via Loft/Extension",
+            )
+            self._send_json(200, {
+                "ok": proc.returncode == 0,
+                "message": f"Marked {company} as Applied!",
+                "source": source,
+                "count": len(jobs),
+                "applied_count": applied_count,
+                "total_count": total_count,
+                "jobs": jobs[:50],
+            })
             return
 
         self._send_json(404, {"error": "Not found"})

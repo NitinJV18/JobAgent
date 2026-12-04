@@ -61,9 +61,11 @@ def _extract_url(cell: Any) -> str:
     return ""
 
 
-def _parse_sheet_rows(raw_values: list[list[Any]]) -> list[dict[str, Any]]:
-    """Parse Applications!A2:P1000 rows into structured unticked ('To Apply') queue items."""
+def _parse_sheet_rows_with_stats(raw_values: list[list[Any]]) -> tuple[list[dict[str, Any]], int, int]:
+    """Parse Applications!A2:P1000 rows into (unticked_queue, applied_count, total_count)."""
     queue: list[dict[str, Any]] = []
+    applied_count = 0
+    total_count = 0
     for idx, row in enumerate(raw_values, start=2):
         if len(row) < 5:
             continue
@@ -75,6 +77,7 @@ def _parse_sheet_rows(raw_values: list[list[Any]]) -> list[dict[str, Any]]:
         if not company and not title:
             continue
 
+        total_count += 1
         is_applied = applied_raw in ("TRUE", "YES", "1", "CHECKED") or status.lower() in (
             "applied",
             "assessment",
@@ -84,6 +87,7 @@ def _parse_sheet_rows(raw_values: list[list[Any]]) -> list[dict[str, Any]]:
             "withdrawn",
         )
         if is_applied:
+            applied_count += 1
             continue
 
         apply_url = _extract_url(row[15] if len(row) > 15 else "") or _extract_url(row[5] if len(row) > 5 else "")
@@ -110,10 +114,16 @@ def _parse_sheet_rows(raw_values: list[list[Any]]) -> list[dict[str, Any]]:
             "location": location,
             "status": status or "To Apply",
         })
+    return queue, applied_count, total_count
+
+
+def _parse_sheet_rows(raw_values: list[list[Any]]) -> list[dict[str, Any]]:
+    """Parse Applications!A2:P1000 rows into structured unticked ('To Apply') queue items."""
+    queue, _, _ = _parse_sheet_rows_with_stats(raw_values)
     return queue
 
 
-def _load_queue_from_service_account() -> list[dict[str, Any]] | None:
+def _load_queue_from_service_account_with_stats() -> tuple[list[dict[str, Any]], int, int] | None:
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if not sa_raw:
         return None
@@ -132,9 +142,14 @@ def _load_queue_from_service_account() -> list[dict[str, Any]] | None:
             range="Applications!A2:P1000",
             valueRenderOption="FORMULA",
         ).execute()
-        return _parse_sheet_rows(resp.get("values", []))
+        return _parse_sheet_rows_with_stats(resp.get("values", []))
     except Exception:
         return None
+
+
+def _load_queue_from_service_account() -> list[dict[str, Any]] | None:
+    res = _load_queue_from_service_account_with_stats()
+    return res[0] if res is not None else None
 
 
 def _load_queue_from_local_fallback() -> list[dict[str, Any]]:
@@ -183,18 +198,27 @@ def _load_queue_from_local_fallback() -> list[dict[str, Any]]:
     return items
 
 
-def load_apply_queue(sheet_json_path: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+def load_apply_queue_with_stats(sheet_json_path: str | None = None) -> tuple[str, list[dict[str, Any]], int, int]:
+    """Return (source, unticked_jobs, applied_count, total_count)."""
     if sheet_json_path and Path(sheet_json_path).exists():
         raw = json.loads(Path(sheet_json_path).read_text(encoding="utf-8-sig"))
         rows = raw.get("values", raw) if isinstance(raw, dict) else raw
         if isinstance(rows, list):
-            return ("sheet_json", _parse_sheet_rows(rows))
+            q, applied_c, total_c = _parse_sheet_rows_with_stats(rows)
+            return ("sheet_json", q, applied_c, total_c)
 
-    sa_queue = _load_queue_from_service_account()
-    if sa_queue is not None:
-        return ("google_sheets_api", sa_queue)
+    sa_res = _load_queue_from_service_account_with_stats()
+    if sa_res is not None:
+        q, applied_c, total_c = sa_res
+        return ("google_sheets_api", q, applied_c, total_c)
 
-    return ("local_tracker", _load_queue_from_local_fallback())
+    fallback = _load_queue_from_local_fallback()
+    return ("local_tracker", fallback, 0, len(fallback))
+
+
+def load_apply_queue(sheet_json_path: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+    source, jobs, _, _ = load_apply_queue_with_stats(sheet_json_path)
+    return (source, jobs)
 
 
 def _find_local_pdfs(company: str, title: str, url: str) -> tuple[Path | None, Path | None]:

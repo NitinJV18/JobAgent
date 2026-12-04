@@ -109,6 +109,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }),
         });
         const data = await res.json();
+        if (data.ok) {
+          chrome.tabs.query(
+            {
+              url: [
+                'https://nitinjv18.github.io/JobAgent/*',
+                'https://jobagent-inj9.onrender.com/*',
+                'http://localhost:5173/*',
+                'http://127.0.0.1:5173/*',
+              ],
+            },
+            (tabs) => {
+              for (const t of tabs || []) {
+                if (t.id) {
+                  chrome.tabs.sendMessage(t.id, { type: 'TOBY_SHEET_UPDATED', payload: data }).catch(() => {});
+                }
+              }
+            },
+          );
+        }
         sendResponse({ ok: Boolean(data.ok), data });
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });

@@ -9,7 +9,7 @@ on:
 jobs:
   trigger-lauren:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 28
     steps:
       - name: Wake Render, Trigger Lauren & Keep Alive Until Email Sent
         env:
@@ -34,7 +34,7 @@ jobs:
           echo ""
 
           echo "Keeping Render awake and polling until Lauren finishes..."
-          for i in $(seq 1 36); do
+          for i in $(seq 1 72); do
             sleep 20
             STATUS=$(curl -fsS --max-time 20 "$URL/api/lauren/status" || echo '{"running":true}')
             echo "[$((i*20))s] $STATUS"
@@ -49,5 +49,5 @@ jobs:
               exit 0
             fi
           done
-          echo "Timed out waiting for Lauren after 12 minutes."
+          echo "Timed out waiting for Lauren after 24 minutes."
           exit 1

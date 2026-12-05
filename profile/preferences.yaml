@@ -29,10 +29,16 @@ search_criteria:
     fit_score_boost: 0.4
     note: "Minor preference for jobs local to Raleigh, Research Triangle, Charlotte, and North Carolina (+0.4 fit score boost and NC Local badge), while continuing to capture top nationwide US and Remote roles."
   experience_levels:
-    - "New Grad (2027 / May 2027)"
-    - "Entry / Associate"
-    - "Mid-Level (2–5 years)"
-    - "Senior (where 4+ years + Master's qualifies)"
+    - "HIGHEST PRIORITY: New Grad (May 2027 / 2027 Start / University Grad / Campus / Graduate Program)"
+    - "HIGHEST PRIORITY: Entry-Level / Associate / APM / Rotational / Leadership Development Program (LDP) (0–3 years)"
+    - "STANDARD PRIORITY: Mid-Level (2–5 years, non-Senior titles)"
+    - "LOW PRIORITY (Edge Stretch Only): Senior roles — deprioritize heavily and cap to at most 2 only if exceptionally aligned; never crowd out Grad/Associate/Mid roles"
+  daily_job_cap: "unlimited (include all strong matches found each day — do not restrict to 10 or 15 per day)"
+  job_sources:
+    - "Greenhouse, Ashby, Lever, Workday, SmartRecruiters direct ATS boards"
+    - "SimplifyJobs New-Grad tracker"
+    - "LinkedIn Public 24h Entry/Associate/Grad Jobs"
+    - "NC State Handshake (1-click pre-filtered Unity SSO links in daily digest & Loft + Toby AI Extension support on joinhandshake.com)"
   visa_sponsorship:
     h1b_preferred: true
     mandatory: false

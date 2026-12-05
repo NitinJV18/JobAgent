@@ -72,7 +72,10 @@ DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
 DEFAULT_RECIPIENT = os.environ.get("RECIPIENT_EMAIL", "nitinjvedanand@gmail.com")
 DEFAULT_DRIVE_ROOT_ID = os.environ.get("DRIVE_ROOT_FOLDER_ID", "1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q")
 DEFAULT_TRACKER_SHEET_ID = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
-MAX_JOBS_PER_RUN = int(os.environ.get("MAX_JOBS_PER_RUN", "10"))
+# MAX_JOBS_PER_RUN=0 means uncapped (keep ALL strong matches found each day, up to Render safety guard HARD_SAFETY_CAP=35)
+MAX_JOBS_PER_RUN = int(os.environ.get("MAX_JOBS_PER_RUN", "0"))
+HARD_SAFETY_CAP = int(os.environ.get("HARD_SAFETY_CAP", "35"))
+MAX_SENIOR_PER_RUN = int(os.environ.get("MAX_SENIOR_PER_RUN", "2"))
 
 HEADER_INFO = {
     "name": "Nitin Jeremiah Vedanand",
@@ -132,35 +135,49 @@ def _get_genai_client():
 def _score_and_select_jobs(client, jobs: list[dict[str, Any]], ctx: dict[str, str]) -> list[dict[str, Any]]:
     if not jobs:
         return []
-    compact = [
-        {
-            "idx": i,
-            "company": j["company"],
-            "title": j["title"],
-            "location": j["location"],
-            "nc_local": j.get("nc_local", False),
-            "tier": j.get("tier", "Strong Fit"),
-            "min_yoe": j.get("min_yoe_detected"),
-            "snippet": (j.get("description_snippet") or "")[:650],
-        }
-        for i, j in enumerate(jobs[:40])
-    ]
-    prompt = f"""
+
+    # Score ALL candidates in chunks of 35 so no strong grad/mid-level roles get truncated!
+    ranked_all: list[dict[str, Any]] = []
+    chunk_size = 35
+    for start in range(0, len(jobs), chunk_size):
+        chunk = jobs[start : start + chunk_size]
+        compact = [
+            {
+                "idx": start + offset,
+                "source": j.get("source", ""),
+                "company": j["company"],
+                "title": j["title"],
+                "location": j["location"],
+                "nc_local": j.get("nc_local", False),
+                "is_grad_role": j.get("is_grad_role", False),
+                "is_senior_role": j.get("is_senior_role", False),
+                "tier": j.get("tier", "Strong Fit"),
+                "min_yoe": j.get("min_yoe_detected"),
+                "snippet": (j.get("description_snippet") or "")[:550],
+            }
+            for offset, j in enumerate(chunk)
+        ]
+        prompt = f"""
 You are Lauren, Nitin Jeremiah Vedanand's Job Search Strategist.
 Evaluate these newly opened US jobs (last 24 hours) against Nitin's profile:
-- NC State Master of Engineering Management (3.9 GPA, May 2027), B.Tech CS & Business Systems
-- 4 years experience (Amdocs SWE/Agile OKRs, NC State Program Manager Assistant, ECBEE Intern, Dreams Clues Data Analytics)
+- NC State Master of Engineering Management (3.9 GPA, graduating May 2027), B.Tech CS & Business Systems
+- ~4 years combined experience (Amdocs SWE/Agile OKRs, NC State Program Manager Assistant, ECBEE Intern, Dreams Clues Data Analytics)
 - CSPO, Aha! PM Cert, HRCI/SHRM Dev-to-EM Cert; 11 portfolio case studies across Product, AI, Analytics, Supply Chain, PLM, Operations.
 - Target tracks: Product Management, Program & Project Management, Business Analytics & Strategy, Supply Chain & Operations Management, Adjacent Management Roles.
-- Minor preference: give North Carolina / Raleigh / Durham / RTP / Charlotte roles (`nc_local: true`) a +0.4 fit score boost (cap at 10.0), while keeping strong nationwide US/Remote roles.
-- Exclude roles requiring 8+ years of unrelated niche people management (e.g. managing 8+ mobile engineers or deep legal/medical licenses).
-- Do NOT select duplicate multi-city postings of the exact same role title at the same company — pick only the single best location (preferring North Carolina or Remote).
 
-Return ONLY valid JSON array of kept jobs (at most {MAX_JOBS_PER_RUN} best matches, sorted highest score first):
+STRICT PRIORITIZATION RULES (VERY IMPORTANT):
+1. HIGHEST PRIORITY (+1.2 score boost, top of list): May 2027 New Grad, 2027 Start, Graduate, University Grad, Campus, Early Career, Associate, APM, Entry-Level, Rotational, and Leadership Development Program (LDP) roles (`is_grad_role: true`). Keep ALL strong grad/associate matches — do NOT cap the list artificially!
+2. STANDARD PRIORITY: Solid Mid-Level (2–5 years) roles without "Senior" in the title.
+3. LOW PRIORITY (demote by -1.0 and skip unless truly exceptional): Senior / Sr. / Lead roles (`is_senior_role: true`) — these are at the upper edge of Nitin's experience. Drop Senior roles requiring 6+ years or heavy niche domain leadership.
+4. Minor preference: give North Carolina / Raleigh / Durham / RTP / Charlotte roles (`nc_local: true`) a +0.4 fit score boost (cap at 10.0), while keeping strong nationwide US/Remote roles.
+5. Exclude roles requiring US Citizenship, Security Clearance, or no visa sponsorship.
+6. Do NOT select duplicate multi-city postings of the exact same role title at the same company — pick only the single best location (preferring North Carolina or Remote).
+
+Return ONLY a valid JSON array of ALL genuinely worthwhile matches (match_score >= 7.2), sorted highest priority first:
 [
   {{
     "idx": 0,
-    "match_score": 9.3,
+    "match_score": 9.4,
     "track": "Product Management",
     "h1b_note": "Short realistic H-1B note",
     "fit_reason": "1 concise sentence explaining why Nitin fits"
@@ -170,31 +187,49 @@ Return ONLY valid JSON array of kept jobs (at most {MAX_JOBS_PER_RUN} best match
 Jobs to evaluate:
 {json.dumps(compact, ensure_ascii=False)}
 """
-    inter = client.interactions.create(
-        model=DEFAULT_GEMINI_MODEL,
-        input=prompt,
-        store=False,
-    )
-    ranked = _extract_json_block(inter.output_text)
+        try:
+            inter = client.interactions.create(
+                model=DEFAULT_GEMINI_MODEL,
+                input=prompt,
+                store=False,
+            )
+            ranked_chunk = _extract_json_block(inter.output_text)
+            if isinstance(ranked_chunk, list):
+                ranked_all.extend(ranked_chunk)
+        except Exception as exc:
+            _log(f"  Scoring chunk {start} warning: {exc}")
+
     selected: list[dict[str, Any]] = []
     used_idxs: set[int] = set()
-    for item in ranked:
+    for item in ranked_all:
         idx = int(item.get("idx", -1))
         if idx in used_idxs or not (0 <= idx < len(jobs)):
             continue
         used_idxs.add(idx)
         merged = dict(jobs[idx])
-        merged["match_score"] = round(min(10.0, float(item.get("match_score", 8.0))), 1)
+        score = round(min(10.0, float(item.get("match_score", 8.0))), 1)
+        if score < 7.0:
+            continue
+        # Ensure grad/early-career roles rank above Senior edge roles
+        if merged.get("is_grad_role"):
+            merged["tier"] = "Bullseye Fit"
+        elif merged.get("is_senior_role"):
+            merged["tier"] = "Smart Stretch"
+        merged["match_score"] = score
         merged["track"] = item.get("track") or "Product Management"
         merged["h1b_note"] = item.get("h1b_note") or merged.get("sponsorship_hint") or "Not restricted in JD"
         merged["fit_reason"] = item.get("fit_reason") or ""
         selected.append(merged)
 
-    # Sort best first (preferring NC local on ties) and deduplicate identical (company, title)
-    # multi-city postings so one role in 4 cities doesn't crowd out other companies.
-    selected.sort(key=lambda x: (x["match_score"], 1 if x.get("nc_local") else 0), reverse=True)
+    # Sort: May 2027 Grad / Associate FIRST, Mid-Level SECOND, Senior Edge LAST (and by match_score + NC local)
+    def _rank_key(x: dict[str, Any]) -> tuple[int, float, int]:
+        bucket = 2 if x.get("is_grad_role") else (0 if x.get("is_senior_role") else 1)
+        return (bucket, float(x["match_score"]), 1 if x.get("nc_local") else 0)
+
+    selected.sort(key=_rank_key, reverse=True)
     deduped: list[dict[str, Any]] = []
     seen_role_keys: set[tuple[str, str]] = set()
+    senior_kept = 0
     for j in selected:
         key = (
             re.sub(r"\s+", " ", (j.get("company") or "").strip().lower()),
@@ -202,9 +237,15 @@ Jobs to evaluate:
         )
         if key in seen_role_keys:
             continue
+        if j.get("is_senior_role"):
+            if senior_kept >= MAX_SENIOR_PER_RUN:
+                continue
+            senior_kept += 1
         seen_role_keys.add(key)
         deduped.append(j)
-    return deduped[:MAX_JOBS_PER_RUN]
+
+    effective_cap = MAX_JOBS_PER_RUN if MAX_JOBS_PER_RUN > 0 else HARD_SAFETY_CAP
+    return deduped[:effective_cap]
 
 
 def _research_company(client, company: str, roles: list[str]) -> str:

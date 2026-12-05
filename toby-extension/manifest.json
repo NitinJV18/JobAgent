@@ -19,7 +19,9 @@
     "https://www.fivetran.com/*",
     "https://stripe.com/*",
     "https://app.careerpuck.com/*",
-    "https://lifeattiktok.com/*"
+    "https://lifeattiktok.com/*",
+    "https://*.joinhandshake.com/*",
+    "https://www.linkedin.com/jobs/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -53,7 +55,9 @@
         "https://www.fivetran.com/*",
         "https://stripe.com/*",
         "https://app.careerpuck.com/*",
-        "https://lifeattiktok.com/*"
+        "https://lifeattiktok.com/*",
+        "https://*.joinhandshake.com/*",
+        "https://www.linkedin.com/jobs/*"
       ],
       "js": ["autofill.js"],
       "all_frames": true,

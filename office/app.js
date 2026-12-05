@@ -856,6 +856,11 @@ function renderDrawer() {
           <button id="switch-to-toby-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">👨‍💻 Open Toby (${toApplyCnt})</button>
         </div>
 
+        <div class="action-links" style="margin-top:-6px;">
+          <a class="mini-link" style="justify-content:center;padding:7px 9px;" href="https://ncsu.joinhandshake.com/stu/postings?page=1&per_page=25&sort_direction=desc&sort_column=created_at&query=Product%20Manager%20OR%20Program%20Manager%20OR%20Operations" target="_blank" rel="noreferrer">🎓 NC State Handshake ↗</a>
+          <a class="mini-link pdf" style="justify-content:center;padding:7px 9px;" href="https://www.linkedin.com/jobs/search/?keywords=Associate%20Product%20Manager%20OR%20Product%20Manager%20Graduate&location=United%20States&f_TPR=r86400&f_E=2%2C3" target="_blank" rel="noreferrer">💼 LinkedIn 24h Grad ↗</a>
+        </div>
+
         <div class="drawer-tabs">
           <button class="drawer-tab ${laurenTab === 'latest' ? 'active' : ''}" data-lauren-tab="latest">Latest (${esc(lauren.last_run_date || '—')}) • ${(lauren.recent_jobs || []).length}</button>
           <button class="drawer-tab ${laurenTab === 'all' ? 'active' : ''}" data-lauren-tab="all">All Tracked • ${totalTracked}</button>

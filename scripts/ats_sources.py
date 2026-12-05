@@ -113,18 +113,24 @@ ROLE_PATTERNS = [
     r"\bassociate\s+product\s+manager\b",
     r"\btechnical\s+product\s+manager\b",
     r"\bai\s+product\s+manager\b",
+    r"\bapm\b",
     r"\bproduct\s+owner\b",
     r"\bproduct\s+operations\b",
     r"\bprogram\s+manager\b",
     r"\btechnical\s+program\s+manager\b",
+    r"\bprogram\s+coordinator\b",
     r"\bproject\s+manager\b",
     r"\btechnical\s+project\s+manager\b",
+    r"\bproject\s+coordinator\b",
     r"\bdelivery\s+manager\b",
     r"\brelease\s+manager\b",
     r"\bbusiness\s+analyst\b",
+    r"\bbusiness\s+systems\s+analyst\b",
     r"\bbusiness\s+analytics\b",
     r"\bproduct\s+analyst\b",
     r"\bstrategy\s*(?:&|and)\s*operations\b",
+    r"\bstrategy\s+associate\b",
+    r"\boperations\s+associate\b",
     r"\bbusiness\s+operations\b",
     r"\bbizops\b",
     r"\bsupply\s+chain\b",
@@ -139,11 +145,23 @@ ROLE_PATTERNS = [
     r"\bsolutions\s+manager\b",
     r"\bengagement\s+manager\b",
     r"\bleadership\s+development\s+program\b",
-    r"\brotational\s+product\b",
+    r"\bmanagement\s+trainee\b",
+    r"\brotational\s+(?:product|program|leadership|operations|management|analyst)\b",
     r"\bgtm\s+operations\b",
     r"\brevenue\s+operations\b",
+    r"\bdata\s+strategy\b",
 ]
 ROLE_REGEX = re.compile("|".join(ROLE_PATTERNS), re.IGNORECASE)
+
+GRAD_ROLE_REGEX = re.compile(
+    r"\b(new\s+grad|graduate|2027|university\s+grad|campus|early\s+career|entry[\s-]level|associate\s+product|\bapm\b|rotational|leadership\s+development|\bldp\b|management\s+trainee|junior|associate)\b",
+    re.IGNORECASE,
+)
+
+SENIOR_TITLE_REGEX = re.compile(
+    r"\b(senior|sr\.?|lead\s+(?:product|program|project|operations|business|supply)|level\s+iii|\biii\b|\biv\b)\b",
+    re.IGNORECASE,
+)
 
 EXCLUDE_TITLE_REGEX = re.compile(
     r"\b(vp|vice\s+president|svp|evp|chief\s+(?!of\s+staff)|director|head\s+of|principal|staff\s+product|distinguished|fellow|counsel|attorney|nurse|physician|recruiter|account\s+executive|sales\s+representative|sdr|bdr|store\s+manager|warehouse\s+associate|driver|food\s+service|shift\s+leader|assistant\s+store|branch\s+manager|retail\s+manager)\b",
@@ -234,18 +252,40 @@ def parse_min_yoe(desc: str) -> int | None:
     return min(nums)
 
 
-def classify_tier(title: str, min_yoe: int | None) -> tuple[str, bool]:
-    """Return (reachability_tier, should_keep). Auto-excludes 8+ years hard floors."""
-    t_low = title.lower()
-    if min_yoe is not None and min_yoe >= 8:
-        return ("Excluded (8+ yrs)", False)
-    if any(k in t_low for k in ("new grad", "associate", "entry", "early career", "rotational", "campus", "university", " i ", " ii")):
+def is_senior_edge_title(title: str) -> bool:
+    """True for Senior / Sr. / Lead edge roles, EXCEPT early-career 'Senior Associate'."""
+    if not title:
+        return False
+    if re.search(r"\bsenior\s+associate\b", title, re.IGNORECASE):
+        return False
+    return bool(SENIOR_TITLE_REGEX.search(title))
+
+
+def is_grad_or_early_career(title: str, desc: str = "") -> bool:
+    """True for May 2027 / New Grad / Graduate / University / Associate / APM / Rotational / LDP roles."""
+    if is_senior_edge_title(title):
+        return False
+    if GRAD_ROLE_REGEX.search(title or ""):
+        return True
+    d_head = (desc or "")[:900]
+    return bool(re.search(r"\b(new\s+grad|class\s+of\s+2027|graduating\s+in\s+2027|may\s+2027|university\s+grad|early\s+career\s+program|rotational\s+program)\b", d_head, re.IGNORECASE))
+
+
+def classify_tier(title: str, min_yoe: int | None, desc: str = "") -> tuple[str, bool]:
+    """Return (reachability_tier, should_keep). Prioritizes May 2027 Grad/Associate; demotes Senior."""
+    if min_yoe is not None and min_yoe >= 7:
+        return ("Excluded (7+ yrs)", False)
+    if is_grad_or_early_career(title, desc):
         return ("Bullseye Fit", True)
+    if is_senior_edge_title(title):
+        if min_yoe is not None and min_yoe >= 6:
+            return ("Excluded (Senior 6+ yrs)", False)
+        return ("Smart Stretch", True)
     if min_yoe is None:
-        return ("Strong Fit" if "senior" not in t_low and "sr." not in t_low else "Smart Stretch", True)
-    if min_yoe <= 4:
+        return ("Strong Fit", True)
+    if min_yoe <= 3:
         return ("Bullseye Fit", True)
-    if min_yoe == 5:
+    if min_yoe <= 5:
         return ("Strong Fit", True)
     return ("Smart Stretch", True)
 
@@ -301,17 +341,21 @@ def make_job_record(
         return None
 
     min_yoe = parse_min_yoe(desc or "")
-    tier, keep = classify_tier(title, min_yoe)
+    tier, keep = classify_tier(title, min_yoe, desc or "")
     if not keep:
         return None
 
     is_nc = bool(NC_LOCAL_REGEX.search(location or "") or NC_LOCAL_REGEX.search((desc or "")[:500]))
+    is_grad = is_grad_or_early_career(title, desc or "")
+    is_senior = is_senior_edge_title(title)
     return {
         "source": source,
-        "company": company,
+        "company": company.strip(),
         "title": title.strip(),
         "location": location.strip(),
         "nc_local": is_nc,
+        "is_grad_role": is_grad,
+        "is_senior_role": is_senior,
         "url": url.strip(),
         "published_at": published_at,
         "min_yoe_detected": min_yoe,
@@ -557,6 +601,114 @@ def fetch_simplify_new_grad(cutoff: dt.datetime) -> list[dict[str, Any]]:
     return results
 
 
+LINKEDIN_GRAD_QUERIES = [
+    ("Associate Product Manager OR Product Manager Graduate OR Product Manager 2027", "United States", "2,3"),
+    ("New Grad Product Manager OR Rotational Product Manager OR APM", "United States", "2"),
+    ("Associate Program Manager OR Program Manager Graduate OR Technical Program Manager New Grad", "United States", "2,3"),
+    ("Business Analyst New Grad OR Product Analyst New Grad OR Strategy Operations Associate", "United States", "2,3"),
+    ("Supply Chain New Grad OR Operations Manager New Grad OR Leadership Development Program", "United States", "2,3"),
+    ("Engineering Management New Grad OR Project Manager Associate OR BizOps Associate", "United States", "2,3"),
+    ("Product Manager OR Program Manager OR Business Analyst OR Operations", "Raleigh, North Carolina", "2,3"),
+    ("Product Manager OR Operations OR Supply Chain OR Analyst", "Charlotte, North Carolina", "2,3"),
+]
+
+
+def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
+    """
+    Fetch fresh public Entry-Level & Associate / May 2027 Grad jobs from LinkedIn's public
+    unauthenticated guest jobs endpoint (f_TPR=r86400, f_E=2,3). Lightweight HTML parse, 0 browser RAM.
+    """
+    import time as _time
+
+    tpr_sec = max(86400, int(hours) * 3600)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    seen_ids: set[str] = set()
+    candidates: list[dict[str, str]] = []
+
+    for keywords, loc_q, exp_levels in LINKEDIN_GRAD_QUERIES:
+        try:
+            qs = urllib.parse.urlencode({
+                "keywords": keywords,
+                "location": loc_q,
+                "f_TPR": f"r{tpr_sec}",
+                "f_E": exp_levels,
+                "start": 0,
+            })
+            url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?{qs}"
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=14) as resp:
+                body = resp.read().decode("utf-8", errors="ignore")
+            cards = re.findall(r"<li[^>]*>(.*?)</li>", body, re.S)
+            for c in cards:
+                t_m = re.search(r'base-search-card__title[^>]*>(.*?)</', c, re.S)
+                c_m = re.search(r'base-search-card__subtitle[^>]*>.*?<a[^>]*>(.*?)</a>|base-search-card__subtitle[^>]*>(.*?)</', c, re.S)
+                l_m = re.search(r'job-search-card__location[^>]*>(.*?)</', c, re.S)
+                h_m = re.search(r'href="(https://[^"]*linkedin\.com/jobs/view/[^"?]+)', c)
+                d_m = re.search(r'datetime="([^"]+)"', c)
+                if not (t_m and h_m):
+                    continue
+                job_url = h_m.group(1).strip()
+                jid_m = re.search(r"-(\d+)(?:/|$)", job_url)
+                jid = jid_m.group(1) if jid_m else job_url
+                if jid in seen_ids:
+                    continue
+                title = html.unescape(re.sub(r"<[^>]+>", "", t_m.group(1))).strip()
+                company = html.unescape(re.sub(r"<[^>]+>", "", (c_m.group(1) or c_m.group(2)) if c_m else "")).strip()
+                location = html.unescape(re.sub(r"<[^>]+>", "", l_m.group(1))).strip() if l_m else loc_q
+                if not company or not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+                    continue
+                if not is_us_location(location):
+                    continue
+                seen_ids.add(jid)
+                candidates.append({
+                    "jid": jid,
+                    "company": company,
+                    "title": title,
+                    "location": location,
+                    "url": job_url,
+                    "published_at": (d_m.group(1).strip() if d_m else now_iso),
+                })
+            _time.sleep(0.25)
+        except Exception:
+            continue
+
+    # Prioritize grad/associate titles first and fetch full JD (cap detail fetches to 24 for speed & politeness)
+    candidates.sort(key=lambda x: (1 if is_grad_or_early_career(x["title"]) else 0, 0 if is_senior_edge_title(x["title"]) else 1), reverse=True)
+    results: list[dict[str, Any]] = []
+    for item in candidates[:24]:
+        desc = ""
+        if item["jid"].isdigit():
+            try:
+                det_url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{item['jid']}"
+                req = urllib.request.Request(det_url, headers=headers)
+                with urllib.request.urlopen(req, timeout=12) as resp:
+                    dbody = resp.read().decode("utf-8", errors="ignore")
+                dm = re.search(r'show-more-less-html__markup[^>]*>(.*?)</div>', dbody, re.S)
+                if dm:
+                    desc = html.unescape(re.sub(r"<[^>]+>", " ", dm.group(1)))
+                    desc = re.sub(r"\s+", " ", desc).strip()
+                _time.sleep(0.2)
+            except Exception:
+                pass
+        rec = make_job_record(
+            source="linkedin",
+            company=item["company"],
+            title=item["title"],
+            location=item["location"],
+            url=item["url"],
+            published_at=item["published_at"],
+            desc=desc or f"{item['title']} at {item['company']} ({item['location']}). Listed on LinkedIn in the last 24 hours.",
+        )
+        if rec:
+            results.append(rec)
+    gc.collect()
+    return results
+
+
 def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only_new: bool = False) -> dict[str, Any]:
     now = dt.datetime.now(dt.timezone.utc)
     cutoff = now - dt.timedelta(hours=hours)
@@ -577,6 +729,7 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
         for comp, slug in SMARTRECRUITERS_BOARDS:
             tasks.append(pool.submit(fetch_smartrecruiters, comp, slug, cutoff))
         tasks.append(pool.submit(fetch_simplify_new_grad, cutoff))
+        tasks.append(pool.submit(fetch_linkedin_24h, hours))
 
         all_jobs: list[dict[str, Any]] = []
         for fut in concurrent.futures.as_completed(tasks):
@@ -588,7 +741,12 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
     deduped: list[dict[str, Any]] = []
     batch_seen: set[str] = set()
     by_source: dict[str, int] = {}
-    for job in sorted(all_jobs, key=lambda j: j.get("published_at", ""), reverse=True):
+    # Order candidates with May 2027 Grad / Associate FIRST, standard Mid-Level SECOND, Senior edge roles LAST!
+    def _priority_key(j: dict[str, Any]) -> tuple[int, int, str]:
+        lvl = 2 if j.get("is_grad_role") else (0 if j.get("is_senior_role") else 1)
+        return (lvl, 1 if j.get("nc_local") else 0, j.get("published_at", ""))
+
+    for job in sorted(all_jobs, key=_priority_key, reverse=True):
         norm = normalize_url(job.get("url", ""))
         if not norm or norm in batch_seen:
             continue

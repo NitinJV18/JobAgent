@@ -798,6 +798,15 @@ def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> No
     if day_drive_url:
         drive_cta += f' &nbsp;&bull;&nbsp; <a href="{esc(day_drive_url)}" style="color:#93c5fd;font-weight:600;">All PDFs in Drive &rarr;</a>'
 
+    handshake_bar = """
+      <div style="background:#f8fafc;border-bottom:1px solid #e2e8f0;padding:10px 24px;font-size:12px;color:#334155;">
+        <strong>🎓 1-Click Grad Boards (May 2027):</strong>
+        &nbsp;<a href="https://ncsu.joinhandshake.com/stu/postings?page=1&per_page=25&sort_direction=desc&sort_column=created_at&query=Product%20Manager%20OR%20Program%20Manager%20OR%20Operations" style="color:#b91c1c;font-weight:700;text-decoration:none;">NC State Handshake (PM/Ops) &rarr;</a>
+        &nbsp;&bull;&nbsp;<a href="https://ncsu.joinhandshake.com/stu/postings?page=1&per_page=25&sort_direction=desc&sort_column=created_at&query=Supply%20Chain%20OR%20Business%20Analyst%20OR%20Rotational" style="color:#b91c1c;font-weight:700;text-decoration:none;">NC State Handshake (Analytics/SC/LDP) &rarr;</a>
+        &nbsp;&bull;&nbsp;<a href="https://www.linkedin.com/jobs/search/?keywords=Associate%20Product%20Manager%20OR%20Product%20Manager%20Graduate&location=United%20States&f_TPR=r86400&f_E=2%2C3" style="color:#1d4ed8;font-weight:700;text-decoration:none;">LinkedIn 24h Grad Search &rarr;</a>
+      </div>
+    """
+
     email_html = f"""<!doctype html>
 <html>
 <body style="margin:0;padding:16px;background:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#111827;">
@@ -810,6 +819,7 @@ def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> No
       </div>
     </div>
     {pulse_banner}
+    {handshake_bar}
     <div style="padding:20px 24px;">
       <table style="width:100%;border-collapse:collapse;margin-bottom:22px;">
         <thead>

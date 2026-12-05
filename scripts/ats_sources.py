@@ -211,7 +211,12 @@ HARD_EXCLUDE_JD_REGEX = re.compile(
 )
 
 US_LOCATION_HINT = re.compile(
-    r"\b(united\s+states|usa|u\.s\.|us\b|remote\s*[-–—(]?\s*us|remote\s+us|new\s+york|nyc|san\s+francisco|seattle|austin|boston|chicago|raleigh|durham|chapel\s+hill|cary|morrisville|research\s+triangle|rtp|atlanta|denver|los\s+angeles|san\s+jose|palo\s+alto|mountain\s+view|menlo\s+park|redmond|bellevue|dallas|houston|miami|washington,?\s*dc|charlotte|greensboro|winston[- ]salem|asheville|wilmington|north\s+carolina|phoenix|minneapolis|detroit|pittsburgh|philadelphia|san\s+diego|portland|salt\s+lake|santa\s+clara|sunnyvale|tempe|oakland|ca|ny|tx|wa|ma|il|nc|ga|co|va|md|nj|pa|fl|oh|mi|mn|az|or|ut|tn|in|wi|mo)\b",
+    r"\b(united\s+states|usa|u\.s\.|us\b|remote\s*[-–—(]?\s*us|remote\s+us|"
+    r"new\s+york|nyc|san\s+francisco|seattle|austin|boston|chicago|raleigh|durham|chapel\s+hill|cary|morrisville|research\s+triangle|rtp|atlanta|denver|colorado\s+springs|los\s+angeles|san\s+jose|palo\s+alto|mountain\s+view|menlo\s+park|redmond|bellevue|federal\s+way|dallas|houston|miami|washington,?\s*dc|charlotte|greensboro|winston[- ]salem|asheville|wilmington|boone|nashville|franklin|edmond|oklahoma\s+city|tulsa|phoenix|minneapolis|detroit|pittsburgh|philadelphia|san\s+diego|carlsbad|portland|salt\s+lake|santa\s+clara|sunnyvale|tempe|oakland|"
+    r"alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming)\b|"
+    r"(?:,\s*|\()(?:"
+    r"AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|DC"
+    r")\b",
     re.IGNORECASE,
 )
 

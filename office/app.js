@@ -889,7 +889,7 @@ function renderDrawer() {
         </div>
 
         <div class="action-links" style="margin-top:-6px;">
-          <a class="mini-link" style="justify-content:center;padding:7px 9px;" href="https://ncsu.joinhandshake.com/stu/postings?page=1&per_page=25&sort_direction=desc&sort_column=created_at&query=Product%20Manager%20OR%20Program%20Manager%20OR%20Operations" target="_blank" rel="noreferrer">🎓 NC State Handshake ↗</a>
+          <button id="lauren-handshake-hunt-btn" class="mini-link primary" style="justify-content:center;padding:7px 9px;cursor:pointer;">🤖 Auto-Hunt Handshake</button>
           <a class="mini-link pdf" style="justify-content:center;padding:7px 9px;" href="https://www.linkedin.com/jobs/search/?keywords=Associate%20Product%20Manager%20OR%20Product%20Manager%20Graduate&location=United%20States&f_TPR=r86400&f_E=2%2C3" target="_blank" rel="noreferrer">💼 LinkedIn 24h Grad ↗</a>
         </div>
 
@@ -1081,6 +1081,34 @@ function renderDrawer() {
   });
   document.getElementById('drawer-run-btn')?.addEventListener('click', () => {
     triggerRunLaurenNow();
+  });
+  document.getElementById('lauren-handshake-hunt-btn')?.addEventListener('click', () => {
+    const hsUrl = 'https://ncsu.joinhandshake.com/stu/postings';
+    const hasExt = document.documentElement.dataset.tobyExtension === '1';
+    if (!hasExt) {
+      window.open(hsUrl, '_blank', 'noopener');
+      showToast('Opened NC State Handshake — click 🤖 Auto-Hunt in Lauren’s bottom-right widget!', 4500);
+      return;
+    }
+    let acked = false;
+    const onAck = (ev) => {
+      if (ev.source !== window || ev.data?.type !== 'LAUREN_HANDSHAKE_HUNT_ACK') return;
+      acked = true;
+      window.removeEventListener('message', onAck);
+      if (ev.data?.ok) {
+        showToast('🤖 Opening Handshake — Lauren will auto-filter, click fresh jobs & add matches to your Sheet!', 5000);
+      } else {
+        window.open(hsUrl, '_blank', 'noopener');
+      }
+    };
+    window.addEventListener('message', onAck);
+    window.postMessage({ type: 'LAUREN_HANDSHAKE_HUNT', hours: 24, url: hsUrl }, '*');
+    setTimeout(() => {
+      if (!acked) {
+        window.removeEventListener('message', onAck);
+        window.open(hsUrl, '_blank', 'noopener');
+      }
+    }, 450);
   });
   document.getElementById('switch-to-toby-btn')?.addEventListener('click', () => {
     selectedDrawer = 'toby';

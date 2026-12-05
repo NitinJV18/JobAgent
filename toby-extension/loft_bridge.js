@@ -26,6 +26,21 @@ window.addEventListener('message', (event) => {
       delete document.documentElement.dataset.tobyExtension;
       window.postMessage({ type: 'TOBY_FILL_JOB_ACK', ok: false, reason: 'context_invalidated', job: msg.job }, '*');
     }
+  } else if (msg?.type === 'LAUREN_HANDSHAKE_HUNT') {
+    if (!chrome.runtime?.id) {
+      window.postMessage({ type: 'LAUREN_HANDSHAKE_HUNT_ACK', ok: false }, '*');
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage(
+        { type: 'LAUREN_START_HANDSHAKE_HUNT', hours: Number(msg.hours || 24), url: msg.url || '' },
+        (resp) => {
+          window.postMessage({ type: 'LAUREN_HANDSHAKE_HUNT_ACK', ok: Boolean(!chrome.runtime.lastError && resp?.ok) }, '*');
+        },
+      );
+    } catch {
+      window.postMessage({ type: 'LAUREN_HANDSHAKE_HUNT_ACK', ok: false }, '*');
+    }
   }
 });
 

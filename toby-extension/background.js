@@ -158,6 +158,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.type === 'LAUREN_START_HANDSHAKE_HUNT') {
+    const hsUrl = msg.url || 'https://ncsu.joinhandshake.com/stu/postings';
+    chrome.storage.local.set(
+      { laurenHandshakeAutoRun: { autoStart: true, hours: Number(msg.hours || 24), startedAt: Date.now() } },
+      () => {
+        chrome.tabs.create({ url: hsUrl }, (tab) => {
+          sendResponse({ ok: true, tabId: tab?.id });
+        });
+      },
+    );
+    return true;
+  }
+
   if (msg?.type === 'TOBY_IMPORT_TO_LAUREN') {
     (async () => {
       try {

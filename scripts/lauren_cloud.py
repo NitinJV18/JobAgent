@@ -53,7 +53,7 @@ from ats_audit import (  # noqa: E402
     load_candidate_bank,
     sanitize_no_dashes,
 )
-from ats_sources import fetch_all_live_jobs, is_grad_or_early_career, is_senior_edge_title, make_job_record, normalize_url, parse_iso_dt  # noqa: E402
+from ats_sources import CHRISTIAN_ORG_REGEX, fetch_all_live_jobs, is_grad_or_early_career, is_senior_edge_title, make_job_record, normalize_url, parse_iso_dt  # noqa: E402
 from drive_and_tracker import upsert_tracker_jobs  # noqa: E402
 from jobagent import (  # noqa: E402
     HISTORY_FILE,
@@ -876,10 +876,17 @@ def _is_within_hours(posted_text: str, published_at: str, max_hours: int) -> boo
         return int(m_day.group(1)) * 24 <= max_hours
     if any(k in txt for k in ("week", "month", "year")):
         return False
-    # Try parsing "Dec 4" / "December 4, 2026"
-    for fmt in ("%b %d, %Y", "%B %d, %Y", "%m/%d/%Y", "%Y-%m-%d"):
+    # Strip "Posted on " / "Posted " prefix before parsing absolute dates ("Posted on Dec 5, 2026" / "Dec 5")
+    clean_dt = re.sub(r"^posted\s+(?:on\s+)?", "", txt).replace(".", "").strip()
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%B %d %Y", "%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"):
         try:
-            d = dt.datetime.strptime(txt.title(), fmt).replace(tzinfo=dt.timezone.utc)
+            d = dt.datetime.strptime(clean_dt.title(), fmt).replace(tzinfo=dt.timezone.utc)
+            return (now - d).total_seconds() / 3600.0 <= max_hours + 24
+        except Exception:
+            pass
+    for fmt in ("%b %d", "%B %d"):
+        try:
+            d = dt.datetime.strptime(f"{clean_dt.title()} {now.year}", f"{fmt} %Y").replace(tzinfo=dt.timezone.utc)
             return (now - d).total_seconds() / 3600.0 <= max_hours + 24
         except Exception:
             pass
@@ -923,6 +930,9 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
         if not single_job and not _is_within_hours(posted_text, published_at, max_hours):
             stats["skipped_old"] += 1
             continue
+        if re.search(r"does\s+not\s+(?:offer\s+)?sponsor|will\s+not\s+sponsor|no\s+sponsorship", sponsorship, re.I):
+            stats["skipped_filter"] += 1
+            continue
 
         rec = make_job_record(
             source=source_name,
@@ -934,7 +944,7 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
             desc=desc or f"{title} at {company} ({location}). Handshake campus posting ({posted_text or 'recent'}).",
             sponsorship_hint=sponsorship,
         )
-        # If user explicitly clicked "Send This Job" on 1 specific Handshake job, keep it even if title uses unusual wording
+        # If user explicitly clicked "+1 Job" on 1 specific Handshake job, keep it even if title uses unusual wording
         # (still never bypass hard US-citizenship / no-sponsorship check!).
         if rec is None and single_job:
             from ats_sources import HARD_EXCLUDE_JD_REGEX
@@ -946,6 +956,7 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
                     "title": title,
                     "location": location,
                     "nc_local": any(k in location.lower() for k in ("raleigh", "durham", "cary", "charlotte", "north carolina", ", nc")),
+                    "is_christian_org": bool(item.get("is_christian_org")) or bool(CHRISTIAN_ORG_REGEX.search(company or "") or CHRISTIAN_ORG_REGEX.search((desc or "")[:700])),
                     "is_grad_role": is_grad_or_early_career(title, desc) or True,
                     "is_senior_role": is_senior_edge_title(title),
                     "url": url,
@@ -959,6 +970,9 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
             stats["skipped_filter"] += 1
             continue
 
+        if bool(item.get("is_christian_org")) or bool(CHRISTIAN_ORG_REGEX.search(company or "") or CHRISTIAN_ORG_REGEX.search((desc or "")[:700])):
+            rec["is_christian_org"] = True
+            rec["tier"] = "Bullseye Fit"
         # Handshake postings are campus/grad-targeted by nature — give non-senior roles grad priority!
         if not rec.get("is_senior_role"):
             rec["is_grad_role"] = True

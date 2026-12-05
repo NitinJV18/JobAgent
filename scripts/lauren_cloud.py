@@ -53,7 +53,7 @@ from ats_audit import (  # noqa: E402
     load_candidate_bank,
     sanitize_no_dashes,
 )
-from ats_sources import fetch_all_live_jobs, normalize_url  # noqa: E402
+from ats_sources import fetch_all_live_jobs, is_grad_or_early_career, is_senior_edge_title, make_job_record, normalize_url, parse_iso_dt  # noqa: E402
 from drive_and_tracker import upsert_tracker_jobs  # noqa: E402
 from jobagent import (  # noqa: E402
     HISTORY_FILE,
@@ -849,6 +849,125 @@ def _now_eastern() -> dt.datetime:
     return dt.datetime.now(dt.timezone(dt.timedelta(hours=-5)))
 
 
+def _is_within_hours(posted_text: str, published_at: str, max_hours: int) -> bool:
+    """Check whether a Handshake posting timestamp/label falls within the past `max_hours` hours."""
+    now = dt.datetime.now(dt.timezone.utc)
+    if published_at:
+        parsed = parse_iso_dt(published_at)
+        if parsed:
+            age_h = (now - parsed).total_seconds() / 3600.0
+            return age_h <= max_hours + 1.0
+    txt = (posted_text or "").strip().lower()
+    if not txt:
+        return True  # No timestamp visible on card; let downstream filters decide
+    if any(k in txt for k in ("just now", "today", "moment", "minute", "min ago", "mins ago", "less than an hour")):
+        return True
+    m_hr = re.search(r"(\d+)\s*(?:h|hr|hrs|hour|hours)\s*ago", txt)
+    if m_hr:
+        return int(m_hr.group(1)) <= max_hours
+    if "yesterday" in txt:
+        return max_hours >= 24
+    m_day = re.search(r"(\d+)\s*(?:d|day|days)\s*ago", txt)
+    if m_day:
+        return int(m_day.group(1)) * 24 <= max_hours
+    if any(k in txt for k in ("week", "month", "year")):
+        return False
+    # Try parsing "Dec 4" / "December 4, 2026"
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%m/%d/%Y", "%Y-%m-%d"):
+        try:
+            d = dt.datetime.strptime(txt.title(), fmt).replace(tzinfo=dt.timezone.utc)
+            return (now - d).total_seconds() / 3600.0 <= max_hours + 24
+        except Exception:
+            pass
+    return True
+
+
+def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[str]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Filter jobs imported from logged-in Handshake through Lauren's exact 24h, dedupe, grad, and visa filters."""
+    raw = json.loads(import_path.read_text(encoding="utf-8"))
+    items = raw.get("jobs") if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        items = []
+    source_name = str((raw.get("source") if isinstance(raw, dict) else "") or "handshake").strip()
+    max_hours = int((raw.get("hours") if isinstance(raw, dict) else None) or default_hours or 24)
+    single_job = bool(raw.get("single_job")) if isinstance(raw, dict) else False
+
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    filtered: list[dict[str, Any]] = []
+    batch_seen: set[str] = set()
+    stats = {"received": len(items), "skipped_old": 0, "skipped_seen": 0, "skipped_filter": 0, "kept": 0}
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        company = str(item.get("company") or "").strip()
+        title = str(item.get("title") or "").strip()
+        location = str(item.get("location") or "United States").strip() or "United States"
+        desc = str(item.get("description") or item.get("description_snippet") or "").strip()
+        posted_text = str(item.get("posted_text") or "").strip()
+        published_at = str(item.get("published_at") or "").strip()
+        sponsorship = str(item.get("sponsorship_hint") or "").strip()
+
+        if not title or not url:
+            stats["skipped_filter"] += 1
+            continue
+        norm = normalize_url(url)
+        if not norm or norm in batch_seen or norm in seen_urls:
+            stats["skipped_seen"] += 1
+            continue
+        if not single_job and not _is_within_hours(posted_text, published_at, max_hours):
+            stats["skipped_old"] += 1
+            continue
+
+        rec = make_job_record(
+            source=source_name,
+            company=company or "Company",
+            title=title,
+            location=location,
+            url=url,
+            published_at=published_at or now_iso,
+            desc=desc or f"{title} at {company} ({location}). Handshake campus posting ({posted_text or 'recent'}).",
+            sponsorship_hint=sponsorship,
+        )
+        # If user explicitly clicked "Send This Job" on 1 specific Handshake job, keep it even if title uses unusual wording
+        # (still never bypass hard US-citizenship / no-sponsorship check!).
+        if rec is None and single_job:
+            from ats_sources import HARD_EXCLUDE_JD_REGEX
+
+            if not HARD_EXCLUDE_JD_REGEX.search(desc or ""):
+                rec = {
+                    "source": source_name,
+                    "company": company or "Company",
+                    "title": title,
+                    "location": location,
+                    "nc_local": any(k in location.lower() for k in ("raleigh", "durham", "cary", "charlotte", "north carolina", ", nc")),
+                    "is_grad_role": is_grad_or_early_career(title, desc) or True,
+                    "is_senior_role": is_senior_edge_title(title),
+                    "url": url,
+                    "published_at": published_at or now_iso,
+                    "min_yoe_detected": None,
+                    "tier": "Bullseye Fit",
+                    "sponsorship_hint": sponsorship or "Campus Handshake posting",
+                    "description_snippet": (desc or "")[:2800],
+                }
+        if rec is None:
+            stats["skipped_filter"] += 1
+            continue
+
+        # Handshake postings are campus/grad-targeted by nature — give non-senior roles grad priority!
+        if not rec.get("is_senior_role"):
+            rec["is_grad_role"] = True
+            rec["tier"] = "Bullseye Fit"
+        rec["normalized_url"] = norm
+        rec["already_seen"] = False
+        batch_seen.add(norm)
+        filtered.append(rec)
+        stats["kept"] += 1
+
+    return filtered, stats
+
+
 def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dict[str, Any]:
     """Execute Lauren's complete cloud pipeline and emit real-time 3D Cozy Loft animations."""
     now_et = _now_eastern()
@@ -856,16 +975,11 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
     date_human = now_et.strftime("%B %d, %Y").replace(" 0", " ")
     day_dir = OUTPUT_DIR / date_str
     day_dir.mkdir(parents=True, exist_ok=True)
+    import_file_raw = os.environ.get("LAUREN_IMPORT_FILE", "").strip()
+    import_path = Path(import_file_raw) if import_file_raw else None
 
     try:
         # 1. Searching (merge local seen_jobs.json + Live Google Sheet URLs so Render restarts never repeat roles!)
-        _log(f"[1/6] Starting live cloud search (hours={hours}, date={date_str})")
-        emit_lauren_state(
-            "searching",
-            "Checking today's new US and North Carolina openings...",
-            progress=0.12,
-            log_entry="Started 24h US and NC job scan",
-        )
         seen_store = load_seen()
         seen_urls = set(seen_store.get("seen", {}).keys())
         sheet_seen = _fetch_sheet_seen_urls()
@@ -873,29 +987,57 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             seen_urls |= sheet_seen
             _log(f"[1/6] Loaded {len(sheet_seen)} previously tracked URLs from Live Google Sheet")
 
-        fetched = fetch_all_live_jobs(hours=hours, seen_urls=seen_urls, only_new=True)
-        candidates = fetched["jobs"]
-        gc.collect()
-        _log(f"[1/6] Found {len(candidates)} unseen live jobs | by_source={fetched.get('by_source')}")
-
-        if not candidates and include_seen_fallback:
+        fetched: dict[str, Any] = {}
+        if import_path and import_path.exists():
+            _log(f"[1/6] Processing imported Handshake jobs from {import_path}")
             emit_lauren_state(
                 "searching",
-                "Expanding the search to the last 48 hours to see what else opened up...",
-                progress=0.22,
-                log_entry="Expanded scan window to 48h",
+                "Filtering your imported Handshake jobs (24h, grad fit & H-1B check)...",
+                progress=0.18,
+                log_entry="Filtering imported Handshake jobs",
             )
-            fetched = fetch_all_live_jobs(hours=max(hours, 48), seen_urls=seen_urls, only_new=True)
-            candidates = fetched["jobs"]
-
-        if not candidates:
+            candidates, imp_stats = _filter_imported_jobs(import_path, hours, seen_urls)
+            _log(f"[1/6] Handshake import filter stats: {imp_stats}")
+            if not candidates:
+                msg = (
+                    f"Checked {imp_stats['received']} Handshake jobs: "
+                    f"{imp_stats['skipped_old']} older than {hours}h, "
+                    f"{imp_stats['skipped_seen']} already in Sheet, "
+                    f"{imp_stats['skipped_filter']} outside target tracks/sponsorship."
+                )
+                emit_lauren_state("idle", msg, progress=1.0, log_entry=msg)
+                return {"ok": True, "jobs_count": 0, "message": msg, "import_stats": imp_stats}
+        else:
+            _log(f"[1/6] Starting live cloud search (hours={hours}, date={date_str})")
             emit_lauren_state(
-                "idle",
-                "All caught up for now. No brand new openings since my last check.",
-                progress=1.0,
-                log_entry="No new unseen openings found",
+                "searching",
+                "Checking today's new US and North Carolina openings...",
+                progress=0.12,
+                log_entry="Started 24h US and NC job scan",
             )
-            return {"ok": True, "jobs_count": 0, "message": "No new unseen roles since last run."}
+            fetched = fetch_all_live_jobs(hours=hours, seen_urls=seen_urls, only_new=True)
+            candidates = fetched["jobs"]
+            gc.collect()
+            _log(f"[1/6] Found {len(candidates)} unseen live jobs | by_source={fetched.get('by_source')}")
+
+            if not candidates and include_seen_fallback:
+                emit_lauren_state(
+                    "searching",
+                    "Expanding the search to the last 48 hours to see what else opened up...",
+                    progress=0.22,
+                    log_entry="Expanded scan window to 48h",
+                )
+                fetched = fetch_all_live_jobs(hours=max(hours, 48), seen_urls=seen_urls, only_new=True)
+                candidates = fetched["jobs"]
+
+            if not candidates:
+                emit_lauren_state(
+                    "idle",
+                    "All caught up for now. No brand new openings since my last check.",
+                    progress=1.0,
+                    log_entry="No new unseen openings found",
+                )
+                return {"ok": True, "jobs_count": 0, "message": "No new unseen roles since last run."}
 
         ctx = _load_profile_context()
         client = _get_genai_client()

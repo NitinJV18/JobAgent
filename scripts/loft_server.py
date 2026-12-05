@@ -610,16 +610,18 @@ def _parse_trailing_json(stdout: str) -> dict | None:
         return None
 
 
-def _run_cloud_worker(hours: int = 24) -> None:
+def _run_cloud_worker(hours: int = 24, import_file: str = "") -> None:
     """
     Run Lauren in TWO sequential isolated subprocesses so peak RAM stays <250MB on 512MB Render Free:
-      Phase 1 (tailor):  ATS search + Gemini scoring/research/tailoring -> exits & frees 100% RAM.
+      Phase 1 (tailor):  ATS search (or imported Handshake jobs) + Gemini scoring/research/tailoring -> exits & frees 100% RAM.
       Phase 2 (deliver): Fresh tiny Python process -> WeasyPrint PDFs + Sheet sync + Resend email.
     """
     try:
         env1 = os.environ.copy()
         env1["SEARCH_HOURS"] = str(hours)
         env1["LAUREN_PHASE"] = "tailor"
+        if import_file:
+            env1["LAUREN_IMPORT_FILE"] = str(import_file)
         p1 = subprocess.run(
             [sys.executable, str(SCRIPT_DIR / "lauren_cloud.py")],
             cwd=str(ROOT_DIR),
@@ -871,6 +873,63 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:
+        if self.path.startswith("/api/lauren/import-jobs"):
+            engine, missing = detect_engine()
+            if engine == "gemini_cloud" and "GEMINI_API_KEY" in missing:
+                self._send_json(503, {"ok": False, "error": "GEMINI_API_KEY not configured on Render."})
+                return
+            try:
+                body = self._read_json_body(max_bytes=2_500_000)
+                if body is None:
+                    self._send_json(413, {"ok": False, "error": "Payload too large"})
+                    return
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                return
+
+            jobs_in = body.get("jobs") if isinstance(body.get("jobs"), list) else []
+            if not jobs_in:
+                self._send_json(400, {"ok": False, "error": "No jobs received in payload."})
+                return
+            hours = int(body.get("hours") or 24)
+
+            with RUN_STATE.lock:
+                if RUN_STATE.running:
+                    self._send_json(409, {
+                        "ok": False,
+                        "started": False,
+                        "message": "Lauren is already running! Wait a couple minutes and retry.",
+                        "status": RUN_STATE.to_dict(),
+                    })
+                    return
+                RUN_STATE.running = True
+                RUN_STATE.started_at = dt.datetime.now(dt.timezone.utc)
+                RUN_STATE.last_exit_code = None
+                RUN_STATE.last_error = ""
+                RUN_STATE.last_result = None
+
+            imp_dir = ROOT_DIR / "output" / "imports"
+            imp_dir.mkdir(parents=True, exist_ok=True)
+            imp_file = imp_dir / f"handshake_{int(time.time())}.json"
+            imp_file.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+
+            emit_lauren_state(
+                state="searching",
+                thought_bubble=f"Received {len(jobs_in)} Handshake listings — filtering last {hours}h & matching your profile...",
+                progress=0.10,
+                log_entry=f"Imported {len(jobs_in)} Handshake jobs from Chrome Extension",
+            )
+            t = threading.Thread(target=_run_cloud_worker, args=(hours, str(imp_file.resolve())), daemon=True)
+            t.start()
+            self._send_json(202, {
+                "ok": True,
+                "started": True,
+                "received": len(jobs_in),
+                "hours": hours,
+                "message": f"Lauren received {len(jobs_in)} Handshake jobs! Filtering last {hours}h, tailoring 1p PDFs, and updating your Live Sheet...",
+            })
+            return
+
         if self.path.startswith("/api/lauren/run"):
             engine, missing = detect_engine()
             if engine == "gemini_cloud" and "GEMINI_API_KEY" in missing:

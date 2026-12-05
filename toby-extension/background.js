@@ -157,6 +157,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg?.type === 'TOBY_IMPORT_TO_LAUREN') {
+    (async () => {
+      try {
+        const res = await fetch(`${RENDER_BASE}/api/lauren/import-jobs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(msg.payload || {}),
+        });
+        const data = await res.json();
+        sendResponse({ ok: res.ok && Boolean(data.ok), ...data });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
+      }
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'TOBY_LAUREN_STATUS') {
+    (async () => {
+      try {
+        const res = await fetch(`${RENDER_BASE}/api/lauren/status?t=${Date.now()}`);
+        const data = await res.json();
+        sendResponse(data);
+      } catch {
+        sendResponse(null);
+      }
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'TOBY_BROADCAST_REFRESH') {
+    broadcastSheetUpdateToLoft({});
+    sendResponse({ ok: true });
+    return true;
+  }
+
   if (msg?.type === 'TOBY_MARK_APPLIED' || msg?.type === 'TOBY_SKIP_JOB') {
     (async () => {
       const job = msg.job || {};

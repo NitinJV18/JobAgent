@@ -43,6 +43,13 @@
     },
     {
       "matches": [
+        "https://*.joinhandshake.com/*"
+      ],
+      "js": ["handshake_lauren.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
         "https://*.greenhouse.io/*",
         "https://jobs.ashbyhq.com/*",
         "https://jobs.lever.co/*",

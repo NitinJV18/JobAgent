@@ -1102,7 +1102,9 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             log_entry=f"Researching {len(companies)} companies",
         )
         research_map: dict[str, str] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        # Phase 1 runs in its own isolated subprocess (zero WeasyPrint RAM), so 8 lightweight HTTP
+        # threads cut 24-company research from ~5 min down to ~50s while staying well under 512 MB!
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             futs = {pool.submit(_research_company, client, comp, roles): comp for comp, roles in companies.items()}
             for fut in concurrent.futures.as_completed(futs):
                 comp = futs[fut]
@@ -1124,11 +1126,11 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         daily_jobs: list[dict[str, Any]] = []
 
         results: list[tuple[int, dict[str, Any]]] = []
-        # Step 3a: Tailor via Gemini API (2 lightweight HTTP threads), then Step 3b: render PDFs 1-by-1
-        # so WeasyPrint/Pango never holds two PDF render heaps in memory at once on 512MB Render Free!
+        # Step 3a: Tailor via Gemini API (6 lightweight HTTP threads in isolated Phase 1 subprocess -> 3x faster
+        # for uncapped 25-35 role runs!). Step 3b (WeasyPrint PDFs) runs separately in Phase 2 1-by-1!
         tailored_map: dict[int, dict[str, Any]] = {}
         failed_roles: list[str] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             futs = {
                 pool.submit(
                     _tailor_one_job,

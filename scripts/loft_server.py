@@ -672,7 +672,7 @@ def _run_cloud_worker(hours: int = 24, import_file: str = "") -> None:
             env=env1,
             capture_output=True,
             text=True,
-            timeout=900,
+            timeout=1500,
         )
         res1 = _parse_trailing_json(p1.stdout)
         if p1.returncode != 0 or not (res1 and res1.get("ok")):
@@ -704,7 +704,7 @@ def _run_cloud_worker(hours: int = 24, import_file: str = "") -> None:
             env=env2,
             capture_output=True,
             text=True,
-            timeout=900,
+            timeout=1500,
         )
         res2 = _parse_trailing_json(p2.stdout)
         ok = p2.returncode == 0 and bool((res2 or {}).get("ok"))

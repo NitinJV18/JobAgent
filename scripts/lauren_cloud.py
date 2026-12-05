@@ -73,9 +73,10 @@ DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
 DEFAULT_RECIPIENT = os.environ.get("RECIPIENT_EMAIL", "nitinjvedanand@gmail.com")
 DEFAULT_DRIVE_ROOT_ID = os.environ.get("DRIVE_ROOT_FOLDER_ID", "1dF63tiZM_5i9aRZdKAGVLp-Z9isWFD3q")
 DEFAULT_TRACKER_SHEET_ID = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
-# MAX_JOBS_PER_RUN=0 means uncapped (keep ALL strong matches found each day, up to Render safety guard HARD_SAFETY_CAP=35)
+# MAX_JOBS_PER_RUN=0 means uncapped daily matching; HARD_SAFETY_CAP=20 keeps each single cloud
+# batch fast (~3-4 min) & budget-friendly (faith-based roles ALWAYS #1; click Run again for more!).
 MAX_JOBS_PER_RUN = int(os.environ.get("MAX_JOBS_PER_RUN", "0"))
-HARD_SAFETY_CAP = int(os.environ.get("HARD_SAFETY_CAP", "35"))
+HARD_SAFETY_CAP = int(os.environ.get("HARD_SAFETY_CAP", "20"))
 MAX_SENIOR_PER_RUN = int(os.environ.get("MAX_SENIOR_PER_RUN", "2"))
 
 HEADER_INFO = {
@@ -201,7 +202,10 @@ Jobs to evaluate:
             if isinstance(ranked_chunk, list):
                 ranked_all.extend(ranked_chunk)
         except Exception as exc:
-            _log(f"  Scoring chunk {start} warning: {exc}")
+            err_s = str(exc)
+            _log(f"  Scoring chunk {start} warning: {err_s}")
+            if "spending cap" in err_s.lower() or "RESOURCE_EXHAUSTED" in err_s:
+                raise RuntimeError("Gemini API monthly spending cap reached — raise it at https://ai.studio/spend and click Run Now.") from exc
 
     selected: list[dict[str, Any]] = []
     used_idxs: set[int] = set()

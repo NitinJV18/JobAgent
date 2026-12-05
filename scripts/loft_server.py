@@ -565,7 +565,7 @@ LAUREN_ONDEMAND_PROMPT = (
 
 class RunState:
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.running = False
         self.started_at: dt.datetime | None = None
         self.last_exit_code: int | None = None
@@ -573,22 +573,25 @@ class RunState:
         self.last_error: str = ""
         self.last_scheduled_ok_date_et: str = ""
 
+    def _to_dict_unlocked(self) -> dict:
+        elapsed = (
+            int((dt.datetime.now(dt.timezone.utc) - self.started_at).total_seconds())
+            if self.started_at and self.running
+            else 0
+        )
+        return {
+            "running": self.running,
+            "started_at": self.started_at.isoformat() if self.started_at else None,
+            "elapsed_sec": elapsed,
+            "last_exit_code": self.last_exit_code,
+            "last_error": self.last_error,
+            "last_result": self.last_result,
+            "last_scheduled_ok_date_et": self.last_scheduled_ok_date_et or None,
+        }
+
     def to_dict(self) -> dict:
         with self.lock:
-            elapsed = (
-                int((dt.datetime.now(dt.timezone.utc) - self.started_at).total_seconds())
-                if self.started_at and self.running
-                else 0
-            )
-            return {
-                "running": self.running,
-                "started_at": self.started_at.isoformat() if self.started_at else None,
-                "elapsed_sec": elapsed,
-                "last_exit_code": self.last_exit_code,
-                "last_error": self.last_error,
-                "last_result": self.last_result,
-                "last_scheduled_ok_date_et": self.last_scheduled_ok_date_et or None,
-            }
+            return self._to_dict_unlocked()
 
 
 RUN_STATE = RunState()
@@ -1028,20 +1031,24 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 return
             hours = int(body.get("hours") or 24)
 
+            already_running_status = None
             with RUN_STATE.lock:
                 if RUN_STATE.running:
-                    self._send_json(409, {
-                        "ok": False,
-                        "started": False,
-                        "message": "Lauren is already running! Wait a couple minutes and retry.",
-                        "status": RUN_STATE.to_dict(),
-                    })
-                    return
-                RUN_STATE.running = True
-                RUN_STATE.started_at = dt.datetime.now(dt.timezone.utc)
-                RUN_STATE.last_exit_code = None
-                RUN_STATE.last_error = ""
-                RUN_STATE.last_result = None
+                    already_running_status = RUN_STATE._to_dict_unlocked()
+                else:
+                    RUN_STATE.running = True
+                    RUN_STATE.started_at = dt.datetime.now(dt.timezone.utc)
+                    RUN_STATE.last_exit_code = None
+                    RUN_STATE.last_error = ""
+                    RUN_STATE.last_result = None
+            if already_running_status is not None:
+                self._send_json(409, {
+                    "ok": False,
+                    "started": False,
+                    "message": "Lauren is already running! Wait a couple minutes and retry.",
+                    "status": already_running_status,
+                })
+                return
 
             imp_dir = ROOT_DIR / "output" / "imports"
             imp_dir.mkdir(parents=True, exist_ok=True)
@@ -1092,19 +1099,23 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 self._send_json(503, {"started": False, "error": "Set GEMINI_API_KEY or run locally with Antigravity."})
                 return
 
+            already_running_status = None
             with RUN_STATE.lock:
                 if RUN_STATE.running:
-                    self._send_json(409, {
-                        "started": False,
-                        "message": "Lauren is already mid-hunt! Watch her live in the loft.",
-                        "status": RUN_STATE.to_dict(),
-                    })
-                    return
-                RUN_STATE.running = True
-                RUN_STATE.started_at = dt.datetime.now(dt.timezone.utc)
-                RUN_STATE.last_exit_code = None
-                RUN_STATE.last_error = ""
-                RUN_STATE.last_result = None
+                    already_running_status = RUN_STATE._to_dict_unlocked()
+                else:
+                    RUN_STATE.running = True
+                    RUN_STATE.started_at = dt.datetime.now(dt.timezone.utc)
+                    RUN_STATE.last_exit_code = None
+                    RUN_STATE.last_error = ""
+                    RUN_STATE.last_result = None
+            if already_running_status is not None:
+                self._send_json(409, {
+                    "started": False,
+                    "message": "Lauren is already mid-hunt! Watch her live in the loft.",
+                    "status": already_running_status,
+                })
+                return
 
             emit_lauren_state(
                 state="searching",

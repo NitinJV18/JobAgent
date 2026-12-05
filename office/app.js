@@ -503,6 +503,16 @@ function applyUnifiedLoftSnapshot(snap) {
   return true;
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function syncLoftFromSheet(force = false, showFeedback = false) {
   if (loftSyncInFlight && !force) return false;
   loftSyncInFlight = true;
@@ -510,7 +520,7 @@ async function syncLoftFromSheet(force = false, showFeedback = false) {
     const q = force ? `refresh=1&t=${Date.now()}` : `t=${Date.now()}`;
     for (const base of getCloudApiBases()) {
       try {
-        const res = await fetch(`${base}/api/loft/sync?${q}`);
+        const res = await fetchWithTimeout(`${base}/api/loft/sync?${q}`, {}, 15000);
         if (!res.ok) continue;
         const data = await res.json();
         if (applyUnifiedLoftSnapshot(data)) {

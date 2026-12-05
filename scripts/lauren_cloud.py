@@ -883,43 +883,46 @@ def _now_eastern() -> dt.datetime:
 
 
 def _is_within_hours(posted_text: str, published_at: str, max_hours: int) -> bool:
-    """Check whether a Handshake posting timestamp/label falls within the past `max_hours` hours."""
+    """Strictly verify a Handshake posting timestamp/label is genuinely within `max_hours` hours (zero undated pass-through)."""
     now = dt.datetime.now(dt.timezone.utc)
     if published_at:
         parsed = parse_iso_dt(published_at)
         if parsed:
             age_h = (now - parsed).total_seconds() / 3600.0
-            return age_h <= max_hours + 1.0
+            return 0 <= age_h <= max_hours + 0.5
     txt = (posted_text or "").strip().lower()
     if not txt:
-        return True  # No timestamp visible on card; let downstream filters decide
+        return False  # STRICT 24h rule: never let undated evergreen postings slip through!
     if any(k in txt for k in ("just now", "today", "moment", "minute", "min ago", "mins ago", "less than an hour")):
         return True
     m_hr = re.search(r"(\d+)\s*(?:h|hr|hrs|hour|hours)\s*ago", txt)
     if m_hr:
         return int(m_hr.group(1)) <= max_hours
     if "yesterday" in txt:
-        return max_hours >= 24
+        return max_hours >= 24 and _now_eastern().hour < 12
     m_day = re.search(r"(\d+)\s*(?:d|day|days)\s*ago", txt)
     if m_day:
         return int(m_day.group(1)) * 24 <= max_hours
     if any(k in txt for k in ("week", "month", "year")):
         return False
-    # Strip "Posted on " / "Posted " prefix before parsing absolute dates ("Posted on Dec 5, 2026" / "Dec 5")
+    # Strip "Posted on " / "Posted " prefix before parsing calendar dates strictly against Eastern Time
     clean_dt = re.sub(r"^posted\s+(?:on\s+)?", "", txt).replace(".", "").strip()
+    now_et = _now_eastern()
+    today_et = now_et.date()
+    max_days_back = 0 if (max_hours <= 24 and now_et.hour >= 12) else max(1, max_hours // 24)
     for fmt in ("%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%B %d %Y", "%m/%d/%Y", "%m/%d/%y", "%Y-%m-%d"):
         try:
-            d = dt.datetime.strptime(clean_dt.title(), fmt).replace(tzinfo=dt.timezone.utc)
-            return (now - d).total_seconds() / 3600.0 <= max_hours + 24
+            d = dt.datetime.strptime(clean_dt.title(), fmt).date()
+            return 0 <= (today_et - d).days <= max_days_back
         except Exception:
             pass
     for fmt in ("%b %d", "%B %d"):
         try:
-            d = dt.datetime.strptime(f"{clean_dt.title()} {now.year}", f"{fmt} %Y").replace(tzinfo=dt.timezone.utc)
-            return (now - d).total_seconds() / 3600.0 <= max_hours + 24
+            d = dt.datetime.strptime(f"{clean_dt.title()} {today_et.year}", f"{fmt} %Y").date()
+            return 0 <= (today_et - d).days <= max_days_back
         except Exception:
             pass
-    return True
+    return False
 
 
 def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[str]) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -1015,7 +1018,7 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
     return filtered, stats
 
 
-def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dict[str, Any]:
+def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> dict[str, Any]:
     """Execute Lauren's complete cloud pipeline and emit real-time 3D Cozy Loft animations."""
     now_et = _now_eastern()
     date_str = now_et.date().isoformat()
@@ -1067,24 +1070,15 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
             gc.collect()
             _log(f"[1/6] Found {len(candidates)} unseen live jobs | by_source={fetched.get('by_source')}")
 
-            if not candidates and include_seen_fallback:
-                emit_lauren_state(
-                    "searching",
-                    "Expanding the search to the last 48 hours to see what else opened up...",
-                    progress=0.22,
-                    log_entry="Expanded scan window to 48h",
-                )
-                fetched = fetch_all_live_jobs(hours=max(hours, 48), seen_urls=seen_urls, only_new=True)
-                candidates = fetched["jobs"]
-
+            # STRICT 24-hour policy: NEVER expand to 48 hours if 0 roles opened in the last 24h!
             if not candidates:
                 emit_lauren_state(
                     "idle",
-                    "All caught up for now. No brand new openings since my last check.",
+                    f"All caught up — no brand new matching roles posted in the last {hours} hours.",
                     progress=1.0,
-                    log_entry="No new unseen openings found",
+                    log_entry=f"No new unseen openings posted in the last {hours}h",
                 )
-                return {"ok": True, "jobs_count": 0, "message": "No new unseen roles since last run."}
+                return {"ok": True, "jobs_count": 0, "message": f"No brand-new roles posted in the last {hours} hours."}
 
         ctx = _load_profile_context()
         client = _get_genai_client()

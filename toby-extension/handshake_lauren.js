@@ -138,12 +138,17 @@
     return null;
   }
 
-  function looksWithinHours(postedText, maxH) {
+  function looksWithinHours(postedText, maxH, requireDate = false) {
     const ageH = parsePostedAgeHours(postedText);
-    if (ageH === null) return true;
-    // Allow generous +12h margin for date-only timestamps ("Posted Dec 5, 2026" parsed at midnight)
-    const margin = /ago|just now|today|yesterday/i.test(postedText) ? 2 : 24;
-    return ageH <= maxH + margin;
+    if (ageH === null) return !requireDate;
+    // STRICT freshness check (no sloppy 24h extra padding!)
+    if (/ago|just now|today|yesterday/i.test(postedText)) {
+      return ageH <= maxH;
+    }
+    // Date-only timestamps ("Posted Dec 5, 2026"): allow same calendar day (or yesterday only before noon local)
+    const nowHour = new Date().getHours();
+    const maxDateAge = maxH <= 24 ? (nowHour < 12 ? 32 : 24) : maxH + 12;
+    return ageH <= maxDateAge;
   }
 
   function findInteractiveElements(selector, textRegex) {
@@ -315,8 +320,8 @@
     if (seenUrls.has(norm)) return { keep: false, reason: 'Already in Sheet' };
     if (job.is_part_time_or_intern) return { keep: false, reason: 'Part-time / Intern' };
     if (EXCLUDE_TITLE_RE.test(job.title)) return { keep: false, reason: 'Outside target track' };
-    if (!looksWithinHours(job.posted_text, windowHours)) {
-      return { keep: false, reason: `Older than ${windowHours}h`, isOld: true };
+    if (!looksWithinHours(job.posted_text, windowHours, true)) {
+      return { keep: false, reason: job.posted_text ? `Older than ${windowHours}h` : 'No verified <=24h date', isOld: true };
     }
     if (job.sponsorship_hint === 'Does not offer sponsorship' || NO_SPONSOR_RE.test(job.description || '')) {
       return { keep: false, reason: 'No sponsorship / US Cit only' };

@@ -141,8 +141,7 @@ CHRISTIAN_ORG_REGEX = re.compile(
     re.IGNORECASE,
 )
 
-# Verified direct faith-based ATS boards: scan ALL currently open roles (deduped via Live Sheet)
-# so rare high-value faith-based openings are never missed by a strict 24-hour cutoff!
+# Verified direct faith-based ATS boards (strictly filtered to last 24 hours, ranked #1!)
 FAITH_GREENHOUSE_BOARDS = {"subsplash", "planningcenter", "pushpay", "logos"}
 FAITH_LEVER_BOARDS = {"life"}
 
@@ -471,9 +470,9 @@ def fetch_greenhouse(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
         loc = (job.get("location") or {}).get("name") or ""
         if not is_us_location(loc):
             continue
-        pub_dt = parse_iso_dt(job.get("first_published")) or parse_iso_dt(job.get("updated_at"))
-        # For verified Christian org boards, scan ALL currently open roles (deduped via Live Sheet)
-        if not is_faith and (not pub_dt or pub_dt < cutoff):
+        pub_dt = parse_iso_dt(job.get("first_published")) if job.get("first_published") else parse_iso_dt(job.get("updated_at"))
+        # STRICT 24-hour enforcement across ALL Greenhouse boards (including faith-based orgs)
+        if not pub_dt or pub_dt < cutoff:
             continue
         # Phase 2: Fetch full JD ONLY for matched US roles!
         desc = ""
@@ -542,13 +541,11 @@ def fetch_lever(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
     results = []
     for job in data:
         created_ms = job.get("createdAt")
-        pub_dt = (
-            dt.datetime.fromtimestamp(created_ms / 1000.0, tz=dt.timezone.utc)
-            if created_ms
-            else dt.datetime.now(dt.timezone.utc)
-        )
-        # For verified Christian org boards (e.g. Life.Church / YouVersion), scan ALL currently open roles!
-        if not is_faith and (not created_ms or pub_dt < cutoff):
+        if not created_ms:
+            continue
+        pub_dt = dt.datetime.fromtimestamp(created_ms / 1000.0, tz=dt.timezone.utc)
+        # STRICT 24-hour enforcement across ALL Lever boards (including Life.Church)
+        if pub_dt < cutoff:
             continue
         cats = job.get("categories") or {}
         desc_parts = [job.get("descriptionPlain") or strip_html(job.get("description") or "")]
@@ -571,7 +568,17 @@ def fetch_lever(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
 def fetch_workday(company: str, api_url: str, base_web_url: str, hours: int) -> list[dict[str, Any]]:
     results = []
     is_faith = bool(CHRISTIAN_ORG_REGEX.search(company or ""))
-    allowed_posted = {"posted today", "posted yesterday"}
+    # STRICT 24-hour policy: accept "Posted Today" always; allow "Posted Yesterday" ONLY during morning ET
+    # (< 12:00 PM ET) when yesterday afternoon postings are still <24h old. Never accept "Posted 2+ Days Ago"!
+    try:
+        from zoneinfo import ZoneInfo
+
+        now_et_hour = dt.datetime.now(ZoneInfo("America/New_York")).hour
+    except Exception:
+        now_et_hour = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5)).hour
+    allowed_posted = {"posted today"}
+    if hours > 24 or now_et_hour < 12:
+        allowed_posted.add("posted yesterday")
     queries = (
         ["Product", "Program", "Project", "Operations", "Supply Chain", "Analyst", "Strategy"]
         if is_faith
@@ -587,14 +594,8 @@ def fetch_workday(company: str, api_url: str, base_web_url: str, hours: int) -> 
             continue
         for post in data.get("jobPostings") or []:
             posted_on = (post.get("postedOn") or "").strip().lower()
-            if is_faith:
-                # For faith-based Workday orgs (Compassion, World Vision, Thrivent), look back up to 30 days!
-                m_days = re.search(r"posted\s+(\d+)\s+days?\s+ago", posted_on)
-                if posted_on not in allowed_posted and not (m_days and int(m_days.group(1)) <= 30):
-                    continue
-            else:
-                if posted_on not in allowed_posted:
-                    continue
+            if posted_on not in allowed_posted:
+                continue
             ext_path = post.get("externalPath") or ""
             if not ext_path or ext_path in seen_paths:
                 continue
@@ -712,7 +713,7 @@ def fetch_simplify_new_grad(cutoff: dt.datetime) -> list[dict[str, Any]]:
     return results
 
 
-# Dedicated Faith-Based LinkedIn Queries — run FIRST with 7-day (r604800) lookback so they never miss!
+# Dedicated Faith-Based LinkedIn Queries — run FIRST, STRICT 24-hour window (f_TPR=r86400)!
 LINKEDIN_FAITH_QUERIES = [
     ("(\"Life.Church\" OR \"YouVersion\" OR \"Come and See\" OR Gloo OR Hallow OR BibleProject OR Subsplash OR Pushpay) (Product OR Program OR Project OR Operations OR Analyst)", "United States", ""),
     ("(\"Samaritan's Purse\" OR \"Compassion International\" OR \"World Vision\" OR \"Ramsey Solutions\" OR \"Planning Center\" OR \"RightNow Media\" OR Thrivent OR \"Habitat for Humanity\") (Product OR Program OR Project OR Operations OR Analyst)", "United States", ""),
@@ -731,10 +732,11 @@ LINKEDIN_GRAD_QUERIES = [
 ]
 
 
-def fetch_bamboohr(company: str, slug: str) -> list[dict[str, Any]]:
-    """Fetch open roles from a BambooHR public JSON career board (e.g. Come and See Foundation)."""
+def fetch_bamboohr(company: str, slug: str, cutoff: dt.datetime | None = None) -> list[dict[str, Any]]:
+    """Fetch open roles from a BambooHR public JSON career board strictly posted within cutoff (24h)."""
     results: list[dict[str, Any]] = []
-    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    now = dt.datetime.now(dt.timezone.utc)
+    eff_cutoff = cutoff or (now - dt.timedelta(hours=24))
     try:
         data = http_get_json(f"https://{slug}.bamboohr.com/careers/list", timeout=12)
     except Exception:
@@ -747,22 +749,35 @@ def fetch_bamboohr(company: str, slug: str) -> list[dict[str, Any]]:
             loc = ", ".join(p for p in [loc_obj.get("city"), loc_obj.get("state")] if p) or ("Remote - US" if item.get("isRemote") else "United States")
         else:
             loc = str(loc_obj or "United States")
-        if not title or not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+        is_chr = bool(CHRISTIAN_ORG_REGEX.search(company or ""))
+        if not title:
+            continue
+        if is_chr:
+            if FAITH_EXCLUDE_TITLE_REGEX.search(title) or not (ROLE_REGEX.search(title) or FAITH_ROLE_REGEX.search(title)):
+                continue
+        elif not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
             continue
         desc = ""
+        raw_date = item.get("datePosted") or item.get("dateCreated") or item.get("createdDate") or ""
         if jid:
             try:
                 det = http_get_json(f"https://{slug}.bamboohr.com/careers/{jid}/detail", timeout=10)
-                desc = strip_html(((det.get("result") or {}).get("jobOpening") or {}).get("description") or "")
+                jo = (det.get("result") or {}).get("jobOpening") or {}
+                desc = strip_html(jo.get("description") or "")
+                raw_date = raw_date or jo.get("datePosted") or jo.get("dateCreated") or jo.get("postedDate") or ""
             except Exception:
                 pass
+        # STRICT 24h rule: never stamp evergreen undated BambooHR jobs as "today"
+        pub_dt = parse_iso_dt(str(raw_date))
+        if not pub_dt or pub_dt < eff_cutoff:
+            continue
         rec = make_job_record(
             source="bamboohr",
             company=company,
             title=title,
             location=loc,
             url=f"https://{slug}.bamboohr.com/careers/{jid}" if jid else f"https://{slug}.bamboohr.com/careers",
-            published_at=now_iso,
+            published_at=pub_dt.isoformat(),
             desc=desc or f"{title} at {company} ({loc}).",
         )
         if rec:
@@ -770,15 +785,36 @@ def fetch_bamboohr(company: str, slug: str) -> list[dict[str, Any]]:
     return results
 
 
+def _linkedin_card_within_hours(time_text: str, datetime_attr: str, max_hours: int) -> bool:
+    """Strictly verify a LinkedIn card's <time> tag is genuinely within max_hours (blocks promoted/stale reposts)."""
+    t = (time_text or "").strip().lower()
+    if any(k in t for k in ("week", "month", "year")):
+        return False
+    m_day = re.search(r"(\d+)\s*days?\s+ago", t)
+    if m_day:
+        return int(m_day.group(1)) * 24 <= max_hours
+    m_hr = re.search(r"(\d+)\s*hours?\s+ago", t)
+    if m_hr:
+        return int(m_hr.group(1)) <= max_hours
+    if any(k in t for k in ("just now", "minute", "min", "second", "today")):
+        return True
+    if datetime_attr:
+        parsed = parse_iso_dt(datetime_attr)
+        if parsed:
+            now_utc = dt.datetime.now(dt.timezone.utc)
+            # LinkedIn datetime is date-only ("2026-12-05") -> midnight UTC; allow 24h + 12h TZ buffer max
+            return (now_utc - parsed).total_seconds() <= (max_hours + 12) * 3600
+    return False
+
+
 def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
     """
-    Fetch fresh public Faith-Based (7-day lookback, run FIRST) AND Entry-Level / May 2027 Grad (24h)
-    jobs from LinkedIn's public guest jobs endpoint. Lightweight HTML parse, 0 browser RAM.
+    Fetch strictly <=24h public Faith-Based (run FIRST) AND Entry-Level / May 2027 Grad
+    jobs from LinkedIn's public guest jobs endpoint (f_TPR=r86400 + per-card <time> check).
     """
     import time as _time
 
-    tpr_grad = max(86400, int(hours) * 3600)
-    tpr_faith = max(604800, tpr_grad)  # 7-day window for faith-based orgs so rare openings are never missed!
+    tpr_sec = max(3600, int(hours) * 3600)
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept-Language": "en-US,en;q=0.9",
@@ -788,8 +824,8 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
 
     query_plan = (
-        [(kw, loc_q, exp, tpr_faith, True) for kw, loc_q, exp in LINKEDIN_FAITH_QUERIES]
-        + [(kw, loc_q, exp, tpr_grad, False) for kw, loc_q, exp in LINKEDIN_GRAD_QUERIES]
+        [(kw, loc_q, exp, tpr_sec, True) for kw, loc_q, exp in LINKEDIN_FAITH_QUERIES]
+        + [(kw, loc_q, exp, tpr_sec, False) for kw, loc_q, exp in LINKEDIN_GRAD_QUERIES]
     )
 
     for keywords, loc_q, exp_levels, tpr_sec, is_faith_query in query_plan:
@@ -823,7 +859,12 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
                 l_m = re.search(r'job-search-card__location[^>]*>(.*?)</', c, re.S)
                 h_m = re.search(r'href="(https://[^"]*linkedin\.com/jobs/view/[^"?]+)', c)
                 d_m = re.search(r'datetime="([^"]+)"', c)
+                time_m = re.search(r'<time[^>]*>(.*?)</time>', c, re.S)
                 if not (t_m and h_m):
+                    continue
+                time_txt = html.unescape(re.sub(r"<[^>]+>", "", time_m.group(1))).strip() if time_m else ""
+                dt_attr = d_m.group(1).strip() if d_m else ""
+                if not _linkedin_card_within_hours(time_txt, dt_attr, hours):
                     continue
                 job_url = h_m.group(1).strip()
                 jid_m = re.search(r"-(\d+)(?:/|$)", job_url)
@@ -918,7 +959,7 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
         for comp, slug in SMARTRECRUITERS_BOARDS:
             tasks.append(pool.submit(fetch_smartrecruiters, comp, slug, cutoff))
         for comp, slug in BAMBOOHR_BOARDS:
-            tasks.append(pool.submit(fetch_bamboohr, comp, slug))
+            tasks.append(pool.submit(fetch_bamboohr, comp, slug, cutoff))
         tasks.append(pool.submit(fetch_simplify_new_grad, cutoff))
         tasks.append(pool.submit(fetch_linkedin_24h, hours))
 

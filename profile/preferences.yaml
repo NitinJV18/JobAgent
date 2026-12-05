@@ -17,6 +17,8 @@ candidate:
 
 search_criteria:
   freshness_window_hours: 24
+  strict_24h_only: true
+  freshness_note: "STRICT 24-hour policy across ALL sources (Greenhouse, Ashby, Lever, Workday, SmartRecruiters, BambooHR, SimplifyJobs, LinkedIn, Handshake — including faith-based orgs). NEVER expand to 48h, 7d, or 30d; reject undated or stale postings."
   locations:
     - "United States (Anywhere — Remote, Hybrid, or Onsite)"
   preferred_local_regions:
@@ -31,7 +33,7 @@ search_criteria:
   high_priority_christian_organizations:
     fit_score_boost: 2.5
     score_floor: 9.2
-    lookback_policy: "All currently open unseen roles on direct faith-based ATS boards (30d on Workday, 7d on LinkedIn) — deduped permanently via Live Sheet"
+    lookback_policy: "STRICT 24 hours only (zero exceptions — no 7d/30d/48h fallback; faith-based roles posted within 24h always rank #1)"
     priority: "ABSOLUTE #1 MISSION-FIRST (always rank at the very top of every daily shortlist, email, Sheet & Toby queue)"
     organizations:
       - "Life.Church / YouVersion"

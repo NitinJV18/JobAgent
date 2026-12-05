@@ -818,7 +818,7 @@ function renderDrawer() {
             return `
               <div class="job-item">
                 <div class="job-top">
-                  <span class="job-company">${esc(job.company)}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
+                  <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
                   <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(atsLabel)}</span>
                 </div>
                 <div class="job-title">${esc(job.title)}</div>
@@ -930,7 +930,7 @@ function renderDrawer() {
       : [...rawList];
 
     if (tobySort === 'fit') {
-      list.sort((a, b) => (parseFloat(b.match_score) || 0) - (parseFloat(a.match_score) || 0));
+      list.sort((a, b) => (b.is_christian_org ? 1 : 0) - (a.is_christian_org ? 1 : 0) || (parseFloat(b.match_score) || 0) - (parseFloat(a.match_score) || 0));
     } else if (tobySort === 'newest') {
       list.sort((a, b) => String(b.date_found || '').localeCompare(String(a.date_found || '')) || (Number(b.row) - Number(a.row)));
     } else if (tobySort === 'ats') {
@@ -947,7 +947,7 @@ function renderDrawer() {
             return `
               <div class="job-item">
                 <div class="job-top">
-                  <span class="job-company">${esc(job.company)}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
+                  <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
                   <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(formatAtsBadge(job.ats_match_pct, job.tier))}</span>
                 </div>
                 <div class="job-title">${esc(job.title)}</div>

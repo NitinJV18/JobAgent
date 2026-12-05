@@ -56,7 +56,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from ats_audit import sanitize_no_dashes  # noqa: E402
-from ats_sources import normalize_url  # noqa: E402
+from ats_sources import CHRISTIAN_ORG_REGEX, normalize_url  # noqa: E402
 from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
 from toby import _drive_id_from_url, _extract_url, load_apply_queue_with_stats  # noqa: E402
 
@@ -220,6 +220,7 @@ def _build_snapshot_from_rows(raw_rows: list[list[Any]], source: str) -> dict:
         h1b = str(r[13] if len(r) > 13 else "").strip()
         last_email = str(r[14] if len(r) > 14 else "").strip()
         nc_local = any(k in loc.lower() for k in ("raleigh", "durham", "cary", "charlotte", "north carolina", ", nc"))
+        is_faith_org = bool(CHRISTIAN_ORG_REGEX.search(company) or CHRISTIAN_ORG_REGEX.search(title))
 
         st_low = status.lower()
         is_skipped = st_low in ("skipped", "skip", "not interested", "passed", "pass", "archived", "closed")
@@ -250,6 +251,7 @@ def _build_snapshot_from_rows(raw_rows: list[list[Any]], source: str) -> dict:
             "h1b_note": h1b,
             "last_email": last_email,
             "nc_local": nc_local,
+            "is_christian_org": is_faith_org,
         }
         all_jobs.append(item)
         if bucket == "skipped":

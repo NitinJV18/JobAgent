@@ -168,10 +168,10 @@ Evaluate these newly opened US jobs (last 24 hours) against Nitin's profile:
 - Target tracks: Product Management, Program & Project Management, Business Analytics & Strategy, Supply Chain & Operations Management, Adjacent Management Roles.
 
 STRICT PRIORITIZATION RULES (VERY IMPORTANT):
-0. MISSION-FIRST TOP PRIORITY (+1.5 score boost, cap at 10.0, ALWAYS keep if role track fits): Christian & faith-driven organizations (`is_christian_org: true`, e.g., Life.Church / YouVersion, Come and See Foundation, Gloo, Subsplash, Planning Center, Pushpay, Logos/Faithlife, BibleProject, Hallow, Compassion International, World Vision, Samaritan's Purse, Ramsey Solutions, RightNow Media, IJM, Cru, Thrivent). Put these at the VERY TOP!
-1. HIGHEST PRIORITY (+1.2 score boost, top of list): May 2027 New Grad, 2027 Start, Graduate, University Grad, Campus, Early Career, Associate, APM, Entry-Level, Rotational, and Leadership Development Program (LDP) roles (`is_grad_role: true`). Keep ALL strong grad/associate matches — do NOT cap the list artificially!
+0. FAITH-BASED / CHRISTIAN ORGANIZATIONS = ABSOLUTE #1 MISSION-FIRST PRIORITY (+2.5 score boost, floor 9.2/10, cap 10.0/10): ALWAYS select EVERY relevant role where `is_christian_org: true` (e.g., Life.Church / YouVersion, Come and See Foundation, Pushpay / Resi, Subsplash, Planning Center, Logos/Faithlife, Gloo, Hallow, BibleProject, Compassion International, World Vision, Samaritan's Purse, Thrivent, Ramsey Solutions, RightNow Media, IJM, Habitat for Humanity, AdventHealth, Chick-fil-A, Cru, Christian ministries/nonprofits). Even if a faith-based role is Senior or adjacent Operations/Data/Implementation, KEEP IT unless it requires US Citizenship or 8+ years experience!
+1. HIGHEST GENERAL PRIORITY (+1.2 score boost, right below faith-based roles): May 2027 New Grad, 2027 Start, Graduate, University Grad, Campus, Early Career, Associate, APM, Entry-Level, Rotational, and Leadership Development Program (LDP) roles (`is_grad_role: true`). Keep ALL strong grad/associate matches — do NOT cap the list artificially!
 2. STANDARD PRIORITY: Solid Mid-Level (2–5 years) roles without "Senior" in the title.
-3. LOW PRIORITY (demote by -1.0 and skip unless truly exceptional): Senior / Sr. / Lead roles (`is_senior_role: true`) — these are at the upper edge of Nitin's experience. Drop Senior roles requiring 6+ years or heavy niche domain leadership.
+3. LOW PRIORITY (demote by -1.0 and skip unless truly exceptional): Non-faith Senior / Sr. / Lead roles (`is_senior_role: true`) — these are at the upper edge of Nitin's experience. Drop non-faith Senior roles requiring 6+ years.
 4. Minor preference: give North Carolina / Raleigh / Durham / RTP / Charlotte roles (`nc_local: true`) a +0.4 fit score boost (cap at 10.0), while keeping strong nationwide US/Remote roles.
 5. Exclude roles requiring US Citizenship, Security Clearance, or no visa sponsorship.
 6. Do NOT select duplicate multi-city postings of the exact same role title at the same company — pick only the single best location (preferring North Carolina or Remote).
@@ -211,20 +211,26 @@ Jobs to evaluate:
         used_idxs.add(idx)
         merged = dict(jobs[idx])
         score = round(min(10.0, float(item.get("match_score", 8.0))), 1)
-        if score < 7.0:
-            continue
-        # Ensure Christian orgs & grad/early-career roles rank at the top
-        if merged.get("is_christian_org") or merged.get("is_grad_role"):
+        if merged.get("is_christian_org"):
+            # Unconditional #1 mission-first boost for relevant faith-based roles
+            if score < 6.2:
+                continue
+            score = round(min(10.0, max(9.2, score + 0.8)), 1)
             merged["tier"] = "Bullseye Fit"
-        elif merged.get("is_senior_role"):
-            merged["tier"] = "Smart Stretch"
+        else:
+            if score < 7.0:
+                continue
+            if merged.get("is_grad_role"):
+                merged["tier"] = "Bullseye Fit"
+            elif merged.get("is_senior_role"):
+                merged["tier"] = "Smart Stretch"
         merged["match_score"] = score
         merged["track"] = item.get("track") or "Product Management"
         merged["h1b_note"] = item.get("h1b_note") or merged.get("sponsorship_hint") or "Not restricted in JD"
         merged["fit_reason"] = item.get("fit_reason") or ""
         selected.append(merged)
 
-    # Sort: Christian Organizations FIRST, May 2027 Grad / Associate SECOND, Mid-Level THIRD, Senior Edge LAST
+    # Sort: Faith-Based / Christian Organizations STRICTLY FIRST, May 2027 Grad / Associate SECOND, Mid-Level THIRD, Senior Edge LAST
     def _rank_key(x: dict[str, Any]) -> tuple[int, int, float, int]:
         chr_pri = 1 if x.get("is_christian_org") else 0
         bucket = 2 if x.get("is_grad_role") else (0 if x.get("is_senior_role") else 1)
@@ -241,7 +247,7 @@ Jobs to evaluate:
         )
         if key in seen_role_keys:
             continue
-        if j.get("is_senior_role"):
+        if j.get("is_senior_role") and not j.get("is_christian_org"):
             if senior_kept >= MAX_SENIOR_PER_RUN:
                 continue
             senior_kept += 1
@@ -288,12 +294,21 @@ def _tailor_one_job(
         "do NOT use em dashes, en dashes, or hyphens anywhere in those prose fields. "
         "ALWAYS include exact unique portfolio URLs from project_urls.json for every selected project."
     )
+    faith_note = (
+        "\nFAITH-BASED ORGANIZATION PRIORITY: This is a high-priority faith-based / Christian organization for Nitin. "
+        "Naturally and authentically connect Nitin's real ministry and community service from his profile "
+        "(Student Leader & Worship Team Member at Ignite Campus Ministry and CityMovement Church in Raleigh, "
+        "Worship Team & Community Events Coordinator at Zealous Community, Centre Lead at ANOKHA-NGO) "
+        "with his product/engineering management strengths. Keep it warm, genuine, grounded, and never preachy or cliche.\n"
+        if job.get("is_christian_org")
+        else ""
+    )
     prompt = f"""
 Create a tailored 1-page ATS resume JSON and a 1-page witty, casual, researched, ZERO-DASH cover letter JSON for:
 - Company: {job['company']}
 - Role: {job['title']}
 - Location: {job['location']}
-- Track: {job['track']}
+- Track: {job['track']}{faith_note}
 - Job Description:
 {(job.get('description_snippet') or '')[:2200]}
 

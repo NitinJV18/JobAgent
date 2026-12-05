@@ -28,6 +28,7 @@
   let skippedCount = 0;
 
   const AUTO_QUERIES = [
+    'Christian Ministry Operations',
     'Product Manager',
     'Associate Product Manager',
     'Program Manager',
@@ -43,7 +44,7 @@
     /\b(vp|vice\s+president|svp|evp|director|head\s+of|principal|staff\s+engineer|distinguished|fellow|nurse|physician|therapist|pharmacist|dentist|attorney|lawyer|counsel|paralegal|driver|delivery\s+driver|warehouse\s+associate|forklift|shift\s+leader|store\s+manager|retail\s+manager|cashier|barista|housekeeper|custodian|janitor|security\s+guard|sales\s+representative|account\s+executive|cold\s+call|real\s+estate\s+agent|insurance\s+agent|recruiter|talent\s+acquisition|tax\s+preparer|audit\s+associate|civil\s+engineer|mechanical\s+engineer|electrical\s+engineer|structural\s+engineer|chemical\s+engineer|biomedical\s+engineer|field\s+service\s+technician|phd\s+intern|summer\s+intern|internship|co-op)\b/i;
 
   const CHRISTIAN_ORG_RE =
-    /\b(life\.?church|youversion|come\s+and\s+see|gloo|subsplash|planning\s+center|pushpay|faithlife|logos\s+bible|bibleproject|bible\s+project|hallow|compassion\s+international|world\s+vision|samaritan'?s?\s+purse|ramsey\s+solutions|rightnow\s+media|international\s+justice\s+mission|focus\s+on\s+the\s+family|thrivent|tithe\.?ly|ministry\s+brands|habitat\s+for\s+humanity|cru\b|young\s+life|intervarsity|fellowship\s+of\s+christian|christian\s+ministry|church)\b/i;
+    /\b(life\.?church|youversion|come\s+and\s+see|the\s+chosen|gloo|subsplash|planning\s+center|pushpay|resi\b|faithlife|logos\s+bible|bibleproject|bible\s+project|hallow|compassion\s+international|world\s+vision|samaritan'?s?\s+purse|ramsey\s+solutions|rightnow\s+media|international\s+justice\s+mission|focus\s+on\s+the\s+family|thrivent|tithe\.?ly|ministry\s+brands|habitat\s+for\s+humanity|adventhealth|chick-?fil-?a|billy\s+graham|world\s+relief|salvation\s+army|presbyterian|catholic\s+charities|convoy\s+of\s+hope|cru\b|young\s+life|intervarsity|fellowship\s+of\s+christian|christian\s+ministry|church)\b/i;
 
   const NO_SPONSOR_RE =
     /(?:will\s+not\s+sponsor|does\s+not\s+(?:offer\s+|provide\s+)?(?:visa\s+)?sponsor|not\s+(?:able|eligible)\s+to\s+sponsor|unable\s+to\s+sponsor|no\s+(?:visa\s+)?sponsorship|sponsorship\s+(?:is\s+)?not\s+available|without\s+(?:the\s+need\s+for\s+)?(?:current\s+or\s+future\s+)?(?:visa\s+)?sponsorship|must\s+be\s+(?:a\s+)?u\.?s\.?\s+citizen|u\.?s\.?\s+citizenship\s+(?:is\s+)?required|requires\s+u\.?s\.?\s+citizenship|active\s+(?:secret|top\s+secret|ts\/sci)\s+(?:security\s+)?clearance|itar\s+compliant|does\s+not\s+accept\s+opt|not\s+eligible\s+for\s+opt)/i;
@@ -712,8 +713,9 @@
         const verdict = evaluateJobConditions(detail, seenUrls);
         if (verdict.keep) {
           consecutiveOld = 0;
-          matchedJobs.push(detail);
-          markCardVisual(cObj.card, 'matched', 'Matched');
+          if (detail.is_christian_org) matchedJobs.unshift(detail);
+          else matchedJobs.push(detail);
+          markCardVisual(cObj.card, 'matched', detail.is_christian_org ? '✝️ Faith Match' : 'Matched');
         } else {
           skippedCount += 1;
           if (verdict.isOld) consecutiveOld += 1;
@@ -838,7 +840,7 @@
         </div>
       </div>
       <div style="display:flex;gap:5px;margin-bottom:7px;">
-        <button id="hs-mode-auto" style="flex:1;border:1px solid #f472b6;border-radius:8px;padding:4px 7px;font-weight:700;font-size:11px;cursor:pointer;background:rgba(236,72,153,0.22);color:#fbcfe8;">All 6 Tracks (Auto)</button>
+        <button id="hs-mode-auto" style="flex:1;border:1px solid #f472b6;border-radius:8px;padding:4px 7px;font-weight:700;font-size:11px;cursor:pointer;background:rgba(236,72,153,0.22);color:#fbcfe8;">All 7 Tracks (Faith #1)</button>
         <button id="hs-mode-cur" style="flex:1;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:4px 7px;font-weight:700;font-size:11px;cursor:pointer;background:rgba(255,255,255,0.06);color:#cbd5e1;">Current Search</button>
       </div>
       <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#cbd5e1;margin-bottom:8px;cursor:pointer;">

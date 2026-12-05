@@ -128,12 +128,48 @@ COMPANY_DISPLAY_NAMES = {
 CHRISTIAN_ORG_REGEX = re.compile(
     r"\b("
     r"life\.?\s*church|youversion|come\s+and\s+see|the\s+chosen|gloo\b|subsplash|planning\s+center|"
-    r"pushpay|tithe\.?ly|faithlife|logos\s+bible|logos\s*/\s*faithlife|bible\s*project|hallow\b|"
+    r"pushpay|resi\b|tithe\.?ly|faithlife|logos\s+bible|logos\s*/\s*faithlife|bible\s*project|hallow\b|"
     r"compassion\s+international|world\s+vision|samaritan'?s\s+purse|international\s+justice\s+mission|"
     r"\bijm\b|cru\b|campus\s+crusade|focus\s+on\s+the\s+family|rightnow\s+media|ramsey\s+solutions|"
     r"thrivent|ministry\s+brands|angel\s+studios|k-?love|educational\s+media\s+foundation|"
     r"pray\.?com|glorify\b|habitat\s+for\s+humanity|young\s+life|intervarsity|navigators|"
-    r"christian\s+(?:ministry|ministries|broadcasting|nonprofit|relief|media|tech)|church\s+technology"
+    r"billy\s+graham|world\s+relief|adventhealth|chick-?fil-?a|presbyterian\s+living|salvation\s+army|"
+    r"catholic\s+charities|christian\s+broadcasting|fellowship\s+of\s+christian|convoy\s+of\s+hope|"
+    r"wycliffe|joni\s+and\s+friends|open\s+doors|faith\s+driven|"
+    r"christian\s+(?:ministry|ministries|broadcasting|nonprofit|relief|media|tech|university)|church\s+technology"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Verified direct faith-based ATS boards: scan ALL currently open roles (deduped via Live Sheet)
+# so rare high-value faith-based openings are never missed by a strict 24-hour cutoff!
+FAITH_GREENHOUSE_BOARDS = {"subsplash", "planningcenter", "pushpay", "logos"}
+FAITH_LEVER_BOARDS = {"life"}
+
+# Broader relevant product/ops/data/strategy titles accepted specifically at verified Christian organizations
+FAITH_ROLE_REGEX = re.compile(
+    r"\b("
+    r"product|program|project|operations|ops\b|supply\s+chain|logistics|planning|"
+    r"business\s+analyst|data\s+domain|data\s+analyst|analytics|strategist|strategy|"
+    r"implementation\s+(?:manager|specialist)|customer\s+(?:growth|success)|"
+    r"engagement\s+manager|digital\s+(?:product|experience|operations)|"
+    r"chief\s+of\s+staff|engineering\s+manager|release\s+manager|delivery\s+manager|"
+    r"rotational|leadership\s+development|management\s+trainee|coordinator"
+    r")\b",
+    re.IGNORECASE,
+)
+
+FAITH_EXCLUDE_TITLE_REGEX = re.compile(
+    r"\b("
+    r"pastor|worship|minister|chaplain|teacher|kids|youth\s+leader|copywriter|motion\s+designer|"
+    r"graphic\s+designer|photographer|videographer|audio\s+engineer|media\s+relations|"
+    r"account\s+executive|sales\s+development|sdr|bdr|sales\s+manager|catholic\s+sales|"
+    r"talent\s+pool|talent\s+community|volunteer|internship|intern\b|security\s+officer|"
+    r"facilities|custodian|janitor|driver|warehouse|nurse|physician|therapist|pharmacist|"
+    r"attorney|legal\s+counsel|payroll|audit\s+staff|executive\s+assistant|receptionist|hr\s+partner|"
+    r"donor\s+relationship|social\s+media|marketing\s+strategist|product\s+marketing|"
+    r"product\s+designer|ux\s+designer|ui\s+designer|communications\s+strategist|content\s+strategist|investment\s+strategist|"
+    r"vp|vice\s+president|director|head\s+of|principal|staff\s+(?:software|quality|engineer)"
     r")\b",
     re.IGNORECASE,
 )
@@ -366,8 +402,15 @@ def make_job_record(
     desc: str,
     sponsorship_hint: str = "",
 ) -> dict[str, Any] | None:
-    if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
-        return None
+    is_christian = bool(CHRISTIAN_ORG_REGEX.search(company or "") or CHRISTIAN_ORG_REGEX.search((desc or "")[:800]))
+    if is_christian:
+        if FAITH_EXCLUDE_TITLE_REGEX.search(title):
+            return None
+        if not (ROLE_REGEX.search(title) or FAITH_ROLE_REGEX.search(title)):
+            return None
+    else:
+        if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+            return None
     if not is_us_location(location):
         return None
     if HARD_EXCLUDE_JD_REGEX.search(desc or ""):
@@ -378,13 +421,17 @@ def make_job_record(
     min_yoe = parse_min_yoe(desc or "")
     tier, keep = classify_tier(title, min_yoe, desc or "")
     if not keep:
-        return None
+        # For faith-based organizations, still keep stretch roles under 8 YoE so Nitin never misses a calling!
+        if is_christian and (min_yoe is None or min_yoe < 8):
+            tier = "Bullseye Fit"
+            keep = True
+        else:
+            return None
 
     is_nc = bool(NC_LOCAL_REGEX.search(location or "") or NC_LOCAL_REGEX.search((desc or "")[:500]))
     is_grad = is_grad_or_early_career(title, desc or "")
     is_senior = is_senior_edge_title(title)
-    is_christian = bool(CHRISTIAN_ORG_REGEX.search(company or "") or CHRISTIAN_ORG_REGEX.search((desc or "")[:700]))
-    if is_christian and not is_senior:
+    if is_christian:
         tier = "Bullseye Fit"
     return {
         "source": source,
@@ -411,18 +458,24 @@ def fetch_greenhouse(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
         data = http_get_json(url)
     except Exception:
         return []
+    is_faith = board.lower() in FAITH_GREENHOUSE_BOARDS
     results = []
     for job in data.get("jobs", []):
         title = job.get("title") or ""
-        if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
-            continue
+        if is_faith:
+            if FAITH_EXCLUDE_TITLE_REGEX.search(title) or not (ROLE_REGEX.search(title) or FAITH_ROLE_REGEX.search(title)):
+                continue
+        else:
+            if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+                continue
         loc = (job.get("location") or {}).get("name") or ""
         if not is_us_location(loc):
             continue
         pub_dt = parse_iso_dt(job.get("first_published")) or parse_iso_dt(job.get("updated_at"))
-        if not pub_dt or pub_dt < cutoff:
+        # For verified Christian org boards, scan ALL currently open roles (deduped via Live Sheet)
+        if not is_faith and (not pub_dt or pub_dt < cutoff):
             continue
-        # Phase 2: Fetch full JD ONLY for matched <24h US roles!
+        # Phase 2: Fetch full JD ONLY for matched US roles!
         desc = ""
         jid = job.get("id")
         if jid:
@@ -437,7 +490,7 @@ def fetch_greenhouse(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
             title=title,
             location=loc,
             url=job.get("absolute_url") or "",
-            published_at=pub_dt.isoformat(),
+            published_at=(pub_dt.isoformat() if pub_dt else dt.datetime.now(dt.timezone.utc).isoformat()),
             desc=desc,
         )
         if rec:
@@ -479,8 +532,9 @@ def fetch_ashby(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
 
 def fetch_lever(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
     url = f"https://api.lever.co/v0/postings/{board}?mode=json"
+    is_faith = board.lower() in FAITH_LEVER_BOARDS
     try:
-        data = http_get_json(url)
+        data = http_get_json(url, timeout=18 if is_faith else 12)
     except Exception:
         return []
     if not isinstance(data, list):
@@ -488,10 +542,13 @@ def fetch_lever(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
     results = []
     for job in data:
         created_ms = job.get("createdAt")
-        if not created_ms:
-            continue
-        pub_dt = dt.datetime.fromtimestamp(created_ms / 1000.0, tz=dt.timezone.utc)
-        if pub_dt < cutoff:
+        pub_dt = (
+            dt.datetime.fromtimestamp(created_ms / 1000.0, tz=dt.timezone.utc)
+            if created_ms
+            else dt.datetime.now(dt.timezone.utc)
+        )
+        # For verified Christian org boards (e.g. Life.Church / YouVersion), scan ALL currently open roles!
+        if not is_faith and (not created_ms or pub_dt < cutoff):
             continue
         cats = job.get("categories") or {}
         desc_parts = [job.get("descriptionPlain") or strip_html(job.get("description") or "")]
@@ -513,10 +570,13 @@ def fetch_lever(board: str, cutoff: dt.datetime) -> list[dict[str, Any]]:
 
 def fetch_workday(company: str, api_url: str, base_web_url: str, hours: int) -> list[dict[str, Any]]:
     results = []
-    allowed_posted = {"posted today"} if hours <= 24 else {"posted today", "posted yesterday"}
-    # Also include "posted yesterday" for 24h window since Workday day boundaries are date-based
-    allowed_posted.add("posted yesterday")
-    queries = ["Product Manager", "Program Manager", "Supply Chain", "Business Analyst", "Operations Manager"]
+    is_faith = bool(CHRISTIAN_ORG_REGEX.search(company or ""))
+    allowed_posted = {"posted today", "posted yesterday"}
+    queries = (
+        ["Product", "Program", "Project", "Operations", "Supply Chain", "Analyst", "Strategy"]
+        if is_faith
+        else ["Product Manager", "Program Manager", "Supply Chain", "Business Analyst", "Operations Manager"]
+    )
     seen_paths: set[str] = set()
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
 
@@ -527,15 +587,27 @@ def fetch_workday(company: str, api_url: str, base_web_url: str, hours: int) -> 
             continue
         for post in data.get("jobPostings") or []:
             posted_on = (post.get("postedOn") or "").strip().lower()
-            if posted_on not in allowed_posted:
-                continue
+            if is_faith:
+                # For faith-based Workday orgs (Compassion, World Vision, Thrivent), look back up to 30 days!
+                m_days = re.search(r"posted\s+(\d+)\s+days?\s+ago", posted_on)
+                if posted_on not in allowed_posted and not (m_days and int(m_days.group(1)) <= 30):
+                    continue
+            else:
+                if posted_on not in allowed_posted:
+                    continue
             ext_path = post.get("externalPath") or ""
             if not ext_path or ext_path in seen_paths:
                 continue
             seen_paths.add(ext_path)
             title = post.get("title") or ""
             loc = post.get("locationsText") or ""
-            if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title) or not is_us_location(loc):
+            if is_faith:
+                if FAITH_EXCLUDE_TITLE_REGEX.search(title) or not (ROLE_REGEX.search(title) or FAITH_ROLE_REGEX.search(title)):
+                    continue
+            else:
+                if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+                    continue
+            if not is_us_location(loc):
                 continue
             # Fetch detail JSON for full JD when matched!
             detail_url = api_url.rsplit("/jobs", 1)[0] + ext_path
@@ -640,10 +712,14 @@ def fetch_simplify_new_grad(cutoff: dt.datetime) -> list[dict[str, Any]]:
     return results
 
 
+# Dedicated Faith-Based LinkedIn Queries — run FIRST with 7-day (r604800) lookback so they never miss!
+LINKEDIN_FAITH_QUERIES = [
+    ("(\"Life.Church\" OR \"YouVersion\" OR \"Come and See\" OR Gloo OR Hallow OR BibleProject OR Subsplash OR Pushpay) (Product OR Program OR Project OR Operations OR Analyst)", "United States", ""),
+    ("(\"Samaritan's Purse\" OR \"Compassion International\" OR \"World Vision\" OR \"Ramsey Solutions\" OR \"Planning Center\" OR \"RightNow Media\" OR Thrivent OR \"Habitat for Humanity\") (Product OR Program OR Project OR Operations OR Analyst)", "United States", ""),
+    ("(Christian OR Church OR Ministry OR Faith) (\"Product Manager\" OR \"Program Manager\" OR \"Project Manager\" OR \"Operations Manager\" OR \"Business Analyst\")", "United States", ""),
+]
+
 LINKEDIN_GRAD_QUERIES = [
-    # High-Priority Christian & Faith-Driven Organizations (all experience levels within 24h)
-    ("Life.Church OR YouVersion OR \"Come and See\" OR Gloo OR Hallow OR BibleProject OR Subsplash OR Pushpay", "United States", ""),
-    ("\"Samaritan's Purse\" OR \"Compassion International\" OR \"World Vision\" OR \"Ramsey Solutions\" OR \"Planning Center\" OR \"RightNow Media\" OR Cru", "United States", ""),
     ("Associate Product Manager OR Product Manager Graduate OR Product Manager 2027", "United States", "2,3"),
     ("New Grad Product Manager OR Rotational Product Manager OR APM", "United States", "2"),
     ("Associate Program Manager OR Program Manager Graduate OR Technical Program Manager New Grad", "United States", "2,3"),
@@ -696,21 +772,27 @@ def fetch_bamboohr(company: str, slug: str) -> list[dict[str, Any]]:
 
 def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
     """
-    Fetch fresh public Entry-Level & Associate / May 2027 Grad jobs from LinkedIn's public
-    unauthenticated guest jobs endpoint (f_TPR=r86400, f_E=2,3). Lightweight HTML parse, 0 browser RAM.
+    Fetch fresh public Faith-Based (7-day lookback, run FIRST) AND Entry-Level / May 2027 Grad (24h)
+    jobs from LinkedIn's public guest jobs endpoint. Lightweight HTML parse, 0 browser RAM.
     """
     import time as _time
 
-    tpr_sec = max(86400, int(hours) * 3600)
+    tpr_grad = max(86400, int(hours) * 3600)
+    tpr_faith = max(604800, tpr_grad)  # 7-day window for faith-based orgs so rare openings are never missed!
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept-Language": "en-US,en;q=0.9",
     }
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     seen_ids: set[str] = set()
-    candidates: list[dict[str, str]] = []
+    candidates: list[dict[str, Any]] = []
 
-    for keywords, loc_q, exp_levels in LINKEDIN_GRAD_QUERIES:
+    query_plan = (
+        [(kw, loc_q, exp, tpr_faith, True) for kw, loc_q, exp in LINKEDIN_FAITH_QUERIES]
+        + [(kw, loc_q, exp, tpr_grad, False) for kw, loc_q, exp in LINKEDIN_GRAD_QUERIES]
+    )
+
+    for keywords, loc_q, exp_levels, tpr_sec, is_faith_query in query_plan:
         try:
             q_params = {
                 "keywords": keywords,
@@ -722,9 +804,18 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
                 q_params["f_E"] = exp_levels
             qs = urllib.parse.urlencode(q_params)
             url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?{qs}"
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=14) as resp:
-                body = resp.read().decode("utf-8", errors="ignore")
+            body = ""
+            for attempt in range(2):
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=14) as resp:
+                        body = resp.read().decode("utf-8", errors="ignore")
+                    break
+                except urllib.error.HTTPError as he:
+                    if he.code == 429 and attempt == 0:
+                        _time.sleep(2.2)
+                        continue
+                    raise
             cards = re.findall(r"<li[^>]*>(.*?)</li>", body, re.S)
             for c in cards:
                 t_m = re.search(r'base-search-card__title[^>]*>(.*?)</', c, re.S)
@@ -742,8 +833,15 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
                 title = html.unescape(re.sub(r"<[^>]+>", "", t_m.group(1))).strip()
                 company = html.unescape(re.sub(r"<[^>]+>", "", (c_m.group(1) or c_m.group(2)) if c_m else "")).strip()
                 location = html.unescape(re.sub(r"<[^>]+>", "", l_m.group(1))).strip() if l_m else loc_q
-                if not company or not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+                is_chr = bool(CHRISTIAN_ORG_REGEX.search(company or "") or CHRISTIAN_ORG_REGEX.search(title or ""))
+                if not company:
                     continue
+                if is_chr:
+                    if FAITH_EXCLUDE_TITLE_REGEX.search(title) or not (ROLE_REGEX.search(title) or FAITH_ROLE_REGEX.search(title)):
+                        continue
+                else:
+                    if not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+                        continue
                 if not is_us_location(location):
                     continue
                 seen_ids.add(jid)
@@ -754,15 +852,23 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
                     "location": location,
                     "url": job_url,
                     "published_at": (d_m.group(1).strip() if d_m else now_iso),
+                    "is_christian_hint": is_chr or is_faith_query,
                 })
-            _time.sleep(0.25)
+            _time.sleep(0.85 if is_faith_query else 0.45)
         except Exception:
             continue
 
-    # Prioritize grad/associate titles first and fetch full JD (cap detail fetches to 24 for speed & politeness)
-    candidates.sort(key=lambda x: (1 if is_grad_or_early_career(x["title"]) else 0, 0 if is_senior_edge_title(x["title"]) else 1), reverse=True)
+    # Prioritize Faith-Based organizations FIRST, then May 2027 Grad/Associate, then Mid-Level!
+    candidates.sort(
+        key=lambda x: (
+            1 if x.get("is_christian_hint") else 0,
+            1 if is_grad_or_early_career(x["title"]) else 0,
+            0 if is_senior_edge_title(x["title"]) else 1,
+        ),
+        reverse=True,
+    )
     results: list[dict[str, Any]] = []
-    for item in candidates[:24]:
+    for item in candidates[:32]:
         desc = ""
         if item["jid"].isdigit():
             try:

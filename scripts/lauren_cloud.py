@@ -195,7 +195,7 @@ Jobs to evaluate:
             inter = client.interactions.create(
                 model=DEFAULT_GEMINI_MODEL,
                 input=prompt,
-                generation_config={"thinking_level": "minimal"},
+                generation_config={"thinking_level": "low"},
                 store=False,
             )
             ranked_chunk = _extract_json_block(inter.output_text)
@@ -206,6 +206,13 @@ Jobs to evaluate:
             _log(f"  Scoring chunk {start} warning: {err_s}")
             if "spending cap" in err_s.lower() or "RESOURCE_EXHAUSTED" in err_s:
                 raise RuntimeError("Gemini API monthly spending cap reached — raise it at https://ai.studio/spend and click Run Now.") from exc
+            try:
+                inter = client.interactions.create(model=DEFAULT_GEMINI_MODEL, input=prompt, store=False)
+                ranked_chunk = _extract_json_block(inter.output_text)
+                if isinstance(ranked_chunk, list):
+                    ranked_all.extend(ranked_chunk)
+            except Exception as exc2:
+                _log(f"  Scoring chunk {start} fallback warning: {exc2}")
 
     selected: list[dict[str, Any]] = []
     used_idxs: set[int] = set()
@@ -274,7 +281,7 @@ def _research_company(client, company: str, roles: list[str]) -> str:
             model=DEFAULT_GEMINI_MODEL,
             input=prompt,
             tools=[{"type": "google_search"}],
-            generation_config={"thinking_level": "minimal"},
+            generation_config={"thinking_level": "low"},
             store=False,
         )
         return (inter.output_text or "").strip()[:1400]

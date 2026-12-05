@@ -28,6 +28,31 @@ search_criteria:
       - "North Carolina (Statewide)"
     fit_score_boost: 0.4
     note: "Minor preference for jobs local to Raleigh, Research Triangle, Charlotte, and North Carolina (+0.4 fit score boost and NC Local badge), while continuing to capture top nationwide US and Remote roles."
+  high_priority_christian_organizations:
+    fit_score_boost: 1.5
+    priority: "HIGHEST (rank at the very top of every daily shortlist)"
+    organizations:
+      - "Life.Church / YouVersion"
+      - "Come and See Foundation (The Chosen)"
+      - "Gloo"
+      - "Subsplash"
+      - "Planning Center"
+      - "Pushpay"
+      - "Logos / Faithlife"
+      - "BibleProject"
+      - "Hallow"
+      - "Compassion International"
+      - "World Vision"
+      - "Samaritan's Purse (Boone, NC)"
+      - "Ramsey Solutions"
+      - "RightNow Media"
+      - "International Justice Mission (IJM)"
+      - "Cru"
+      - "Focus on the Family"
+      - "Thrivent"
+      - "Tithe.ly / Ministry Brands"
+      - "Habitat for Humanity"
+    note: "Always prioritize mission-driven Christian organizations, faith-tech companies, and Christian nonprofits at the top of Lauren's daily list with Bullseye priority."
   experience_levels:
     - "HIGHEST PRIORITY: New Grad (May 2027 / 2027 Start / University Grad / Campus / Graduate Program)"
     - "HIGHEST PRIORITY: Entry-Level / Associate / APM / Rotational / Leadership Development Program (LDP) (0–3 years)"

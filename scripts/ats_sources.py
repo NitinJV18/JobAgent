@@ -44,6 +44,8 @@ GREENHOUSE_BOARDS = [
     # North Carolina / Research Triangle / Charlotte employers
     "pendo", "bandwidth", "epicgames", "sas", "redventures", "lendingtree",
     "relativity", "druva",
+    # High-Priority Christian & Faith-Tech Organizations (verified live)
+    "subsplash", "planningcenter", "pushpay", "logos",
 ]
 
 ASHBY_BOARDS = [
@@ -54,18 +56,28 @@ ASHBY_BOARDS = [
 ]
 
 LEVER_BOARDS = [
+    # High-Priority Christian & Faith-Tech Organizations (verified live: Life.Church + YouVersion!)
+    "life",
     "spotify", "netflix", "zoox", "nuro", "weride", "ro",
     "healthedge", "whoop", "peloton", "highspot", "outreach",
     "coupa", "smartsheet", "box", "docusign", "spreetail",
 ]
 
-# Verified Workday CXS Fortune 500 portals (fast, non-429 JSON endpoints)
+# Verified Workday CXS portals (Fortune 500 + High-Priority Christian Organizations)
 WORKDAY_BOARDS = [
+    ("Compassion International", "https://compassion.wd5.myworkdayjobs.com/wday/cxs/compassion/CompassionCareers/jobs", "https://compassion.wd5.myworkdayjobs.com/en-US/CompassionCareers"),
+    ("World Vision", "https://worldvision.wd1.myworkdayjobs.com/wday/cxs/worldvision/WorldVisionInternational/jobs", "https://worldvision.wd1.myworkdayjobs.com/en-US/WorldVisionInternational"),
+    ("Thrivent", "https://thrivent.wd5.myworkdayjobs.com/wday/cxs/thrivent/External/jobs", "https://thrivent.wd5.myworkdayjobs.com/en-US/External"),
     ("NVIDIA", "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs", "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite"),
     ("Target", "https://target.wd5.myworkdayjobs.com/wday/cxs/target/targetcareers/jobs", "https://target.wd5.myworkdayjobs.com/en-US/targetcareers"),
     ("Intel", "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs", "https://intel.wd1.myworkdayjobs.com/en-US/External"),
     ("Adobe", "https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs", "https://adobe.wd5.myworkdayjobs.com/en-US/external_experienced"),
     ("PayPal", "https://paypal.wd1.myworkdayjobs.com/wday/cxs/paypal/jobs/jobs", "https://paypal.wd1.myworkdayjobs.com/en-US/jobs"),
+]
+
+# Verified BambooHR public career portals (High-Priority Christian Organizations)
+BAMBOOHR_BOARDS = [
+    ("Come and See Foundation", "comeandsee"),
 ]
 
 # Verified SmartRecruiters Fortune 500 portals (exact millisecond releasedDate)
@@ -106,7 +118,25 @@ COMPANY_DISPLAY_NAMES = {
     "sas": "SAS",
     "pendo": "Pendo",
     "bandwidth": "Bandwidth",
+    "life": "Life.Church / YouVersion",
+    "subsplash": "Subsplash",
+    "planningcenter": "Planning Center",
+    "pushpay": "Pushpay",
+    "logos": "Logos / Faithlife",
 }
+
+CHRISTIAN_ORG_REGEX = re.compile(
+    r"\b("
+    r"life\.?\s*church|youversion|come\s+and\s+see|the\s+chosen|gloo\b|subsplash|planning\s+center|"
+    r"pushpay|tithe\.?ly|faithlife|logos\s+bible|logos\s*/\s*faithlife|bible\s*project|hallow\b|"
+    r"compassion\s+international|world\s+vision|samaritan'?s\s+purse|international\s+justice\s+mission|"
+    r"\bijm\b|cru\b|campus\s+crusade|focus\s+on\s+the\s+family|rightnow\s+media|ramsey\s+solutions|"
+    r"thrivent|ministry\s+brands|angel\s+studios|k-?love|educational\s+media\s+foundation|"
+    r"pray\.?com|glorify\b|habitat\s+for\s+humanity|young\s+life|intervarsity|navigators|"
+    r"christian\s+(?:ministry|ministries|broadcasting|nonprofit|relief|media|tech)|church\s+technology"
+    r")\b",
+    re.IGNORECASE,
+)
 
 ROLE_PATTERNS = [
     r"\bproduct\s+manager\b",
@@ -348,6 +378,9 @@ def make_job_record(
     is_nc = bool(NC_LOCAL_REGEX.search(location or "") or NC_LOCAL_REGEX.search((desc or "")[:500]))
     is_grad = is_grad_or_early_career(title, desc or "")
     is_senior = is_senior_edge_title(title)
+    is_christian = bool(CHRISTIAN_ORG_REGEX.search(company or "") or CHRISTIAN_ORG_REGEX.search((desc or "")[:700]))
+    if is_christian and not is_senior:
+        tier = "Bullseye Fit"
     return {
         "source": source,
         "company": company.strip(),
@@ -356,6 +389,7 @@ def make_job_record(
         "nc_local": is_nc,
         "is_grad_role": is_grad,
         "is_senior_role": is_senior,
+        "is_christian_org": is_christian,
         "url": url.strip(),
         "published_at": published_at,
         "min_yoe_detected": min_yoe,
@@ -602,6 +636,9 @@ def fetch_simplify_new_grad(cutoff: dt.datetime) -> list[dict[str, Any]]:
 
 
 LINKEDIN_GRAD_QUERIES = [
+    # High-Priority Christian & Faith-Driven Organizations (all experience levels within 24h)
+    ("Life.Church OR YouVersion OR \"Come and See\" OR Gloo OR Hallow OR BibleProject OR Subsplash OR Pushpay", "United States", ""),
+    ("\"Samaritan's Purse\" OR \"Compassion International\" OR \"World Vision\" OR \"Ramsey Solutions\" OR \"Planning Center\" OR \"RightNow Media\" OR Cru", "United States", ""),
     ("Associate Product Manager OR Product Manager Graduate OR Product Manager 2027", "United States", "2,3"),
     ("New Grad Product Manager OR Rotational Product Manager OR APM", "United States", "2"),
     ("Associate Program Manager OR Program Manager Graduate OR Technical Program Manager New Grad", "United States", "2,3"),
@@ -611,6 +648,45 @@ LINKEDIN_GRAD_QUERIES = [
     ("Product Manager OR Program Manager OR Business Analyst OR Operations", "Raleigh, North Carolina", "2,3"),
     ("Product Manager OR Operations OR Supply Chain OR Analyst", "Charlotte, North Carolina", "2,3"),
 ]
+
+
+def fetch_bamboohr(company: str, slug: str) -> list[dict[str, Any]]:
+    """Fetch open roles from a BambooHR public JSON career board (e.g. Come and See Foundation)."""
+    results: list[dict[str, Any]] = []
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    try:
+        data = http_get_json(f"https://{slug}.bamboohr.com/careers/list", timeout=12)
+    except Exception:
+        return []
+    for item in (data.get("result") or []):
+        jid = item.get("id")
+        title = str(item.get("jobOpeningName") or "").strip()
+        loc_obj = item.get("location") or {}
+        if isinstance(loc_obj, dict):
+            loc = ", ".join(p for p in [loc_obj.get("city"), loc_obj.get("state")] if p) or ("Remote - US" if item.get("isRemote") else "United States")
+        else:
+            loc = str(loc_obj or "United States")
+        if not title or not ROLE_REGEX.search(title) or EXCLUDE_TITLE_REGEX.search(title):
+            continue
+        desc = ""
+        if jid:
+            try:
+                det = http_get_json(f"https://{slug}.bamboohr.com/careers/{jid}/detail", timeout=10)
+                desc = strip_html(((det.get("result") or {}).get("jobOpening") or {}).get("description") or "")
+            except Exception:
+                pass
+        rec = make_job_record(
+            source="bamboohr",
+            company=company,
+            title=title,
+            location=loc,
+            url=f"https://{slug}.bamboohr.com/careers/{jid}" if jid else f"https://{slug}.bamboohr.com/careers",
+            published_at=now_iso,
+            desc=desc or f"{title} at {company} ({loc}).",
+        )
+        if rec:
+            results.append(rec)
+    return results
 
 
 def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
@@ -631,13 +707,15 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
 
     for keywords, loc_q, exp_levels in LINKEDIN_GRAD_QUERIES:
         try:
-            qs = urllib.parse.urlencode({
+            q_params = {
                 "keywords": keywords,
                 "location": loc_q,
                 "f_TPR": f"r{tpr_sec}",
-                "f_E": exp_levels,
                 "start": 0,
-            })
+            }
+            if exp_levels:
+                q_params["f_E"] = exp_levels
+            qs = urllib.parse.urlencode(q_params)
             url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?{qs}"
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=14) as resp:
@@ -728,6 +806,8 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
             tasks.append(pool.submit(fetch_workday, comp, api_url, web_url, hours))
         for comp, slug in SMARTRECRUITERS_BOARDS:
             tasks.append(pool.submit(fetch_smartrecruiters, comp, slug, cutoff))
+        for comp, slug in BAMBOOHR_BOARDS:
+            tasks.append(pool.submit(fetch_bamboohr, comp, slug))
         tasks.append(pool.submit(fetch_simplify_new_grad, cutoff))
         tasks.append(pool.submit(fetch_linkedin_24h, hours))
 
@@ -741,10 +821,11 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
     deduped: list[dict[str, Any]] = []
     batch_seen: set[str] = set()
     by_source: dict[str, int] = {}
-    # Order candidates with May 2027 Grad / Associate FIRST, standard Mid-Level SECOND, Senior edge roles LAST!
-    def _priority_key(j: dict[str, Any]) -> tuple[int, int, str]:
+    # Order candidates: Christian Organizations FIRST, May 2027 Grad / Associate SECOND, Mid-Level THIRD, Senior edge LAST!
+    def _priority_key(j: dict[str, Any]) -> tuple[int, int, int, str]:
+        chr_pri = 1 if j.get("is_christian_org") else 0
         lvl = 2 if j.get("is_grad_role") else (0 if j.get("is_senior_role") else 1)
-        return (lvl, 1 if j.get("nc_local") else 0, j.get("published_at", ""))
+        return (chr_pri, lvl, 1 if j.get("nc_local") else 0, j.get("published_at", ""))
 
     for job in sorted(all_jobs, key=_priority_key, reverse=True):
         norm = normalize_url(job.get("url", ""))

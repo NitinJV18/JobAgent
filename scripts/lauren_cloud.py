@@ -149,6 +149,7 @@ def _score_and_select_jobs(client, jobs: list[dict[str, Any]], ctx: dict[str, st
                 "title": j["title"],
                 "location": j["location"],
                 "nc_local": j.get("nc_local", False),
+                "is_christian_org": j.get("is_christian_org", False),
                 "is_grad_role": j.get("is_grad_role", False),
                 "is_senior_role": j.get("is_senior_role", False),
                 "tier": j.get("tier", "Strong Fit"),
@@ -166,6 +167,7 @@ Evaluate these newly opened US jobs (last 24 hours) against Nitin's profile:
 - Target tracks: Product Management, Program & Project Management, Business Analytics & Strategy, Supply Chain & Operations Management, Adjacent Management Roles.
 
 STRICT PRIORITIZATION RULES (VERY IMPORTANT):
+0. MISSION-FIRST TOP PRIORITY (+1.5 score boost, cap at 10.0, ALWAYS keep if role track fits): Christian & faith-driven organizations (`is_christian_org: true`, e.g., Life.Church / YouVersion, Come and See Foundation, Gloo, Subsplash, Planning Center, Pushpay, Logos/Faithlife, BibleProject, Hallow, Compassion International, World Vision, Samaritan's Purse, Ramsey Solutions, RightNow Media, IJM, Cru, Thrivent). Put these at the VERY TOP!
 1. HIGHEST PRIORITY (+1.2 score boost, top of list): May 2027 New Grad, 2027 Start, Graduate, University Grad, Campus, Early Career, Associate, APM, Entry-Level, Rotational, and Leadership Development Program (LDP) roles (`is_grad_role: true`). Keep ALL strong grad/associate matches — do NOT cap the list artificially!
 2. STANDARD PRIORITY: Solid Mid-Level (2–5 years) roles without "Senior" in the title.
 3. LOW PRIORITY (demote by -1.0 and skip unless truly exceptional): Senior / Sr. / Lead roles (`is_senior_role: true`) — these are at the upper edge of Nitin's experience. Drop Senior roles requiring 6+ years or heavy niche domain leadership.
@@ -210,8 +212,8 @@ Jobs to evaluate:
         score = round(min(10.0, float(item.get("match_score", 8.0))), 1)
         if score < 7.0:
             continue
-        # Ensure grad/early-career roles rank above Senior edge roles
-        if merged.get("is_grad_role"):
+        # Ensure Christian orgs & grad/early-career roles rank at the top
+        if merged.get("is_christian_org") or merged.get("is_grad_role"):
             merged["tier"] = "Bullseye Fit"
         elif merged.get("is_senior_role"):
             merged["tier"] = "Smart Stretch"
@@ -221,10 +223,11 @@ Jobs to evaluate:
         merged["fit_reason"] = item.get("fit_reason") or ""
         selected.append(merged)
 
-    # Sort: May 2027 Grad / Associate FIRST, Mid-Level SECOND, Senior Edge LAST (and by match_score + NC local)
-    def _rank_key(x: dict[str, Any]) -> tuple[int, float, int]:
+    # Sort: Christian Organizations FIRST, May 2027 Grad / Associate SECOND, Mid-Level THIRD, Senior Edge LAST
+    def _rank_key(x: dict[str, Any]) -> tuple[int, int, float, int]:
+        chr_pri = 1 if x.get("is_christian_org") else 0
         bucket = 2 if x.get("is_grad_role") else (0 if x.get("is_senior_role") else 1)
-        return (bucket, float(x["match_score"]), 1 if x.get("nc_local") else 0)
+        return (chr_pri, bucket, float(x["match_score"]), 1 if x.get("nc_local") else 0)
 
     selected.sort(key=_rank_key, reverse=True)
     deduped: list[dict[str, Any]] = []

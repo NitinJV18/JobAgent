@@ -717,6 +717,8 @@ def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> No
         tier = j.get("tier") or "Strong Fit"
         t_bg, t_fg = _tier_badge(tier)
         nc_pill = '<span style="display:inline-block;padding:1px 6px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-weight:700;font-size:10.5px;margin-left:5px;">NC Local</span>' if j.get("nc_local") else ""
+        if j.get("is_christian_org"):
+            nc_pill += '<span style="display:inline-block;padding:1px 6px;border-radius:8px;background:#f3e8ff;color:#6b21a8;font-weight:700;font-size:10.5px;margin-left:5px;">✝️ Faith-Driven</span>'
         ats_str = f"{j['ats_match_pct']}%" if j.get("ats_match_pct") is not None else "—"
         action_btns = [
             f'<a href="{esc(j.get("url"))}" style="display:inline-block;padding:5px 10px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:5px;font-size:11.5px;font-weight:600;margin:2px;">Apply</a>'

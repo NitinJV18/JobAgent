@@ -612,6 +612,39 @@
     });
   }
 
+  function extractPageJobContext() {
+    try {
+      const selectors = [
+        '.job-post-content',
+        '[class*="job-description"]',
+        '[class*="jobDescription"]',
+        '[data-testid*="description"]',
+        '.ashby-job-posting-brief-description',
+        '.posting-headline',
+        '.content-intro',
+        'article',
+        'main',
+      ];
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el) continue;
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('form, script, style, nav, footer, #toby-ext-banner').forEach((n) => n.remove());
+        const txt = (clone.innerText || '').replace(/\s+/g, ' ').trim();
+        if (txt.length >= 120) return txt.slice(0, 1900);
+      }
+      const h1 = (document.querySelector('h1, h2')?.innerText || '').trim();
+      const paras = Array.from(document.querySelectorAll('p, li'))
+        .filter((p) => !p.closest('form, nav, footer, #toby-ext-banner') && isVisible(p))
+        .map((p) => (p.innerText || '').trim())
+        .filter((t) => t.length >= 30 && t.length <= 500)
+        .slice(0, 12);
+      return [h1, ...paras].filter(Boolean).join(' ').replace(/\s+/g, ' ').slice(0, 1900);
+    } catch {
+      return '';
+    }
+  }
+
   async function runAiPassOnce(job) {
     const fields = collectUnfilledFields();
     if (!fields.length) return { ok: true, count: 0, needsUser: [] };
@@ -623,6 +656,7 @@
           hasCountryDropdown: hasCountryCodeDropdown(),
           pageUrl: window.location.href,
           pageTitle: document.title || '',
+          pageContext: extractPageJobContext(),
           job,
         },
         (r) => resolve(r || { ok: false, error: 'No response from background worker' }),
@@ -705,12 +739,32 @@
 
       const job = resp?.job || null;
       currentJob = job;
-      const slug = (s) => (s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
-      const roleSlug = [slug(job?.company || 'Application'), slug(job?.title || '').slice(0, 42)]
-        .filter(Boolean)
-        .join('_');
-      const resumeFileName = resp?.resumeName || `Nitin_Vedanand_Resume_${roleSlug}.pdf`;
-      const clFileName = resp?.coverLetterName || `Nitin_Vedanand_CoverLetter_${roleSlug}.pdf`;
+      const cleanComp = String(job?.company || 'Application')
+        .split('/')[0]
+        .replace(/\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|careers|usa|foundation)\b/gi, ' ')
+        .replace(/[^A-Za-z0-9]+/g, '')
+        .slice(0, 18) || 'Application';
+      const t = String(job?.title || '');
+      const shortRole = /\b(associate\s+product\s+manager|apm)\b/i.test(t)
+        ? 'APM'
+        : /\bproduct\s+operations\b/i.test(t)
+          ? 'ProductOps'
+          : /\bproduct\s+manager\b/i.test(t)
+            ? 'PM'
+            : /\bbusiness\s+operations\b|\bbizops\b/i.test(t)
+              ? 'BizOps'
+              : /\bstrategy\s*(&|and)\s*operations\b/i.test(t)
+                ? 'StratOps'
+                : /\bproject\s+manager\b/i.test(t)
+                  ? 'ProjMgr'
+                  : /\bprogram\s+manager\b/i.test(t)
+                    ? 'ProgMgr'
+                    : /\boperations\s+manager\b/i.test(t)
+                      ? 'OpsMgr'
+                      : (t.replace(/\([^)]*\)/g, ' ').replace(/[^A-Za-z0-9]+/g, '').slice(0, 14) || 'Role');
+      const roleStem = `${cleanComp}_${shortRole}`;
+      const resumeFileName = resp?.resumeName || `Nitin_Vedanand_${roleStem}_Resume.pdf`;
+      const clFileName = resp?.coverLetterName || `Nitin_Vedanand_${roleStem}_CoverLetter.pdf`;
       const resumeFile = resp?.resumeB64 ? base64ToPdfFile(resp.resumeB64, resumeFileName) : null;
       const clFile = resp?.coverLetterB64 ? base64ToPdfFile(resp.coverLetterB64, clFileName) : null;
 

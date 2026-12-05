@@ -60,6 +60,7 @@ from jobagent import (  # noqa: E402
     OUTPUT_DIR,
     TRACKER_CSV,
     TRACKER_SHEET_URL,
+    build_short_doc_stem,
     cmd_package_day,
     load_seen,
     render_single_bundle,
@@ -1132,18 +1133,25 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = True) -> dic
         # Persist Phase 1 specs to disk so Phase 2 can run in a fresh tiny Python process
         # (reclaims 100% of google-genai + ATS memory before WeasyPrint loads on 512MB Render Free!).
         phase1_items: list[dict[str, Any]] = []
+        stem_counts: dict[str, int] = {}
         for idx, job in enumerate(selected, 1):
             tailored = tailored_map.get(idx)
             if not tailored:
                 continue
-            slug = f"{idx:02d}_{safe_slug(job['company'], 22)}_{safe_slug(job['title'], 34)}"
+            base_stem = build_short_doc_stem(job["company"], job["title"])
+            stem_counts[base_stem] = stem_counts.get(base_stem, 0) + 1
+            doc_stem = base_stem if stem_counts[base_stem] == 1 else f"{base_stem}_{stem_counts[base_stem]}"
+            slug = f"{idx:02d}_{doc_stem}"
             job_dir = day_dir / slug
             job_dir.mkdir(parents=True, exist_ok=True)
+            spec_obj = dict(tailored["spec"])
+            spec_obj["doc_stem"] = doc_stem
             spec_path = job_dir / "spec.json"
-            spec_path.write_text(json.dumps(tailored["spec"], indent=2, ensure_ascii=False), encoding="utf-8")
+            spec_path.write_text(json.dumps(spec_obj, indent=2, ensure_ascii=False), encoding="utf-8")
             phase1_items.append({
                 "idx": idx,
                 "job": job,
+                "doc_stem": doc_stem,
                 "job_dir": str(job_dir.resolve()),
                 "spec_path": str(spec_path.resolve()),
                 "projects_highlighted": tailored["projects_highlighted"],

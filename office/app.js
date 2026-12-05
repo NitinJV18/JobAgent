@@ -732,12 +732,44 @@ function renderDrawer() {
   drawer.style.display = 'flex';
   drawer.className = `drawer ${selectedDrawer === 'toby' ? 'theme-toby' : selectedDrawer === 'lauren' ? 'theme-lauren' : ''}`;
 
-  const slug = (s) => String(s || '').replace(/[^A-Za-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const shortDocStem = (company, title) => {
+    const cleanComp = String(company || 'Company')
+      .split('/')[0]
+      .replace(/\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|careers|usa|foundation)\b/gi, ' ')
+      .replace(/[^A-Za-z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .reduce((acc, w) => {
+        const tok = /[A-Z]/.test(w.slice(1)) ? w : w.charAt(0).toUpperCase() + w.slice(1);
+        if (!acc) return tok.slice(0, 18);
+        return acc.length + tok.length <= 18 ? acc + tok : acc;
+      }, '') || 'Company';
+    const t = String(title || '');
+    let shortRole = 'Role';
+    if (/\b(associate\s+product\s+manager|apm)\b/i.test(t)) shortRole = 'APM';
+    else if (/\bai\s+product\s+manager\b/i.test(t)) shortRole = 'AI_PM';
+    else if (/\btechnical\s+product\s+manager\b/i.test(t)) shortRole = 'Tech_PM';
+    else if (/\bproduct\s+operations\b/i.test(t)) shortRole = 'ProductOps';
+    else if (/\bproduct\s+manager\b/i.test(t)) shortRole = 'PM';
+    else if (/\btechnical\s+program\s+manager\b|\btpm\b/i.test(t)) shortRole = 'TPM';
+    else if (/\bbusiness\s+operations\b|\bbizops\b/i.test(t)) shortRole = 'BizOps';
+    else if (/\bstrategy\s*(&|and)\s*operations\b/i.test(t)) shortRole = 'StratOps';
+    else if (/\bproject\s+manager\b/i.test(t)) shortRole = 'ProjMgr';
+    else if (/\bprogram\s+manager\b/i.test(t)) shortRole = 'ProgMgr';
+    else if (/\boperations\s+manager\b/i.test(t)) shortRole = 'OpsMgr';
+    else if (/\bsupply\s+chain\b/i.test(t)) shortRole = 'SupplyChain';
+    else {
+      shortRole = t.replace(/\([^)]*\)/g, ' ').replace(/[^A-Za-z0-9]+/g, ' ').trim().split(/\s+/).slice(0, 2).join('') || 'Role';
+      shortRole = shortRole.slice(0, 14);
+    }
+    return `${cleanComp}_${shortRole}`;
+  };
   const pdfFallbacks = (job) => {
-    const roleSlug = [slug(job.company), slug(job.title).slice(0, 40)].filter(Boolean).join('_');
+    const stem = shortDocStem(job.company, job.title);
     return {
-      res: `Nitin_Vedanand_Resume_${roleSlug || 'Role'}.pdf`,
-      cl: `Nitin_Vedanand_CoverLetter_${roleSlug || 'Role'}.pdf`,
+      res: `Nitin_Vedanand_${stem}_Resume.pdf`,
+      cl: `Nitin_Vedanand_${stem}_CoverLetter.pdf`,
     };
   };
 

@@ -181,7 +181,113 @@ def safe_slug(text: str, max_len: int = 40) -> str:
     return slug[:max_len] or "Role"
 
 
-def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float = 1.24, margin_v: float = 0.36) -> str:
+_CORP_NOISE_RE = re.compile(
+    r"\b(?:inc\.?|incorporated|corp\.?|corporation|llc|l\.l\.c\.?|ltd\.?|limited|"
+    r"co\.?|company|careers|holdings|usa|u\.s\.a\.?|foundation)\b",
+    re.IGNORECASE,
+)
+
+_ROLE_SHORT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:associate\s+product\s+manager|apm)\b", re.I), "APM"),
+    (re.compile(r"\bai\s+product\s+manager\b", re.I), "AI_PM"),
+    (re.compile(r"\btechnical\s+product\s+manager\b", re.I), "Tech_PM"),
+    (re.compile(r"\bproduct\s+operations\b", re.I), "ProductOps"),
+    (re.compile(r"\bproduct\s+owner\b", re.I), "ProductOwner"),
+    (re.compile(r"\bproduct\s+analyst\b", re.I), "ProdAnalyst"),
+    (re.compile(r"\bproduct\s+manager\b", re.I), "PM"),
+    (re.compile(r"\btechnical\s+program\s+manager\b|\btpm\b", re.I), "TPM"),
+    (re.compile(r"\bbusiness\s+operations\b|\bbizops\b", re.I), "BizOps"),
+    (re.compile(r"\bstrategy\s*(?:&|and)\s*operations\b|\bstratops\b", re.I), "StratOps"),
+    (re.compile(r"\b(?:associate|assoc\.?)\s+project\s+manager\b", re.I), "ProjMgr"),
+    (re.compile(r"\bproject\s+manager\b", re.I), "ProjMgr"),
+    (re.compile(r"\bprogram\s+manager\b", re.I), "ProgMgr"),
+    (re.compile(r"\bsupply\s+chain\b", re.I), "SupplyChain"),
+    (re.compile(r"\boperations\s+manager\b", re.I), "OpsMgr"),
+    (re.compile(r"\bbusiness\s+analyst\b", re.I), "BizAnalyst"),
+    (re.compile(r"\bcustomer\s+success\b", re.I), "CSM"),
+    (re.compile(r"\bengineering\s+manager\b", re.I), "EngMgr"),
+    (re.compile(r"\bchief\s+of\s+staff\b", re.I), "ChiefOfStaff"),
+    (re.compile(r"\b(?:rotational|leadership\s+development|ldp)\b", re.I), "LDP"),
+]
+
+
+def _pascal_token(word: str) -> str:
+    if not word:
+        return ""
+    # Preserve brand casing like OpenAI, DoorDash, PayPal, YouVersion, iOS
+    if any(ch.isupper() for ch in word[1:]):
+        return word
+    return word[0].upper() + word[1:]
+
+
+def shorten_company_slug(company: str, max_len: int = 18) -> str:
+    raw = (company or "Company").strip()
+    # If slash-separated brand/careers string (e.g. "Cable One/Sparklight Careers"), take primary brand
+    if "/" in raw:
+        raw = raw.split("/", 1)[0].strip()
+    cleaned = _CORP_NOISE_RE.sub(" ", raw)
+    words = re.findall(r"[A-Za-z0-9]+", cleaned)
+    if not words:
+        words = re.findall(r"[A-Za-z0-9]+", raw) or ["Company"]
+    out = ""
+    for w in words:
+        tok = _pascal_token(w)
+        if not out:
+            out = tok[:max_len]
+        elif len(out) + len(tok) <= max_len:
+            out += tok
+        else:
+            break
+    return out or "Company"
+
+
+def shorten_role_slug(role: str, max_len: int = 14) -> str:
+    raw = (role or "Role").strip()
+    # Strip trailing parentheticals & dash-separated location/division clutter
+    base = re.sub(r"\([^)]*\)", " ", raw)
+    base = re.split(r"\s+[-–—]\s+", base, maxsplit=1)[0].strip()
+    for pat, short_label in _ROLE_SHORT_PATTERNS:
+        if pat.search(base) or pat.search(raw):
+            return short_label
+    # Clean whole-word fallback (never chop mid-word!)
+    stop = {"the", "a", "an", "of", "for", "and", "in", "at", "to", "i", "ii", "iii", "jr", "sr"}
+    words = [w for w in re.findall(r"[A-Za-z0-9]+", base) if w.lower() not in stop]
+    if not words:
+        words = re.findall(r"[A-Za-z0-9]+", raw) or ["Role"]
+    out = ""
+    for w in words[:3]:
+        tok = _pascal_token(w)
+        if not out:
+            out = tok[:max_len]
+        elif len(out) + len(tok) <= max_len:
+            out += tok
+        else:
+            break
+    return out or "Role"
+
+
+def clean_display_role(role: str) -> str:
+    """Clean trailing ATS location noise like '(Santa Clara, CA)' from Cover Letter Re: lines."""
+    txt = (role or "").strip()
+    txt = re.sub(r"\s*\([^)]*,\s*[A-Z]{2}[^)]*\)\s*$", "", txt)
+    txt = re.sub(r"\s*[-–—]\s*[A-Za-z\s]+,\s*[A-Z]{2}\s*$", "", txt)
+    return txt.strip() or (role or "").strip()
+
+
+def build_short_doc_stem(company: str, role: str) -> str:
+    """Build a short, human-readable stem like 'Bosch_APM' or 'AppliedMaterials_BizOps'."""
+    comp = shorten_company_slug(company)
+    short_role = shorten_role_slug(role)
+    return f"{comp}_{short_role}"
+
+
+def build_resume_html(
+    res: dict[str, Any],
+    font_pt: float = 9.4,
+    line_h: float = 1.24,
+    margin_v: float = 0.36,
+    doc_label: str = "",
+) -> str:
     hdr = res.get("header") or {}
     name = hdr.get("name") or "Nitin Jeremiah Vedanand"
     contact_parts = [
@@ -288,11 +394,12 @@ def build_resume_html(res: dict[str, Any], font_pt: float = 9.4, line_h: float =
                 skill_lines.append(f"<div>{render_bold_markup(str(grp))}</div>")
         sections_html.append(f'<section><h2>Skills</h2><div class="compact-lines">{"".join(skill_lines)}</div></section>')
 
+    title_suffix = f" ({doc_label})" if doc_label else ""
     return f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{esc(name)} - Resume</title>
+<title>Nitin Vedanand - Resume{esc(title_suffix)}</title>
 <style>
   @page {{
     size: letter;
@@ -349,7 +456,8 @@ def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: f
     ])
     today_str = cl.get("date") or dt.date.today().strftime("%B %d, %Y")
     company = cl.get("company") or ""
-    role = cl.get("role") or ""
+    role = clean_display_role(cl.get("role") or "")
+    doc_label = f"{shorten_company_slug(company)} {shorten_role_slug(role)}".replace("_", " ").strip()
     greeting = sanitize_no_dashes(cl.get("greeting") or f"Hi {company} team,")
     paragraphs = [sanitize_no_dashes(p) for p in (cl.get("paragraphs") or [])]
     body_html = "".join(f"<p>{render_bold_markup(p)}</p>" for p in paragraphs)
@@ -358,7 +466,7 @@ def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: f
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{esc(name)} - Cover Letter - {esc(company)}</title>
+<title>Nitin Vedanand - Cover Letter ({esc(doc_label)})</title>
 <style>
   @page {{ size: letter; margin: {margin_v:.2f}in 0.8in; }}
   body {{
@@ -405,14 +513,15 @@ def render_single_bundle(spec: dict[str, Any], out_dir: Path, candidate_bank: st
     out_dir.mkdir(parents=True, exist_ok=True)
     company = spec.get("company") or "Company"
     role = spec.get("role") or "Role"
-    slug = f"{safe_slug(company, 28)}_{safe_slug(role, 36)}"
+    stem = str(spec.get("doc_stem") or "").strip() or build_short_doc_stem(company, role)
+    doc_label = stem.replace("_", " ")
 
-    resume_pdf = out_dir / f"Nitin_Vedanand_Resume_{slug}.pdf"
-    cl_pdf = out_dir / f"Nitin_Vedanand_CoverLetter_{slug}.pdf"
+    resume_pdf = out_dir / f"Nitin_Vedanand_{stem}_Resume.pdf"
+    cl_pdf = out_dir / f"Nitin_Vedanand_{stem}_CoverLetter.pdf"
 
     resume_pages = 1
     for font_pt, line_h, margin_v in [(9.4, 1.24, 0.36), (8.9, 1.20, 0.32), (8.4, 1.16, 0.28), (8.0, 1.12, 0.25)]:
-        html_to_pdf(build_resume_html(spec["resume"], font_pt, line_h, margin_v), resume_pdf)
+        html_to_pdf(build_resume_html(spec["resume"], font_pt, line_h, margin_v, doc_label=doc_label), resume_pdf)
         resume_pages = count_pdf_pages(resume_pdf)
         if resume_pages == 1:
             break
@@ -638,7 +747,7 @@ def cmd_package_day(args: argparse.Namespace, emit_telemetry: bool = True) -> No
     pdf_count = 0
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for idx, job in enumerate(jobs, 1):
-            folder_name = f"{idx:02d}_{safe_slug(job.get('company', ''), 24)}_{safe_slug(job.get('title', ''), 32)}"
+            folder_name = f"{idx:02d}_{build_short_doc_stem(job.get('company', ''), job.get('title', ''))}"
             for key in ("resume_pdf", "cover_letter_pdf"):
                 p = job.get(key)
                 if p and Path(p).exists():

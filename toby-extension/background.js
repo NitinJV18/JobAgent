@@ -145,6 +145,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             has_country_dropdown: Boolean(msg.hasCountryDropdown),
             page_url: msg.pageUrl || sender?.tab?.url || '',
             page_title: msg.pageTitle || sender?.tab?.title || '',
+            page_context: msg.pageContext || '',
             job: msg.job || null,
           }),
         });

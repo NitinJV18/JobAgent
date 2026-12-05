@@ -55,6 +55,7 @@ if sys.stdout is None or sys.stderr is None:
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from ats_audit import sanitize_no_dashes  # noqa: E402
 from ats_sources import normalize_url  # noqa: E402
 from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
 from toby import _drive_id_from_url, _extract_url, load_apply_queue_with_stats  # noqa: E402
@@ -408,9 +409,24 @@ def _get_candidate_ai_context() -> str:
         parts.append("PROFILE:\n" + prof.read_text(encoding="utf-8"))
     resume = ROOT_DIR / "profile" / "base_resume.md"
     if resume.exists():
-        parts.append("RESUME FACTS (strictly factual, never invent anything outside this):\n" + resume.read_text(encoding="utf-8")[:4500])
+        parts.append("RESUME FACTS (strictly factual, never invent anything outside this):\n" + resume.read_text(encoding="utf-8")[:4800])
+    port = ROOT_DIR / "profile" / "portfolio_summary.md"
+    if port.exists():
+        # Include Nitin's authentic bio, leadership/faith community, and concise project highlights (~3.2 KB)
+        port_txt = port.read_text(encoding="utf-8")
+        parts.append("PORTFOLIO & AUTHENTIC BACKGROUND (use selectively when relevant to a specific question):\n" + port_txt[:3400])
     _CANDIDATE_CONTEXT_CACHE = "\n\n".join(parts)
     return _CANDIDATE_CONTEXT_CACHE
+
+
+def _humanize_prose_value(val: str) -> str:
+    """Clean accidental em/en-dashes or mid-sentence hyphen pauses from free-text prose answers."""
+    if not val:
+        return val
+    # Leave URLs, emails, phone numbers, dates, and short option values untouched
+    if val.startswith(("http://", "https://")) or len(val) < 42:
+        return val
+    return sanitize_no_dashes(val)
 
 
 def _toby_smart_fill_gemini(payload: dict) -> dict:
@@ -418,7 +434,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     AI-First Multimodal Form Filler using Gemini Interactions REST API over built-in urllib.request
     (0 MB extra SDK RAM on Render Free Tier!). Inspects BOTH the visible viewport screenshot AND
     the rich structured DOM field map (labels, section headers, types, options, required flags)
-    to fill every field accurately across Greenhouse, Ashby, Lever, SmartRecruiters, and Workday.
+    plus the live job description snippet so answers are accurate, genuine, and human-sounding.
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -431,11 +447,12 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     job = payload.get("job") or {}
     page_url = str(payload.get("page_url") or "")
     page_title = str(payload.get("page_title") or "")
+    page_context = str(payload.get("page_context") or "").strip()[:2000]
     has_country_dropdown = bool(payload.get("has_country_dropdown"))
 
     prompt = (
         "You are Toby, Nitin Jeremiah Vedanand's AI Application Copilot.\n"
-        "You are given BOTH a live screenshot of a job application page AND a structured JSON map of all visible form fields.\n"
+        "You are given a live screenshot of a job application page, a snippet of the job page text, and a structured JSON map of all visible form fields.\n"
         "Analyze BOTH the visual layout (what fields sit next to each other, section headings, checkboxes, dropdowns) AND the JSON field metadata, then output exact fill actions.\n\n"
         "NON-NEGOTIABLE RULES:\n"
         "1. NEVER fabricate employers, degrees, certifications, dates, or metrics. Use ONLY facts from Candidate Context.\n"
@@ -450,13 +467,20 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "5. WORK AUTHORIZATION & SPONSORSHIP: Legally authorized to work in the US = 'Yes'; Require sponsorship now or in the future (H-1B / F-1 OPT/CPT) = 'Yes'; Willing to relocate / hybrid / onsite / travel = 'Yes'.\n"
         "6. VOLUNTARY SELF-ID / EEO: Gender = 'Male' / 'Man'; Hispanic or Latino = 'No'; Race/Ethnicity = 'South Asian' (preferred) or 'Asian'; Protected Veteran = 'I am not a protected veteran' / 'No'; Disability = 'No, I do not have a disability' / 'No'.\n"
         "7. SCREENING & COMPANY HISTORY: 'Previously worked at <Company>?', 'Former employee?', 'Relatives at <Company>?', 'Government official?' = 'No'. 'At least 18 years old?' = 'Yes'. 'How did you hear about us?' = 'Company Website' / 'Careers Page' / 'Job Board' / 'LinkedIn'.\n"
-        "8. EDUCATION & EXPERIENCE FACTS: Current school = 'North Carolina State University', Degree = 'Master of Engineering Management' (or 'Master\\'s Degree'), Major = 'Engineering Management', GPA = '3.9', Expected Graduation = 'May 2027' (Start: 'August 2025'). Undergrad = 'Vellore Institute of Technology', B.Tech CS & Business Systems (2018-2022). Prior employer = 'Amdocs' (~2 years experience, 2022-2024). Current location = 'Raleigh, NC' (Zip '27606').\n"
+        "8. EDUCATION & EXPERIENCE FACTS: Current school = 'North Carolina State University', Degree = 'Master of Engineering Management' (or 'Master\\'s Degree'), Major = 'Engineering Management', GPA = '3.9', Expected Graduation = 'May 2027' (Start: 'August 2025'). Undergrad = 'Vellore Institute of Technology', B.Tech Computer Science and Business Systems (Aug 2019 to Aug 2023, GPA 3.4). Prior full-time employer = 'Amdocs' (Software Engineering Associate, Aug 2023 to Jul 2025, ~2 years full-time + internships). Current on-campus role = Program Manager Assistant at NC State Carmichael Facility (Aug 2025 to Present). Current location = 'Raleigh, NC' (Zip '27606').\n"
         "9. CONSENT / PRIVACY / ACKNOWLEDGMENT CHECKBOXES: If a required checkbox is simply acknowledging privacy policy, truthful application, or AI/data processing consent, set action='check'. Skip optional marketing/SMS opt-in checkboxes.\n"
         "10. OPTIONS MATCHING: Whenever a field provides an 'options' list, choose the EXACT string from 'options'. For searchable comboboxes without pre-listed options, set action='select', value='<target text>', and search='<short query like United States, Raleigh, NC, or North Carolina State University>'.\n"
-        "11. SHORT ANSWERS vs LONG ESSAYS: Fill factual short-answer fields (graduation date, years of experience '2', start date 'May 2027', notice period 'Immediate / Flexible', desired location 'Raleigh, NC / Open to Relocate', pronouns 'He/Him'). For open-ended multi-sentence essay prompts (like 'Why do you want to work here?'), you may write a crisp, natural, 2-sentence truthful answer grounded in Nitin's MEM + Amdocs + portfolio background — with ZERO em-dashes or hyphens as punctuation. Skip salary expectation ONLY if optional; if required and numeric, leave it in 'needs_user' so Nitin reviews it.\n"
+        "11. GENUINE HUMAN VOICE FOR ALL FREE-TEXT & ESSAY ANSWERS (CRITICAL):\n"
+        "    - Write exactly the way Nitin naturally talks to a thoughtful teammate over coffee: warm, direct, grounded, curious, and honest.\n"
+        "    - Use natural contractions ('I\\'m', 'I\\'ve', 'it\\'s', 'that\\'s', 'what\\'s', 'didn\\'t'). Vary sentence length so it reads like a real person.\n"
+        "    - STRICTLY BANNED AI CLICHES: NEVER use 'I am excited to', 'I am passionate about', 'thrilled to apply', 'leverage', 'delve', 'tapestry', 'spearhead', 'foster', 'cutting-edge', 'aligns seamlessly', 'uniquely positioned', 'proven track record', 'dynamic environment', 'synergy', 'resonates deeply', 'make a meaningful impact', 'testament to', 'game-changer', or robotic 3-adjective lists.\n"
+        "    - ZERO EM-DASHES OR HYPHEN PAUSES: Never use '—', '–', or ' - ' in prose answers. Use plain commas or periods.\n"
+        "    - ANSWER THE SPECIFIC QUESTION DIRECTLY: Never start with 'As a Master of Engineering Management student at NC State...' and never cram Nitin's entire resume into one box. Pick ONE concrete detail from the PAGE JOB CONTEXT (what the team actually builds or solves) and connect it to ONE real, specific experience of Nitin's (e.g., matching user stories to engineers' strengths at Amdocs to lift sprint velocity 25%, pivoting FitSeal after real user interviews with dive shops, building Inside Alex's Brain for high schoolers, coordinating 52+ student clubs at NC State Carmichael, or serving with Ignite/CityMovement/Zealous if it's a Christian or mission-driven org).\n"
+        "    - MATCH FIELD SIZE: For single-line text boxes ('kind': 'text'), keep answers brief and natural (2 to 14 words, like 'May 2027 (full-time)' or 'Raleigh, NC, happy to relocate'). For multi-line textareas ('kind': 'textarea'), write 2 to 4 crisp, genuine sentences (roughly 45 to 85 words). Skip optional salary boxes; if a salary field is required, put its id in 'needs_user' so Nitin reviews it.\n"
         "12. Also return a 'needs_user' array of field IDs that genuinely require Nitin's manual input (e.g. required salary, referral name, portfolio file, CAPTCHA).\n\n"
-        f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n\n"
-        f"{_get_candidate_ai_context()}\n\n"
+        f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n"
+        + (f"PAGE JOB CONTEXT (use specific details from this when answering 'Why us / Why this role' questions):\n{page_context}\n\n" if page_context else "\n")
+        + f"{_get_candidate_ai_context()}\n\n"
         f"VISIBLE FORM FIELDS JSON:\n{json.dumps(fields[:60], ensure_ascii=False)}\n\n"
         "Return ONLY valid JSON matching this exact schema (no prose outside JSON):\n"
         '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional search query for combobox"}], "needs_user": ["tf_9"]}'
@@ -514,6 +538,9 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
             actions = []
         if not isinstance(needs_user, list):
             needs_user = []
+        for act in actions:
+            if isinstance(act, dict) and act.get("action") == "type" and isinstance(act.get("value"), str):
+                act["value"] = _humanize_prose_value(act["value"])
         return {"ok": True, "model": model, "actions": actions, "needs_user": needs_user}
     except urllib.error.HTTPError as exc:
         err_body = ""

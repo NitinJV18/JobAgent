@@ -500,7 +500,11 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     try:
         req = urllib.request.Request(
             endpoint,
-            data=json.dumps({"model": model, "input": inputs}).encode("utf-8"),
+            data=json.dumps({
+                "model": model,
+                "input": inputs,
+                "generation_config": {"thinking_level": "low"},
+            }).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
                 "x-goog-api-key": api_key,

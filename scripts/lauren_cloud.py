@@ -194,6 +194,7 @@ Jobs to evaluate:
             inter = client.interactions.create(
                 model=DEFAULT_GEMINI_MODEL,
                 input=prompt,
+                generation_config={"thinking_level": "minimal"},
                 store=False,
             )
             ranked_chunk = _extract_json_block(inter.output_text)
@@ -269,6 +270,7 @@ def _research_company(client, company: str, roles: list[str]) -> str:
             model=DEFAULT_GEMINI_MODEL,
             input=prompt,
             tools=[{"type": "google_search"}],
+            generation_config={"thinking_level": "minimal"},
             store=False,
         )
         return (inter.output_text or "").strip()[:1400]
@@ -420,6 +422,7 @@ Return ONLY a valid JSON object matching this exact schema:
                 model=DEFAULT_GEMINI_MODEL,
                 system_instruction=system_inst,
                 input=prompt,
+                generation_config={"thinking_level": "low"},
                 store=False,
             )
             parsed = _extract_json_block(inter.output_text)

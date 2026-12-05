@@ -544,6 +544,7 @@ class RunState:
         self.last_exit_code: int | None = None
         self.last_result: dict | None = None
         self.last_error: str = ""
+        self.last_scheduled_ok_date_et: str = ""
 
     def to_dict(self) -> dict:
         with self.lock:
@@ -559,10 +560,21 @@ class RunState:
                 "last_exit_code": self.last_exit_code,
                 "last_error": self.last_error,
                 "last_result": self.last_result,
+                "last_scheduled_ok_date_et": self.last_scheduled_ok_date_et or None,
             }
 
 
 RUN_STATE = RunState()
+
+
+def _today_eastern_str() -> str:
+    """Return today's YYYY-MM-DD in America/New_York (handles EST/EDT automatically)."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return dt.datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+    except Exception:
+        return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=5)).date().isoformat()
 
 
 def find_agentapi() -> str | None:
@@ -647,6 +659,7 @@ def _run_cloud_worker(hours: int = 24, import_file: str = "") -> None:
                 RUN_STATE.last_result = res1
                 RUN_STATE.last_exit_code = 0
                 RUN_STATE.last_error = ""
+                RUN_STATE.last_scheduled_ok_date_et = _today_eastern_str()
                 RUN_STATE.running = False
             return
 
@@ -670,6 +683,8 @@ def _run_cloud_worker(hours: int = 24, import_file: str = "") -> None:
             RUN_STATE.last_result = res2
             RUN_STATE.last_exit_code = 0 if ok else (p2.returncode or 1)
             RUN_STATE.last_error = err_msg
+            if ok:
+                RUN_STATE.last_scheduled_ok_date_et = _today_eastern_str()
             RUN_STATE.running = False
     except Exception as exc:
         with RUN_STATE.lock:
@@ -704,6 +719,90 @@ def _run_agentapi_worker(agentapi_path: str) -> None:
             RUN_STATE.last_error = str(exc)
             RUN_STATE.running = False
         emit_lauren_state("idle", "Couldn't start the run — check the local log.", progress=1.0)
+
+
+def _handle_daily_cron(hours: int = 24, source_label: str = "cron", force: bool = False) -> tuple[int, dict]:
+    """
+    Idempotent once-per-morning launcher for external cloud schedulers (Google Apps Script,
+    cron-job.org, GitHub Actions backup). Safe to hit multiple times in one morning:
+      - If Lauren is currently running -> returns 200 already_running (acts as Render keep-alive!).
+      - If Lauren already completed today (ET) in memory OR in the Live Google Sheet -> returns 200 skipped!
+      - If a previous morning attempt failed -> automatically retries!
+    """
+    engine, missing = detect_engine()
+    if engine == "gemini_cloud" and "GEMINI_API_KEY" in missing:
+        return (503, {"ok": False, "started": False, "error": "Add GEMINI_API_KEY in Render Environment Variables first!"})
+    if engine == "unconfigured":
+        return (503, {"ok": False, "started": False, "error": "Set GEMINI_API_KEY or run locally with Antigravity."})
+
+    today_et = _today_eastern_str()
+    st = RUN_STATE.to_dict()
+    if st.get("running"):
+        return (200, {
+            "ok": True,
+            "started": False,
+            "status": "already_running",
+            "today_et": today_et,
+            "elapsed_sec": st.get("elapsed_sec", 0),
+            "message": "Lauren is already mid-run! Render keep-alive acknowledged.",
+        })
+
+    if not force:
+        if st.get("last_scheduled_ok_date_et") == today_et:
+            return (200, {
+                "ok": True,
+                "started": False,
+                "skipped": True,
+                "today_et": today_et,
+                "reason": f"Lauren already completed today's run ({today_et} ET).",
+            })
+        snap = _get_live_sheet_snapshot(force=True)
+        if snap.get("source") == "google_sheets_rest" and (snap.get("lauren") or {}).get("last_run_date") == today_et:
+            with RUN_STATE.lock:
+                RUN_STATE.last_scheduled_ok_date_et = today_et
+            return (200, {
+                "ok": True,
+                "started": False,
+                "skipped": True,
+                "today_et": today_et,
+                "reason": f"Live Sheet already has today's roles ({today_et} ET).",
+            })
+
+    with RUN_STATE.lock:
+        if RUN_STATE.running:
+            return (200, {
+                "ok": True,
+                "started": False,
+                "status": "already_running",
+                "today_et": today_et,
+                "message": "Lauren is already mid-run!",
+            })
+        RUN_STATE.running = True
+        RUN_STATE.started_at = dt.datetime.now(dt.timezone.utc)
+        RUN_STATE.last_exit_code = None
+        RUN_STATE.last_error = ""
+        RUN_STATE.last_result = None
+
+    emit_lauren_state(
+        state="searching",
+        thought_bubble="Good morning! Checking today's new US and NC openings now...",
+        progress=0.08,
+        log_entry=f"Scheduled 9 AM ET run started via {source_label} ({engine})",
+    )
+    if engine == "gemini_cloud":
+        t = threading.Thread(target=_run_cloud_worker, args=(hours,), daemon=True)
+    else:
+        t = threading.Thread(target=_run_agentapi_worker, args=(find_agentapi(),), daemon=True)
+    t.start()
+
+    return (202, {
+        "ok": True,
+        "started": True,
+        "today_et": today_et,
+        "engine": engine,
+        "source": source_label,
+        "message": f"Lauren started today's morning hunt ({today_et} ET) via {source_label}!",
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -781,6 +880,15 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             snap = _get_live_sheet_snapshot(force=force)
             snap["run_status"] = RUN_STATE.to_dict()
             self._send_json(200, snap)
+            return
+
+        if self.path.startswith("/api/cron/daily"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            hours = int((qs.get("hours") or ["24"])[0] or "24")
+            source_label = (qs.get("source") or ["cron_get"])[0].strip() or "cron_get"
+            force = (qs.get("force") or [""])[0] in ("1", "true", "yes")
+            code, payload = _handle_daily_cron(hours=hours, source_label=source_label, force=force)
+            self._send_json(code, payload)
             return
 
         if self.path.startswith("/api/lauren/status"):
@@ -930,7 +1038,25 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             })
             return
 
+        if self.path.startswith("/api/cron/daily"):
+            body = self._read_json_body() or {}
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            hours = int(body.get("hours") or (qs.get("hours") or ["24"])[0] or 24)
+            source_label = str(body.get("source") or (qs.get("source") or ["cron_post"])[0] or "cron_post").strip()
+            force = bool(body.get("force")) or (qs.get("force") or [""])[0] in ("1", "true", "yes")
+            code, payload = _handle_daily_cron(hours=hours, source_label=source_label, force=force)
+            self._send_json(code, payload)
+            return
+
         if self.path.startswith("/api/lauren/run"):
+            body = self._read_json_body() or {}
+            hours = int(body.get("hours") or 24)
+            if body.get("scheduled"):
+                source_label = str(body.get("source") or "scheduled").strip()
+                code, payload = _handle_daily_cron(hours=hours, source_label=source_label, force=False)
+                self._send_json(code, payload)
+                return
+
             engine, missing = detect_engine()
             if engine == "gemini_cloud" and "GEMINI_API_KEY" in missing:
                 self._send_json(503, {"started": False, "error": "Add GEMINI_API_KEY in Render Environment Variables first!"})
@@ -938,9 +1064,6 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             if engine == "unconfigured":
                 self._send_json(503, {"started": False, "error": "Set GEMINI_API_KEY or run locally with Antigravity."})
                 return
-
-            body = self._read_json_body() or {}
-            hours = int(body.get("hours") or 24)
 
             with RUN_STATE.lock:
                 if RUN_STATE.running:

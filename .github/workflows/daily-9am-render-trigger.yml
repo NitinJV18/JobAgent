@@ -2,8 +2,13 @@ name: Daily 9 AM ET — Trigger Lauren on Render
 
 on:
   schedule:
-    # Off-minute cron (14:07 UTC = 9:07 AM EST) avoids GitHub Actions :00 top-of-the-hour drops!
-    - cron: "7 14 * * *"
+    # 4 staggered off-minute slots covering both EDT (13:xx UTC) & EST (14:xx UTC)
+    # so even if GitHub Actions drops a slot, the next backup catches it.
+    # Safe to fire multiple times thanks to /api/cron/daily idempotency!
+    - cron: "11 13 * * *"
+    - cron: "29 13 * * *"
+    - cron: "11 14 * * *"
+    - cron: "29 14 * * *"
   workflow_dispatch:
 
 jobs:
@@ -11,9 +16,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 28
     steps:
+      - name: Check Eastern Time Window (Auto-DST EST/EDT)
+        id: window
+        run: |
+          HOUR_ET=$(TZ="America/New_York" date +%H)
+          echo "Current Eastern Time: $(TZ='America/New_York' date)"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [ "$HOUR_ET" = "09" ] || [ "$HOUR_ET" = "10" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Outside 9-10 AM ET window (hour=$HOUR_ET). Skipping this DST slot."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Wake Render, Trigger Lauren & Keep Alive Until Email Sent
+        if: steps.window.outputs.run == 'true'
         env:
           RENDER_LOFT_URL: ${{ secrets.RENDER_LOFT_URL }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           URL="${RENDER_LOFT_URL:-https://jobagent-inj9.onrender.com}"
           URL="${URL%/}"
@@ -24,14 +45,23 @@ jobs:
               break
             fi
             echo "Waiting for Render cold start ($i/6)..."
-            sleep 10
+            sleep 12
           done
 
-          echo "Triggering Lauren live run at $URL/api/lauren/run ..."
-          curl -fsS -X POST "$URL/api/lauren/run" \
-            -H "Content-Type: application/json" \
-            -d '{"hours": 24}'
-          echo ""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "Manual dispatch -> forcing Lauren run at $URL/api/cron/daily?hours=24&source=github_manual&force=1"
+            RESP=$(curl -fsS --max-time 30 "$URL/api/cron/daily?hours=24&source=github_manual&force=1")
+          else
+            echo "Scheduled backup -> calling idempotent $URL/api/cron/daily?hours=24&source=github_actions"
+            RESP=$(curl -fsS --max-time 30 "$URL/api/cron/daily?hours=24&source=github_actions")
+          fi
+          echo "Trigger response: $RESP"
+
+          SKIPPED=$(echo "$RESP" | python3 -c "import sys,json; print(json.load(sys.stdin).get('skipped', False))")
+          if [ "$SKIPPED" = "True" ]; then
+            echo "Today's morning email was already delivered — exiting cleanly!"
+            exit 0
+          fi
 
           echo "Keeping Render awake and polling until Lauren finishes..."
           for i in $(seq 1 72); do

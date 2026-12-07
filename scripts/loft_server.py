@@ -219,7 +219,14 @@ def _build_snapshot_from_rows(raw_rows: list[list[Any]], source: str) -> dict:
         loc = str(r[12] if len(r) > 12 else "").strip()
         h1b = str(r[13] if len(r) > 13 else "").strip()
         last_email = str(r[14] if len(r) > 14 else "").strip()
-        nc_local = any(k in loc.lower() for k in ("raleigh", "durham", "cary", "charlotte", "north carolina", ", nc"))
+        nc_local = any(
+            k in loc.lower()
+            for k in (
+                "raleigh", "durham", "cary", "chapel hill", "morrisville", "apex",
+                "research triangle", "rtp", "charlotte", "greensboro", "winston-salem",
+                "asheville", "wilmington", "boone", "north carolina", ", nc", "nc -",
+            )
+        )
         is_faith_org = bool(CHRISTIAN_ORG_REGEX.search(company) or CHRISTIAN_ORG_REGEX.search(title))
 
         st_low = status.lower()

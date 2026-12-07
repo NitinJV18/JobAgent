@@ -606,6 +606,37 @@ body.theme-night .drawer-tab.active {
   color: #ffffff;
 }
 
+.category-tabs {
+  margin-top: -6px;
+}
+.category-tabs .drawer-tab.cat-faith.active {
+  background: linear-gradient(135deg, #f3e8ff, #ede9fe);
+  color: #6b21a8;
+  box-shadow: 0 2px 8px rgba(107, 33, 168, 0.16);
+}
+.category-tabs .drawer-tab.cat-nc.active {
+  background: linear-gradient(135deg, #fef2f2, #ffe4e6);
+  color: #b91c1c;
+  box-shadow: 0 2px 8px rgba(185, 28, 28, 0.15);
+}
+.category-tabs .drawer-tab.cat-other.active {
+  background: linear-gradient(135deg, #eff6ff, #e0f2fe);
+  color: #1d4ed8;
+  box-shadow: 0 2px 8px rgba(29, 78, 216, 0.14);
+}
+body.theme-night .category-tabs .drawer-tab.cat-faith.active {
+  background: rgba(168, 85, 247, 0.28);
+  color: #e9d5ff;
+}
+body.theme-night .category-tabs .drawer-tab.cat-nc.active {
+  background: rgba(244, 63, 94, 0.26);
+  color: #fecdd3;
+}
+body.theme-night .category-tabs .drawer-tab.cat-other.active {
+  background: rgba(59, 130, 246, 0.26);
+  color: #bfdbfe;
+}
+
 .drawer-filter-row {
   display: flex;
   gap: 6px;

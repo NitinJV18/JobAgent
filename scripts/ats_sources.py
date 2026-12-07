@@ -136,7 +136,8 @@ CHRISTIAN_ORG_REGEX = re.compile(
     r"billy\s+graham|world\s+relief|adventhealth|chick-?fil-?a|presbyterian\s+living|salvation\s+army|"
     r"catholic\s+charities|christian\s+broadcasting|fellowship\s+of\s+christian|convoy\s+of\s+hope|"
     r"wycliffe|joni\s+and\s+friends|open\s+doors|faith\s+driven|"
-    r"christian\s+(?:ministry|ministries|broadcasting|nonprofit|relief|media|tech|university)|church\s+technology"
+    r"christian\s+(?:church|ministry|ministries|broadcasting|nonprofit|relief|media|tech|university)|"
+    r"(?:community|fellowship|bible|baptist|methodist|presbyterian|lutheran|catholic)\s+church|church\s+technology|\bchurch\b"
     r")\b",
     re.IGNORECASE,
 )

@@ -407,6 +407,7 @@ let tobyLocalStateHoldUntil = 0;
 let laurenTab = 'latest'; // 'latest' | 'all'
 let laurenSearch = '';
 let tobyTab = 'to_apply'; // 'to_apply' | 'applied' | 'skipped'
+let tobyCategory = 'faith'; // 'faith' | 'nc' | 'other'
 let tobySearch = '';
 let tobySort = 'fit'; // 'fit' | 'newest' | 'ats'
 
@@ -924,10 +925,21 @@ function renderDrawer() {
           ? (toby.skipped_jobs || [])
           : (toby.queue_preview || []);
 
+    const isFaithJob = (j) => Boolean(j.is_christian_org);
+    const isNcJob = (j) => !j.is_christian_org && Boolean(j.nc_local);
+    const isOtherJob = (j) => !j.is_christian_org && !j.nc_local;
+
+    const faithJobs = rawList.filter(isFaithJob);
+    const ncJobs = rawList.filter(isNcJob);
+    const otherJobs = rawList.filter(isOtherJob);
+
+    const catList =
+      tobyCategory === 'faith' ? faithJobs : tobyCategory === 'nc' ? ncJobs : otherJobs;
+
     const q = tobySearch.trim().toLowerCase();
     let list = q
-      ? rawList.filter((j) => `${j.company} ${j.title} ${j.location} ${j.track}`.toLowerCase().includes(q))
-      : [...rawList];
+      ? catList.filter((j) => `${j.company} ${j.title} ${j.location} ${j.track}`.toLowerCase().includes(q))
+      : [...catList];
 
     if (tobySort === 'fit') {
       list.sort((a, b) => (b.is_christian_org ? 1 : 0) - (a.is_christian_org ? 1 : 0) || (parseFloat(b.match_score) || 0) - (parseFloat(a.match_score) || 0));
@@ -936,6 +948,24 @@ function renderDrawer() {
     } else if (tobySort === 'ats') {
       list.sort((a, b) => (Number(b.ats_match_pct) || 0) - (Number(a.ats_match_pct) || 0));
     }
+
+    const activeCatLabel =
+      tobyCategory === 'faith' ? 'Faith-Based' : tobyCategory === 'nc' ? 'North Carolina' : 'Other';
+    const topBtnLabel =
+      tobyCategory === 'faith'
+        ? '🧠 AI-Fill Top Faith Match'
+        : tobyCategory === 'nc'
+          ? '🧠 AI-Fill Top NC Match'
+          : '🧠 AI-Fill Top Role Now';
+    const topTargetJob = list[0] || (toby.queue_preview || [])[0] || null;
+
+    let emptyStateHtml = `<div class="future-box">No ${esc(activeCatLabel)} roles in "${esc(tobyTab.replace('_', ' '))}" right now.`;
+    if (tobyCategory === 'faith' && ncJobs.length > 0) {
+      emptyStateHtml += `<br><button class="mini-link primary toby-cat-jump" data-jump-cat="nc" style="margin-top:8px;">📍 Jump to North Carolina (${ncJobs.length})</button>`;
+    } else if ((tobyCategory === 'faith' || tobyCategory === 'nc') && otherJobs.length > 0) {
+      emptyStateHtml += `<br><button class="mini-link primary toby-cat-jump" data-jump-cat="other" style="margin-top:8px;">🌐 Jump to Other Roles (${otherJobs.length})</button>`;
+    }
+    emptyStateHtml += '</div>';
 
     const queueHtml = !loftLiveSynced
       ? '<div class="future-box">⏳ Syncing your live Google Sheet queue...</div>'
@@ -998,7 +1028,7 @@ function renderDrawer() {
                   <span class="banner-title">🟢 Toby AI Extension Connected</span><br>
                   <span class="banner-sub" style="font-weight:600;color:#047857;">Auto-attaches Resume + Cover Letter PDFs &amp; uses Gemini Vision AI to understand every field on screen!</span>
                 </div>
-                <button id="drawer-toby-btn" class="ctrl-btn run-now" style="justify-content:center;">🧠 AI-Fill Top Match Now</button>`
+                <button id="drawer-toby-btn" class="ctrl-btn run-now" data-top-row="${esc(topTargetJob?.row || 0)}" style="justify-content:center;">${esc(topBtnLabel)}</button>`
               : `<div style="font-size:12px;color:#065f46;font-weight:700;line-height:1.35;">
                   <span class="banner-title">⭐ Install Toby Extension or Drag Bookmarklet</span><br>
                   <span class="banner-sub" style="font-weight:600;color:#047857;">Load <code>toby-extension/</code> in Chrome for AI fill + auto-PDFs, or drag this bookmarklet:</span>
@@ -1048,8 +1078,14 @@ function renderDrawer() {
           <button class="drawer-tab ${tobyTab === 'skipped' ? 'active' : ''}" data-toby-tab="skipped">Skipped (${skippedCnt})</button>
         </div>
 
+        <div class="drawer-tabs category-tabs">
+          <button class="drawer-tab cat-faith ${tobyCategory === 'faith' ? 'active' : ''}" data-toby-cat="faith">✝️ Faith (${faithJobs.length})</button>
+          <button class="drawer-tab cat-nc ${tobyCategory === 'nc' ? 'active' : ''}" data-toby-cat="nc">📍 NC (${ncJobs.length})</button>
+          <button class="drawer-tab cat-other ${tobyCategory === 'other' ? 'active' : ''}" data-toby-cat="other">🌐 Other (${otherJobs.length})</button>
+        </div>
+
         <div class="drawer-filter-row">
-          <input id="toby-search-input" class="drawer-search" type="search" placeholder="Filter company, title, city..." value="${esc(tobySearch)}" />
+          <input id="toby-search-input" class="drawer-search" type="search" placeholder="Filter ${esc(activeCatLabel)} roles..." value="${esc(tobySearch)}" />
           <select id="toby-sort-select" class="drawer-sort" title="Sort queue">
             <option value="fit" ${tobySort === 'fit' ? 'selected' : ''}>Best Fit</option>
             <option value="newest" ${tobySort === 'newest' ? 'selected' : ''}>Newest</option>
@@ -1057,7 +1093,7 @@ function renderDrawer() {
           </select>
         </div>
 
-        <div class="job-list">${queueHtml || `<div class="future-box">No roles in "${esc(tobyTab.replace('_', ' '))}" right now.</div>`}</div>
+        <div class="job-list">${queueHtml || emptyStateHtml}</div>
       </div>
     `;
   } else {
@@ -1144,6 +1180,19 @@ function renderDrawer() {
       renderDrawer();
     });
   });
+  drawer.querySelectorAll('[data-toby-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tobyCategory = btn.dataset.tobyCat;
+      renderDrawer();
+      playSoftChime(tobyCategory === 'faith' ? 659.25 : tobyCategory === 'nc' ? 587.33 : 523.25);
+    });
+  });
+  drawer.querySelectorAll('.toby-cat-jump').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      tobyCategory = btn.dataset.jumpCat || 'other';
+      renderDrawer();
+    });
+  });
   document.getElementById('lauren-search-input')?.addEventListener('input', (e) => {
     laurenSearch = e.target.value || '';
     const pos = e.target.selectionStart;
@@ -1173,9 +1222,11 @@ function renderDrawer() {
     showToast('👆 Drag "👨‍💻 Toby Autofill" up to your Chrome Bookmarks Bar (Ctrl+Shift+B)!', 4800);
     playSoftChime(587.33);
   });
-  document.getElementById('drawer-toby-btn')?.addEventListener('click', () => {
-    const first = (toby.queue_preview || [])[0];
-    triggerAskToby(first || null);
+  document.getElementById('drawer-toby-btn')?.addEventListener('click', (e) => {
+    const topRow = Number(e.currentTarget?.dataset?.topRow || 0);
+    const pool = [...(toby.queue_preview || []), ...(toby.applied_jobs || []), ...(toby.skipped_jobs || [])];
+    const target = (topRow && pool.find((j) => Number(j.row) === topRow)) || (toby.queue_preview || [])[0];
+    triggerAskToby(target || null);
   });
 
   const findJobByRow = (rowNum) => {

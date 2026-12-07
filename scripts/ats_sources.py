@@ -786,9 +786,31 @@ def fetch_bamboohr(company: str, slug: str, cutoff: dt.datetime | None = None) -
     return results
 
 
-def _linkedin_card_within_hours(time_text: str, datetime_attr: str, max_hours: int) -> bool:
-    """Strictly verify a LinkedIn card's <time> tag is genuinely within max_hours (blocks promoted/stale reposts)."""
+def canonical_role_key(company: str, title: str) -> tuple[str, str]:
+    """Normalize (company, title) to catch reposted LinkedIn/ATS jobs even when the URL or job_id changes."""
+    c = re.sub(
+        r"\b(?:inc\.?|incorporated|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|careers|usa|u\.s\.a\.?|group|holdings)\b",
+        " ",
+        (company or "").lower(),
+    )
+    c = re.sub(r"[^a-z0-9]+", " ", c).strip()
+    t = re.sub(r"\([^)]*,\s*[A-Za-z]{2}[^)]*\)", " ", (title or "").lower())
+    t = re.sub(r"[^a-z0-9]+", " ", t).strip()
+    return (c, t)
+
+
+def _linkedin_card_within_hours(time_text: str, datetime_attr: str, max_hours: int, card_html: str = "") -> bool:
+    """Strictly verify a LinkedIn card is genuinely NEW (NOT reposted!) and within max_hours."""
     t = (time_text or "").strip().lower()
+    if "repost" in t:
+        return False
+    if card_html:
+        meta_m = re.search(r"base-search-card__metadata[^>]*>(.*?)</div>", card_html, re.S | re.I)
+        if meta_m and "repost" in meta_m.group(1).lower():
+            return False
+        listdate_m = re.search(r"job-search-card__listdate[^>]*>(.*?)</", card_html, re.S | re.I)
+        if listdate_m and "repost" in listdate_m.group(1).lower():
+            return False
     if any(k in t for k in ("week", "month", "year")):
         return False
     m_day = re.search(r"(\d+)\s*days?\s+ago", t)
@@ -808,10 +830,48 @@ def _linkedin_card_within_hours(time_text: str, datetime_attr: str, max_hours: i
     return False
 
 
+def _linkedin_detail_is_fresh_non_repost(dbody: str, max_hours: int) -> bool:
+    """Verify LinkedIn jobPosting detail HTML is NOT a reposted/stale listing."""
+    if not dbody:
+        return True
+    pt_m = re.search(r"posted-time-ago__text[^>]*>(.*?)</span>", dbody, re.S | re.I)
+    if pt_m:
+        pt_txt = html.unescape(re.sub(r"<[^>]+>", "", pt_m.group(1))).strip()
+        if "repost" in pt_txt.lower():
+            return False
+        if pt_txt and not _linkedin_card_within_hours(pt_txt, "", max_hours):
+            return False
+    top_m = re.search(r"topcard__flavor-row[^>]*>(.*?)</div>", dbody, re.S | re.I)
+    if top_m and "repost" in top_m.group(1).lower():
+        return False
+    ld_m = re.search(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', dbody, re.S | re.I)
+    if ld_m:
+        try:
+            ld = json.loads(ld_m.group(1))
+            dp = str(ld.get("datePosted") or "").strip()
+            if dp:
+                parsed = parse_iso_dt(dp)
+                if parsed and (dt.datetime.now(dt.timezone.utc) - parsed).total_seconds() > (max_hours + 12) * 3600:
+                    return False
+        except Exception:
+            pass
+    return True
+
+
+# LinkedIn Job IDs increment monotonically (~1.5M-5M/day globally). Reposted jobs keep their
+# original weeks/months-old Job ID (10M-60M+ behind today's frontier), so filtering IDs more
+# than 7.5M behind the current batch frontier cleanly drops silent ATS/LinkedIn reposts!
+LINKEDIN_24H_MAX_JID_SPAN = 7_500_000
+
+
 def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
     """
-    Fetch strictly <=24h public Faith-Based (run FIRST) AND Entry-Level / May 2027 Grad
-    jobs from LinkedIn's public guest jobs endpoint (f_TPR=r86400 + per-card <time> check).
+    Fetch strictly <=24h BRAND-NEW (non-reposted) Faith-Based + Entry-Level / May 2027 Grad
+    jobs from LinkedIn's public guest jobs endpoint using 4 anti-repost layers:
+      1. sortBy=DD + f_TPR=r86400 (newest first)
+      2. Explicit "Reposted" & stale <time> rejection on search card HTML
+      3. Sequential LinkedIn job_id cohort freshness floor (drops silent weeks-old reposts)
+      4. Detail-page posted-time-ago / repost / JSON-LD datePosted check
     """
     import time as _time
 
@@ -822,6 +882,7 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
     }
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     seen_ids: set[str] = set()
+    all_seen_jids: list[int] = []
     candidates: list[dict[str, Any]] = []
 
     query_plan = (
@@ -835,6 +896,7 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
                 "keywords": keywords,
                 "location": loc_q,
                 "f_TPR": f"r{tpr_sec}",
+                "sortBy": "DD",
                 "start": 0,
             }
             if exp_levels:
@@ -863,13 +925,15 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
                 time_m = re.search(r'<time[^>]*>(.*?)</time>', c, re.S)
                 if not (t_m and h_m):
                     continue
-                time_txt = html.unescape(re.sub(r"<[^>]+>", "", time_m.group(1))).strip() if time_m else ""
-                dt_attr = d_m.group(1).strip() if d_m else ""
-                if not _linkedin_card_within_hours(time_txt, dt_attr, hours):
-                    continue
                 job_url = h_m.group(1).strip()
                 jid_m = re.search(r"-(\d+)(?:/|$)", job_url)
                 jid = jid_m.group(1) if jid_m else job_url
+                if jid.isdigit():
+                    all_seen_jids.append(int(jid))
+                time_txt = html.unescape(re.sub(r"<[^>]+>", "", time_m.group(1))).strip() if time_m else ""
+                dt_attr = d_m.group(1).strip() if d_m else ""
+                if not _linkedin_card_within_hours(time_txt, dt_attr, hours, card_html=c):
+                    continue
                 if jid in seen_ids:
                     continue
                 title = html.unescape(re.sub(r"<[^>]+>", "", t_m.group(1))).strip()
@@ -900,31 +964,48 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
         except Exception:
             continue
 
-    # Prioritize Faith-Based organizations FIRST, then May 2027 Grad/Associate, then Mid-Level!
+    # Layer 3: Reject silent reposts whose LinkedIn job_id is weeks/months behind today's ID frontier!
+    if len(all_seen_jids) >= 5:
+        max_jid = max(all_seen_jids)
+        allowed_span = int(LINKEDIN_24H_MAX_JID_SPAN * max(1.0, hours / 24.0))
+        jid_floor = max_jid - allowed_span
+        candidates = [
+            x for x in candidates
+            if (not x["jid"].isdigit()) or int(x["jid"]) >= jid_floor
+        ]
+
+    # Prioritize Faith-Based organizations FIRST, then May 2027 Grad/Associate, then newest Job ID!
     candidates.sort(
         key=lambda x: (
             1 if x.get("is_christian_hint") else 0,
             1 if is_grad_or_early_career(x["title"]) else 0,
             0 if is_senior_edge_title(x["title"]) else 1,
+            int(x["jid"]) if x["jid"].isdigit() else 0,
         ),
         reverse=True,
     )
     results: list[dict[str, Any]] = []
     for item in candidates[:32]:
         desc = ""
+        is_repost = False
         if item["jid"].isdigit():
             try:
                 det_url = f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{item['jid']}"
                 req = urllib.request.Request(det_url, headers=headers)
                 with urllib.request.urlopen(req, timeout=12) as resp:
                     dbody = resp.read().decode("utf-8", errors="ignore")
-                dm = re.search(r'show-more-less-html__markup[^>]*>(.*?)</div>', dbody, re.S)
-                if dm:
-                    desc = html.unescape(re.sub(r"<[^>]+>", " ", dm.group(1)))
-                    desc = re.sub(r"\s+", " ", desc).strip()
-                _time.sleep(0.2)
+                if not _linkedin_detail_is_fresh_non_repost(dbody, hours):
+                    is_repost = True
+                else:
+                    dm = re.search(r'show-more-less-html__markup[^>]*>(.*?)</div>', dbody, re.S)
+                    if dm:
+                        desc = html.unescape(re.sub(r"<[^>]+>", " ", dm.group(1)))
+                        desc = re.sub(r"\s+", " ", desc).strip()
+                _time.sleep(0.3)
             except Exception:
                 pass
+        if is_repost:
+            continue
         rec = make_job_record(
             source="linkedin",
             company=item["company"],
@@ -932,7 +1013,7 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
             location=item["location"],
             url=item["url"],
             published_at=item["published_at"],
-            desc=desc or f"{item['title']} at {item['company']} ({item['location']}). Listed on LinkedIn in the last 24 hours.",
+            desc=desc or f"{item['title']} at {item['company']} ({item['location']}). Newly posted on LinkedIn in the last 24 hours.",
         )
         if rec:
             results.append(rec)
@@ -940,10 +1021,16 @@ def fetch_linkedin_24h(hours: int = 24) -> list[dict[str, Any]]:
     return results
 
 
-def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only_new: bool = False) -> dict[str, Any]:
+def fetch_all_live_jobs(
+    hours: int = 24,
+    seen_urls: set[str] | None = None,
+    only_new: bool = False,
+    seen_role_keys: set[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
     now = dt.datetime.now(dt.timezone.utc)
     cutoff = now - dt.timedelta(hours=hours)
     seen_set = seen_urls or set()
+    seen_roles = seen_role_keys or set()
 
     # Keep concurrency low (2 workers on 512MB Render Free, 5 locally) so peak RAM stays tiny
     workers = 2 if (os.environ.get("RENDER") or os.environ.get("PORT")) else 5
@@ -973,6 +1060,7 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
 
     deduped: list[dict[str, Any]] = []
     batch_seen: set[str] = set()
+    batch_role_keys: set[tuple[str, str]] = set()
     by_source: dict[str, int] = {}
     # Order candidates: Christian Organizations FIRST, May 2027 Grad / Associate SECOND, Mid-Level THIRD, Senior edge LAST!
     def _priority_key(j: dict[str, Any]) -> tuple[int, int, int, str]:
@@ -984,9 +1072,14 @@ def fetch_all_live_jobs(hours: int = 24, seen_urls: set[str] | None = None, only
         norm = normalize_url(job.get("url", ""))
         if not norm or norm in batch_seen:
             continue
+        rkey = canonical_role_key(job.get("company", ""), job.get("title", ""))
+        if rkey[0] and rkey[1] and rkey in batch_role_keys:
+            continue
         batch_seen.add(norm)
+        if rkey[0] and rkey[1]:
+            batch_role_keys.add(rkey)
         job["normalized_url"] = norm
-        job["already_seen"] = norm in seen_set
+        job["already_seen"] = (norm in seen_set) or (bool(rkey[0] and rkey[1]) and rkey in seen_roles)
         if only_new and job["already_seen"]:
             continue
         by_source[job["source"]] = by_source.get(job["source"], 0) + 1

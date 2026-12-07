@@ -18,7 +18,8 @@ candidate:
 search_criteria:
   freshness_window_hours: 24
   strict_24h_only: true
-  freshness_note: "STRICT 24-hour policy across ALL sources (Greenhouse, Ashby, Lever, Workday, SmartRecruiters, BambooHR, SimplifyJobs, LinkedIn, Handshake — including faith-based orgs). NEVER expand to 48h, 7d, or 30d; reject undated or stale postings."
+  exclude_reposted_jobs: true
+  freshness_note: "STRICT 24-hour BRAND-NEW jobs only across ALL sources — exclude LinkedIn reposts (explicit Reposted labels, stale detail timestamps, older LinkedIn job_id cohorts, and cross-run company+title reposts). NEVER expand to 48h, 7d, or 30d."
   locations:
     - "United States (Anywhere — Remote, Hybrid, or Onsite)"
   preferred_local_regions:

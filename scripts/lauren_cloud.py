@@ -53,7 +53,7 @@ from ats_audit import (  # noqa: E402
     load_candidate_bank,
     sanitize_no_dashes,
 )
-from ats_sources import CHRISTIAN_ORG_REGEX, fetch_all_live_jobs, is_grad_or_early_career, is_senior_edge_title, make_job_record, normalize_url, parse_iso_dt  # noqa: E402
+from ats_sources import CHRISTIAN_ORG_REGEX, canonical_role_key, fetch_all_live_jobs, is_grad_or_early_career, is_senior_edge_title, make_job_record, normalize_url, parse_iso_dt  # noqa: E402
 from drive_and_tracker import upsert_tracker_jobs  # noqa: E402
 from jobagent import (  # noqa: E402
     HISTORY_FILE,
@@ -473,15 +473,14 @@ Return ONLY a valid JSON object matching this exact schema:
     }
 
 
-def _fetch_sheet_seen_urls() -> set[str]:
+def _fetch_sheet_seen_data() -> tuple[set[str], set[tuple[str, str]]]:
     """
-    Pull previously logged job URLs from the Live Google Sheet (`Applications!P2:P2000`).
-    Render's local disk resets across container restarts/redeploys, so reading the Sheet
-    keeps cloud deduplication 100% persistent!
+    Pull previously logged job URLs AND normalized (company, title) keys from the Live Google Sheet
+    (`Applications!D2:P2000`) so reposted jobs with new LinkedIn Job IDs or new URLs are ALSO excluded!
     """
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if not sa_raw:
-        return set()
+        return set(), set()
     try:
         from google.oauth2 import service_account
         from googleapiclient.discovery import build
@@ -494,18 +493,25 @@ def _fetch_sheet_seen_urls() -> set[str]:
         sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
         resp = sheets.spreadsheets().values().get(
             spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
-            range="Applications!P2:P2000",
+            range="Applications!D2:P2000",
         ).execute()
         urls: set[str] = set()
+        role_keys: set[tuple[str, str]] = set()
         for row in resp.get("values", []):
-            if row and str(row[0]).strip():
-                norm = normalize_url(str(row[0]).strip())
+            comp = str(row[0]).strip() if len(row) > 0 else ""
+            title = str(row[1]).strip() if len(row) > 1 else ""
+            if comp and title:
+                rkey = canonical_role_key(comp, title)
+                if rkey[0] and rkey[1]:
+                    role_keys.add(rkey)
+            if len(row) > 12 and str(row[12]).strip():
+                norm = normalize_url(str(row[12]).strip())
                 if norm:
                     urls.add(norm)
-        return urls
+        return urls, role_keys
     except Exception as exc:
-        _log(f"Sheet seen-URL check skipped: {str(exc)[:120]}")
-        return set()
+        _log(f"Sheet seen-URL/role check skipped: {str(exc)[:120]}")
+        return set(), set()
 
 
 def _upload_pdfs_to_github_branch(date_str: str, jobs: list[dict[str, Any]]) -> tuple[int, str, str]:
@@ -925,8 +931,13 @@ def _is_within_hours(posted_text: str, published_at: str, max_hours: int) -> boo
     return False
 
 
-def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[str]) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Filter jobs imported from logged-in Handshake through Lauren's exact 24h, dedupe, grad, and visa filters."""
+def _filter_imported_jobs(
+    import_path: Path,
+    default_hours: int,
+    seen_urls: set[str],
+    seen_role_keys: set[tuple[str, str]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Filter jobs imported from logged-in Handshake through Lauren's exact 24h, anti-repost dedupe, grad, and visa filters."""
     raw = json.loads(import_path.read_text(encoding="utf-8"))
     items = raw.get("jobs") if isinstance(raw, dict) else raw
     if not isinstance(items, list):
@@ -938,6 +949,8 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
     filtered: list[dict[str, Any]] = []
     batch_seen: set[str] = set()
+    batch_roles: set[tuple[str, str]] = set()
+    prior_roles = seen_role_keys or set()
     stats = {"received": len(items), "skipped_old": 0, "skipped_seen": 0, "skipped_filter": 0, "kept": 0}
 
     for item in items:
@@ -956,7 +969,8 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
             stats["skipped_filter"] += 1
             continue
         norm = normalize_url(url)
-        if not norm or norm in batch_seen or norm in seen_urls:
+        rkey = canonical_role_key(company, title)
+        if not norm or norm in batch_seen or norm in seen_urls or (rkey[0] and rkey[1] and (rkey in batch_roles or rkey in prior_roles)):
             stats["skipped_seen"] += 1
             continue
         if not single_job and not _is_within_hours(posted_text, published_at, max_hours):
@@ -1012,6 +1026,8 @@ def _filter_imported_jobs(import_path: Path, default_hours: int, seen_urls: set[
         rec["normalized_url"] = norm
         rec["already_seen"] = False
         batch_seen.add(norm)
+        if rkey[0] and rkey[1]:
+            batch_roles.add(rkey)
         filtered.append(rec)
         stats["kept"] += 1
 
@@ -1029,13 +1045,20 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
     import_path = Path(import_file_raw) if import_file_raw else None
 
     try:
-        # 1. Searching (merge local seen_jobs.json + Live Google Sheet URLs so Render restarts never repeat roles!)
+        # 1. Searching (merge local seen_jobs.json + Live Google Sheet URLs & (company,title) keys to block reposts!)
         seen_store = load_seen()
         seen_urls = set(seen_store.get("seen", {}).keys())
-        sheet_seen = _fetch_sheet_seen_urls()
-        if sheet_seen:
-            seen_urls |= sheet_seen
-            _log(f"[1/6] Loaded {len(sheet_seen)} previously tracked URLs from Live Google Sheet")
+        seen_role_keys: set[tuple[str, str]] = set()
+        for entry in (seen_store.get("seen") or {}).values():
+            if isinstance(entry, dict):
+                rk = canonical_role_key(entry.get("company", ""), entry.get("title", ""))
+                if rk[0] and rk[1]:
+                    seen_role_keys.add(rk)
+        sheet_seen_urls, sheet_seen_roles = _fetch_sheet_seen_data()
+        if sheet_seen_urls or sheet_seen_roles:
+            seen_urls |= sheet_seen_urls
+            seen_role_keys |= sheet_seen_roles
+            _log(f"[1/6] Loaded {len(sheet_seen_urls)} URLs + {len(sheet_seen_roles)} unique (company, role) keys from Live Sheet")
 
         fetched: dict[str, Any] = {}
         if import_path and import_path.exists():
@@ -1046,7 +1069,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
                 progress=0.18,
                 log_entry="Filtering imported Handshake jobs",
             )
-            candidates, imp_stats = _filter_imported_jobs(import_path, hours, seen_urls)
+            candidates, imp_stats = _filter_imported_jobs(import_path, hours, seen_urls, seen_role_keys)
             _log(f"[1/6] Handshake import filter stats: {imp_stats}")
             if not candidates:
                 msg = (
@@ -1061,11 +1084,11 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
             _log(f"[1/6] Starting live cloud search (hours={hours}, date={date_str})")
             emit_lauren_state(
                 "searching",
-                "Checking today's new US and North Carolina openings...",
+                "Checking today's brand-new US and North Carolina openings (excluding reposts)...",
                 progress=0.12,
-                log_entry="Started 24h US and NC job scan",
+                log_entry="Started strict 24h non-repost US and NC job scan",
             )
-            fetched = fetch_all_live_jobs(hours=hours, seen_urls=seen_urls, only_new=True)
+            fetched = fetch_all_live_jobs(hours=hours, seen_urls=seen_urls, only_new=True, seen_role_keys=seen_role_keys)
             candidates = fetched["jobs"]
             gc.collect()
             _log(f"[1/6] Found {len(candidates)} unseen live jobs | by_source={fetched.get('by_source')}")

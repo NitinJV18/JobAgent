@@ -901,7 +901,7 @@ function renderDrawer() {
 
         <div class="action-links" style="margin-top:-6px;">
           <button id="lauren-handshake-hunt-btn" class="mini-link primary" style="justify-content:center;padding:7px 9px;cursor:pointer;">🤖 Auto-Hunt Handshake</button>
-          <a class="mini-link pdf" style="justify-content:center;padding:7px 9px;" href="https://www.linkedin.com/jobs/search/?keywords=Associate%20Product%20Manager%20OR%20Product%20Manager%20Graduate&location=United%20States&f_TPR=r86400&f_E=2%2C3" target="_blank" rel="noreferrer">💼 LinkedIn 24h Grad ↗</a>
+          <a class="mini-link pdf" style="justify-content:center;padding:7px 9px;" href="https://www.linkedin.com/jobs/search/?keywords=Associate%20Product%20Manager%20OR%20Product%20Manager%20Graduate&location=United%20States&f_TPR=r86400&f_E=2%2C3&sortBy=DD" target="_blank" rel="noreferrer">💼 LinkedIn 24h Grad ↗</a>
         </div>
 
         <div class="drawer-tabs">

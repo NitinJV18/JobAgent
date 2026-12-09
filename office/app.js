@@ -69,6 +69,15 @@ let lofiCtx = null;
 let lofiTimer = null;
 let lofiMaster = null;
 let lofiNoiseSrc = null;
+let ambientMode = 0; // 0=off, 1=rain, 2=hearth, 3=rain+hearth
+let ambientCtx = null;
+let ambientMaster = null;
+let ambientNodes = [];
+let ambientCrackleTimer = null;
+let moodMode = 'auto'; // 'auto' | 'morning' | 'sunset' | 'night'
+let loftAnalytics = null;
+let funnelModalOpen = false;
+let confettiRunning = false;
 let toastTimer = null;
 let localBridgeAvailable = false;
 let bridgeMode = 'static';
@@ -255,14 +264,517 @@ function getAutoEasternMood() {
   }
 }
 
+function updateRaleighClockAndAutoMood() {
+  const el = document.getElementById('raleigh-clock-el');
+  const autoMood = getAutoEasternMood();
+  if (el) {
+    try {
+      const timeStr = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'America/New_York',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      }).format(new Date());
+      const icon = autoMood === 'morning' ? '🌤️' : autoMood === 'sunset' ? '🌅' : '🌙';
+      el.textContent = `${icon} Raleigh ${timeStr}`;
+    } catch {
+      el.textContent = '🌤️ Raleigh ET';
+    }
+  }
+  if (moodMode === 'auto') {
+    applyMood('auto', false);
+  }
+}
+
 function applyMood(moodKey, withChime = false) {
-  const m = ['morning', 'sunset', 'night'].includes(moodKey) ? moodKey : 'morning';
+  const isAuto = moodKey === 'auto';
+  moodMode = isAuto ? 'auto' : ['morning', 'sunset', 'night'].includes(moodKey) ? moodKey : 'morning';
+  const effective = isAuto ? getAutoEasternMood() : moodMode;
   document.querySelectorAll('[data-mood]').forEach((b) => {
-    b.classList.toggle('active', b.dataset.mood === m);
+    b.classList.toggle('active', b.dataset.mood === moodMode);
   });
-  document.body.classList.toggle('theme-night', m === 'night');
-  sceneCtrl.setMood(m);
-  if (withChime) playSoftChime(m === 'night' ? 440 : 587.33);
+  document.body.classList.toggle('theme-night', effective === 'night');
+  sceneCtrl.setMood(effective);
+  if (withChime) playSoftChime(effective === 'night' ? 440 : 587.33);
+}
+
+// Cozy Procedural Ambient Soundscapes (100% Web Audio API: Gentle Rain on Loft Windows + Fireplace Hearth)
+function stopAmbientAudio() {
+  clearInterval(ambientCrackleTimer);
+  ambientCrackleTimer = null;
+  ambientNodes.forEach((n) => {
+    try {
+      if (typeof n.stop === 'function') n.stop();
+      if (typeof n.disconnect === 'function') n.disconnect();
+    } catch {}
+  });
+  ambientNodes = [];
+  try {
+    if (ambientMaster && ambientCtx) {
+      ambientMaster.gain.cancelScheduledValues(ambientCtx.currentTime);
+      ambientMaster.gain.linearRampToValueAtTime(0.0001, ambientCtx.currentTime + 0.25);
+    }
+  } catch {}
+}
+
+function startAmbientAudio(mode) {
+  stopAmbientAudio();
+  if (!mode) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!ambientCtx) ambientCtx = new AudioCtx();
+    if (ambientCtx.state === 'suspended') ambientCtx.resume();
+
+    ambientMaster = ambientCtx.createGain();
+    ambientMaster.gain.setValueAtTime(0.001, ambientCtx.currentTime);
+    ambientMaster.gain.linearRampToValueAtTime(0.16, ambientCtx.currentTime + 1.0);
+    ambientMaster.connect(ambientCtx.destination);
+
+    // 1. Soft Pink-Noise Rain Layer (mode 1 = Rain, mode 3 = Mix)
+    if (mode === 1 || mode === 3) {
+      const len = ambientCtx.sampleRate * 3;
+      const buf = ambientCtx.createBuffer(1, len, ambientCtx.sampleRate);
+      const out = buf.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + w * 0.0555179;
+        b1 = 0.99332 * b1 + w * 0.0750759;
+        b2 = 0.96900 * b2 + w * 0.1538520;
+        b3 = 0.86650 * b3 + w * 0.3104856;
+        b4 = 0.55000 * b4 + w * 0.5329522;
+        b5 = -0.7616 * b5 - w * 0.0168980;
+        out[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.045;
+        b6 = w * 0.115926;
+      }
+      const src = ambientCtx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const bp = ambientCtx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1050;
+      bp.Q.value = 0.55;
+      const g = ambientCtx.createGain();
+      g.gain.value = mode === 3 ? 0.55 : 0.8;
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(ambientMaster);
+      src.start();
+      ambientNodes.push(src, bp, g);
+    }
+
+    // 2. Warm Fireplace Hearth Layer (mode 2 = Hearth, mode 3 = Mix)
+    if (mode === 2 || mode === 3) {
+      const len = ambientCtx.sampleRate * 3;
+      const buf = ambientCtx.createBuffer(1, len, ambientCtx.sampleRate);
+      const out = buf.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < len; i++) {
+        const w = Math.random() * 2 - 1;
+        last = (last + 0.025 * w) / 1.025;
+        out[i] = last * 2.2;
+      }
+      const src = ambientCtx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const lp = ambientCtx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 260;
+      const g = ambientCtx.createGain();
+      g.gain.value = mode === 3 ? 0.65 : 0.85;
+      src.connect(lp);
+      lp.connect(g);
+      g.connect(ambientMaster);
+      src.start();
+      ambientNodes.push(src, lp, g);
+
+      // Gentle occasional ember crackle pops
+      ambientCrackleTimer = setInterval(() => {
+        if (!ambientCtx || !ambientMaster || (ambientMode !== 2 && ambientMode !== 3)) return;
+        if (Math.random() > 0.55) return;
+        const popLen = Math.floor(ambientCtx.sampleRate * 0.025);
+        const popBuf = ambientCtx.createBuffer(1, popLen, ambientCtx.sampleRate);
+        const pd = popBuf.getChannelData(0);
+        for (let i = 0; i < popLen; i++) {
+          pd[i] = (Math.random() * 2 - 1) * Math.exp(-i / (popLen * 0.22));
+        }
+        const ps = ambientCtx.createBufferSource();
+        ps.buffer = popBuf;
+        const hp = ambientCtx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 1800 + Math.random() * 1400;
+        const pg = ambientCtx.createGain();
+        pg.gain.value = 0.08 + Math.random() * 0.14;
+        ps.connect(hp);
+        hp.connect(pg);
+        pg.connect(ambientMaster);
+        ps.start();
+      }, 320);
+    }
+  } catch {
+    // AudioContext blocked until gesture
+  }
+}
+
+function cycleAmbientMode() {
+  ambientMode = (ambientMode + 1) % 4;
+  const btn = document.getElementById('ambient-btn');
+  const labels = [
+    { icon: '🌧️', text: 'Cozy', toast: '🔇 Ambient rain & fireplace off.' },
+    { icon: '🌧️', text: 'Rain', toast: '🌧️ Gentle Raleigh rain on the loft windows.' },
+    { icon: '🔥', text: 'Hearth', toast: '🔥 Warm crackling fireplace hearth playing.' },
+    { icon: '✨', text: 'Rain+Fire', toast: '✨ Cozy rain + fireplace mix playing!' },
+  ];
+  const cfg = labels[ambientMode];
+  if (btn) {
+    btn.innerHTML = `${cfg.icon}<span>${cfg.text}</span>`;
+    btn.classList.toggle('active', ambientMode > 0);
+  }
+  startAmbientAudio(ambientMode);
+  showToast(cfg.toast, 2500);
+}
+
+// Celebratory Fanfare + 60fps Confetti Burst for New Interviews / Offers!
+function playCelebrationFanfare() {
+  if (!soundOn) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx();
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1174.66]; // C5-E5-G5-C6-D6
+    notes.forEach((f, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      const t = ctx.currentTime + idx * 0.085;
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.09, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 0.45);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.48);
+    });
+  } catch {}
+}
+
+function triggerConfettiCelebration(headlineMsg = '') {
+  playCelebrationFanfare();
+  if (headlineMsg) showToast(headlineMsg, 7000);
+  const canvas = document.getElementById('confetti-canvas');
+  if (!canvas || confettiRunning) return;
+  confettiRunning = true;
+  const ctx = canvas.getContext('2d');
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = window.innerWidth * dpr;
+  canvas.height = window.innerHeight * dpr;
+  ctx.scale(dpr, dpr);
+
+  const colors = ['#10b981', '#f59e0b', '#ec4899', '#6366f1', '#38bdf8', '#a855f7', '#fbbf24'];
+  const pieces = Array.from({ length: 130 }, () => ({
+    x: window.innerWidth * (0.15 + Math.random() * 0.7),
+    y: -15 - Math.random() * 140,
+    vx: (Math.random() - 0.5) * 6.5,
+    vy: 2.8 + Math.random() * 4.5,
+    w: 7 + Math.random() * 6,
+    h: 4 + Math.random() * 5,
+    rot: Math.random() * Math.PI * 2,
+    vrot: (Math.random() - 0.5) * 0.24,
+    color: colors[Math.floor(Math.random() * colors.length)],
+  }));
+
+  const startMs = performance.now();
+  function frame(now) {
+    const elapsed = now - startMs;
+    ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+    let alive = 0;
+    for (const p of pieces) {
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.085;
+      p.vx *= 0.992;
+      p.rot += p.vrot;
+      if (p.y < window.innerHeight + 30) alive++;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = elapsed > 2600 ? Math.max(0, 1 - (elapsed - 2600) / 1000) : 1;
+      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.restore();
+    }
+    if (alive > 0 && elapsed < 3700) {
+      requestAnimationFrame(frame);
+    } else {
+      ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+      confettiRunning = false;
+    }
+  }
+  requestAnimationFrame(frame);
+}
+
+function handleLivePipelineReactions(analytics) {
+  if (!analytics) return;
+  const key = 'loft_seen_outcomes_v1';
+  const celebEvents = Array.isArray(analytics.celebration_events) ? analytics.celebration_events : [];
+  const rejRows = Array.isArray(analytics.rejected_rows) ? analytics.rejected_rows : [];
+
+  let prev = null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw) prev = JSON.parse(raw);
+  } catch {}
+
+  const curCelebKeys = celebEvents.map((e) => `${e.row}:${String(e.status || '').toLowerCase()}`);
+  const curRejKeys = rejRows.map((r) => String(r.row));
+
+  // Save current baseline immediately
+  try {
+    localStorage.setItem(key, JSON.stringify({ celeb: curCelebKeys, rej: curRejKeys }));
+  } catch {}
+
+  if (!prev) {
+    // First visit on this browser: celebrate only if an active Offer exists right now!
+    const offer = celebEvents.find((e) => String(e.status || '').toLowerCase() === 'offer');
+    if (offer) {
+      triggerConfettiCelebration(`🎉 OFFER DETECTED at ${offer.company} (${offer.title})!!`);
+    }
+    return;
+  }
+
+  const prevCelebSet = new Set(prev.celeb || []);
+  const newCelebs = celebEvents.filter((e) => !prevCelebSet.has(`${e.row}:${String(e.status || '').toLowerCase()}`));
+  if (newCelebs.length > 0) {
+    const top = newCelebs[0];
+    celebrateHoldUntil = Date.now() + 20000;
+    lauren.state = 'celebrating';
+    lauren.thought_bubble = `🎉 HUGE NEWS! ${top.status} at ${top.company}!`;
+    toby.thought_bubble = `🙌 Let's go!! ${top.company} moved you to ${top.status}!`;
+    tobyLocalStateHoldUntil = Date.now() + 20000;
+    triggerConfettiCelebration(`🎉 ${top.status.toUpperCase()} UPDATE: ${top.company} — ${top.title}!`);
+    return;
+  }
+
+  const prevRejSet = new Set(prev.rej || []);
+  const newRejs = rejRows.filter((r) => !prevRejSet.has(String(r.row)));
+  if (newRejs.length > 0) {
+    const qCnt = toby.metrics?.queue_count ?? 0;
+    const names = newRejs.slice(0, 2).map((r) => r.company).join(', ');
+    showToast(
+      `📬 Inbox Sync marked ${newRejs.length} rejection${newRejs.length === 1 ? '' : 's'} (${names}) in red — ${qCnt} fresh roles ready in Toby!`,
+      5800,
+    );
+  }
+}
+
+function buildFallbackAnalytics() {
+  const all = lauren.all_jobs || [];
+  const counts = {
+    total: toby.metrics?.total_count ?? all.length,
+    to_apply: toby.metrics?.queue_count ?? 0,
+    applied_active: 0,
+    assessment: 0,
+    interview: 0,
+    offer: 0,
+    rejected: 0,
+    withdrawn: 0,
+    skipped: toby.metrics?.skipped_count ?? 0,
+    applied_total: toby.metrics?.submitted_total ?? 0,
+  };
+  const blank = (label) => ({ label, total: 0, applied: 0, active: 0, interviews: 0, rejected: 0 });
+  const by_category = { faith: blank('✝️ Faith'), nc: blank('📍 NC Local'), other: blank('🌐 Other') };
+  const by_seniority = { grad: blank('🎓 Grad / Assoc'), mid: blank('💼 Mid-Level'), senior: blank('⚡ Senior Edge') };
+  const ghosted_jobs = [];
+  let oldest_active_days = 0;
+  const nowMs = Date.now();
+
+  all.forEach((j) => {
+    const st = String(j.status || 'To Apply').toLowerCase();
+    const cat = j.is_christian_org ? 'faith' : j.nc_local ? 'nc' : 'other';
+    const tl = String(j.title || '').toLowerCase();
+    const sen = /\b(grad|2027|associate|apm|entry|early career|intern|trainee|rotational|ldp)\b/.test(tl)
+      ? 'grad'
+      : /\b(senior|sr\.|staff|principal|director|lead)\b/.test(tl)
+        ? 'senior'
+        : 'mid';
+    by_category[cat].total++;
+    by_seniority[sen].total++;
+    if (j.bucket === 'applied') {
+      by_category[cat].applied++;
+      by_seniority[sen].applied++;
+      if (st === 'rejected') {
+        counts.rejected++;
+        by_category[cat].rejected++;
+        by_seniority[sen].rejected++;
+      } else if (st === 'interview' || st === 'assessment' || st === 'offer') {
+        counts[st]++;
+        by_category[cat].interviews++;
+        by_seniority[sen].interviews++;
+      } else if (st === 'withdrawn') {
+        counts.withdrawn++;
+      } else {
+        counts.applied_active++;
+        by_category[cat].active++;
+        by_seniority[sen].active++;
+        const dm = `${j.last_email || ''} ${j.date_found || ''}`.match(/(20\d{2}-\d{2}-\d{2})/);
+        if (dm) {
+          const days = Math.max(0, Math.floor((nowMs - Date.parse(dm[1])) / 86400000));
+          oldest_active_days = Math.max(oldest_active_days, days);
+          if (days >= 14) {
+            ghosted_jobs.push({
+              row: j.row,
+              company: j.company,
+              title: j.title,
+              url: j.url,
+              days_waiting: days,
+              applied_date: dm[1],
+            });
+          }
+        }
+      }
+    }
+  });
+  ghosted_jobs.sort((a, b) => b.days_waiting - a.days_waiting);
+  return {
+    counts,
+    by_category,
+    by_seniority,
+    ghosted_jobs,
+    ghosted_count: ghosted_jobs.length,
+    oldest_active_days,
+    week_velocity: { added_7d: 0, applied_7d: 0, rejected_7d: 0 },
+  };
+}
+
+function renderFunnelModal() {
+  const backdrop = document.getElementById('funnel-modal-backdrop');
+  if (!backdrop) return;
+  if (!funnelModalOpen) {
+    backdrop.style.display = 'none';
+    return;
+  }
+  const data = loftAnalytics || buildFallbackAnalytics();
+  const c = data.counts || {};
+  const interviewsTotal = (c.assessment || 0) + (c.interview || 0) + (c.offer || 0);
+  const vel = data.week_velocity || {};
+  const ghosted = data.ghosted_jobs || [];
+
+  const renderGroupBars = (obj) =>
+    Object.values(obj || {})
+      .map((b) => {
+        const app = b.applied || 0;
+        const pctAct = app > 0 ? Math.round((b.active / app) * 100) : 0;
+        const pctInt = app > 0 ? Math.round((b.interviews / app) * 100) : 0;
+        const pctRej = app > 0 ? Math.max(0, 100 - pctAct - pctInt) : 0;
+        const rejRate = app > 0 ? `${Math.round((b.rejected / app) * 100)}% rej` : '0 applied';
+        return `
+          <div class="funnel-bar-row">
+            <div class="funnel-bar-label">
+              <span>${esc(b.label)} <span style="opacity:0.65;font-weight:700;">(${b.total} total)</span></span>
+              <span>${app} applied • ${b.interviews} int • ${b.rejected} rej (${rejRate})</span>
+            </div>
+            <div class="funnel-bar-track">
+              <div class="fseg-interview" style="width:${pctInt}%"></div>
+              <div class="fseg-active" style="width:${pctAct}%"></div>
+              <div class="fseg-rejected" style="width:${pctRej}%"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+  const ghostHtml =
+    ghosted.length > 0
+      ? ghosted
+          .map((g) => {
+            const liSearch = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${g.company} Recruiter OR Hiring Manager`)}`;
+            return `
+              <div class="ghosted-card">
+                <div style="min-width:0;">
+                  <div style="font-weight:900;font-size:12.5px;">${esc(g.company)} <span class="ghosted-days">👻 ${g.days_waiting}d waiting</span></div>
+                  <div style="font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(g.title)} • Applied ${esc(g.applied_date)}</div>
+                </div>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                  <a class="mini-link pdf" href="${esc(liSearch)}" target="_blank" rel="noreferrer">🤝 Recruiter ↗</a>
+                  ${g.url ? `<a class="mini-link" href="${esc(g.url)}" target="_blank" rel="noreferrer">Open ↗</a>` : ''}
+                </div>
+              </div>
+            `;
+          })
+          .join('')
+      : `<div style="font-size:12px;font-weight:700;color:var(--muted);padding:6px 2px;">
+           ✨ All <strong>${c.applied_active || 0}</strong> active applications are still under 14 days old!
+           ${data.oldest_active_days ? `Oldest active app is <strong>${data.oldest_active_days} day${data.oldest_active_days === 1 ? '' : 's'}</strong> old — I'll automatically flag any role that hits 14+ days with no reply.` : ''}
+         </div>`;
+
+  backdrop.style.display = 'flex';
+  backdrop.innerHTML = `
+    <div class="funnel-modal" role="dialog" aria-label="Live Funnel Analytics">
+      <div class="funnel-head">
+        <div>
+          <div class="funnel-title">📊 Live Job Funnel &amp; Follow-Up Radar</div>
+          <div class="funnel-sub">
+            Synced live from Google Sheets • Last 7 days: +${vel.added_7d ?? 0} added, ${vel.applied_7d ?? 0} applied, ${vel.rejected_7d ?? 0} rejected
+          </div>
+        </div>
+        <button id="funnel-close-btn" class="close-btn" aria-label="Close">✕</button>
+      </div>
+
+      <div class="funnel-kpi-grid">
+        <div class="funnel-kpi"><div class="funnel-kpi-val">${c.total ?? 0}</div><div class="funnel-kpi-lbl">Tracked</div></div>
+        <div class="funnel-kpi k-blue"><div class="funnel-kpi-val">${c.to_apply ?? 0}</div><div class="funnel-kpi-lbl">To Apply</div></div>
+        <div class="funnel-kpi k-green"><div class="funnel-kpi-val">${c.applied_active ?? 0}</div><div class="funnel-kpi-lbl">Waiting</div></div>
+        <div class="funnel-kpi k-purple"><div class="funnel-kpi-val">${interviewsTotal}</div><div class="funnel-kpi-lbl">Int / Offer</div></div>
+        <div class="funnel-kpi k-red"><div class="funnel-kpi-val">${c.rejected ?? 0}</div><div class="funnel-kpi-lbl">Rejected</div></div>
+      </div>
+
+      <div class="funnel-split-grid">
+        <div class="funnel-section">
+          <div class="funnel-section-title"><span>🎯 By Category</span><span style="font-size:10px;opacity:0.65;">Purple=Int • Green=Active • Red=Rej</span></div>
+          ${renderGroupBars(data.by_category)}
+        </div>
+        <div class="funnel-section">
+          <div class="funnel-section-title"><span>🎓 By Seniority</span><span style="font-size:10px;opacity:0.65;">Grad vs Mid vs Senior</span></div>
+          ${renderGroupBars(data.by_seniority)}
+        </div>
+      </div>
+
+      <div class="funnel-section">
+        <div class="funnel-section-title">
+          <span>👻 Ghosted / 14+ Day Follow-Up Radar (${ghosted.length})</span>
+          <span style="font-size:10.5px;color:var(--muted);">Active apps with no reply for 14+ days</span>
+        </div>
+        <div class="ghosted-list">${ghostHtml}</div>
+      </div>
+
+      <div class="funnel-footer">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a class="mini-link primary" href="${esc(lauren.links?.tracker_sheet || FALLBACK_LAUREN.links.tracker_sheet)}" target="_blank" rel="noreferrer">📊 Open Live Sheet ↗</a>
+          <button id="funnel-refresh-btn" class="mini-link">🔄 Refresh Live</button>
+          <button id="funnel-confetti-btn" class="mini-link pdf">🎉 Test Interview Celebration</button>
+        </div>
+        <button id="funnel-done-btn" class="mini-link">Close</button>
+      </div>
+    </div>
+  `;
+
+  document.getElementById('funnel-close-btn')?.addEventListener('click', () => {
+    funnelModalOpen = false;
+    renderFunnelModal();
+  });
+  document.getElementById('funnel-done-btn')?.addEventListener('click', () => {
+    funnelModalOpen = false;
+    renderFunnelModal();
+  });
+  document.getElementById('funnel-refresh-btn')?.addEventListener('click', async () => {
+    await syncLoftFromSheet(true, true);
+    renderFunnelModal();
+  });
+  document.getElementById('funnel-confetti-btn')?.addEventListener('click', () => {
+    funnelModalOpen = false;
+    renderFunnelModal();
+    triggerConfettiCelebration('🎉 Celebration preview! This triggers automatically whenever Gmail Sync catches an Interview or Offer!');
+  });
 }
 
 function updateRunButtonUI(running, elapsedSec = 0) {
@@ -436,6 +948,14 @@ function updateHudLiveBadges() {
   if (tobyBtn) {
     tobyBtn.textContent = loftLiveSynced && qCount !== null && qCount !== undefined ? `👨‍💻 Toby (${qCount})` : '👨‍💻 Toby';
   }
+  const funnelBtn = document.getElementById('funnel-btn');
+  if (funnelBtn) {
+    const gCnt = loftAnalytics?.ghosted_count || 0;
+    funnelBtn.innerHTML =
+      gCnt > 0
+        ? `📊<span>Funnel</span><span class="funnel-badge-dot" title="${gCnt} roles waiting 14+ days">${gCnt}</span>`
+        : '📊<span>Funnel</span>';
+  }
 }
 
 function applyUnifiedLoftSnapshot(snap) {
@@ -494,6 +1014,11 @@ function applyUnifiedLoftSnapshot(snap) {
     }
   }
 
+  if (snap.analytics) {
+    loftAnalytics = snap.analytics;
+    handleLivePipelineReactions(snap.analytics);
+  }
+
   updateHudLiveBadges();
   syncThoughtBubble();
   syncTobyThoughtBubble();
@@ -501,6 +1026,7 @@ function applyUnifiedLoftSnapshot(snap) {
   const activeEl = document.activeElement;
   const typingInDrawer = activeEl && activeEl.classList?.contains('drawer-search');
   if (selectedDrawer && !typingInDrawer) renderDrawer();
+  if (funnelModalOpen) renderFunnelModal();
   return true;
 }
 
@@ -1449,6 +1975,23 @@ document.getElementById('lofi-btn')?.addEventListener('click', () => {
   toggleLofiMusic();
 });
 
+document.getElementById('ambient-btn')?.addEventListener('click', () => {
+  cycleAmbientMode();
+});
+
+document.getElementById('funnel-btn')?.addEventListener('click', () => {
+  funnelModalOpen = !funnelModalOpen;
+  renderFunnelModal();
+  playSoftChime(659.25);
+});
+
+document.getElementById('funnel-modal-backdrop')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) {
+    funnelModalOpen = false;
+    renderFunnelModal();
+  }
+});
+
 document.getElementById('sound-btn').addEventListener('click', (e) => {
   soundOn = !soundOn;
   e.currentTarget.textContent = soundOn ? '🔊' : '🔇';
@@ -1547,7 +2090,9 @@ async function pollTelemetry() {
   }
 }
 
-applyMood(getAutoEasternMood(), false);
+applyMood('auto', false);
+updateRaleighClockAndAutoMood();
+setInterval(updateRaleighClockAndAutoMood, 30000);
 updateCountdown();
 setInterval(updateCountdown, 1000);
 updateHudLiveBadges();

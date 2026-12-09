@@ -45,8 +45,73 @@
   let missingIdx = 0;
   let bannerMinimized = false;
   let runInFlight = false;
+  let cachedResumeFile = null;
+  let cachedClFile = null;
+  let workdayAutoContinue = true;
+  let workdayWatcherStarted = false;
+  let lastWorkdayStepKey = '';
+  const filledWorkdaySteps = new Set();
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function isWorkdaySite() {
+    if (/\.myworkdayjobs\.com$|\.myworkday\.com$/i.test(window.location.hostname)) return true;
+    return Boolean(
+      document.querySelector('[data-automation-id="progressBar"], [data-automation-id="bottom-navigation-next-button"]'),
+    );
+  }
+
+  function detectWorkdayStep() {
+    if (!isWorkdaySite()) return null;
+    const activeEl =
+      document.querySelector('[data-automation-id="progressBarActiveStep"]') ||
+      document.querySelector('[aria-current="step"]');
+    const headingEl =
+      document.querySelector('[data-automation-id="applyFlowPage"] h2') ||
+      document.querySelector('main h2') ||
+      document.querySelector('h2');
+    const title = ((activeEl?.innerText || headingEl?.innerText || '').replace(/\s+/g, ' ').trim()).slice(0, 60);
+    const allSteps = Array.from(
+      document.querySelectorAll('[data-automation-id="progressBar"] [role="listitem"], [data-automation-id="progressBar"] li'),
+    );
+    let stepNum = 0;
+    const totalSteps = allSteps.length;
+    if (totalSteps > 0 && activeEl) {
+      const idx = allSteps.findIndex((li) => li === activeEl || li.contains(activeEl));
+      if (idx >= 0) stepNum = idx + 1;
+    }
+    if (!title) return null;
+    return {
+      title,
+      stepNum,
+      totalSteps,
+      isReview: /\breview\b/i.test(title),
+      key: `${title.toLowerCase()}::${window.location.pathname}`,
+      label: stepNum && totalSteps ? `Step ${stepNum}/${totalSteps}: ${title}` : title,
+    };
+  }
+
+  function attachCachedPdfsToVisibleFileInputs() {
+    let attachedRes = false;
+    let attachedCl = false;
+    const fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
+    fileInputs.forEach((fi, idx) => {
+      if (fi.dataset.tobyPdfAttached === '1') return;
+      const h = getRichLabel(fi).toLowerCase();
+      if ((/cover|letter/.test(h) || (idx === 1 && attachedRes)) && cachedClFile && !attachedCl) {
+        if (attachFileToInput(fi, cachedClFile)) {
+          fi.dataset.tobyPdfAttached = '1';
+          attachedCl = true;
+        }
+      } else if ((/resume|cv|upload|document/.test(h) || idx === 0) && cachedResumeFile && !attachedRes) {
+        if (attachFileToInput(fi, cachedResumeFile)) {
+          fi.dataset.tobyPdfAttached = '1';
+          attachedRes = true;
+        }
+      }
+    });
+    return { attachedRes, attachedCl };
+  }
 
   function base64ToPdfFile(b64, filename) {
     const bin = atob(b64);
@@ -562,9 +627,11 @@
       return;
     }
 
+    const wdStep = detectWorkdayStep();
+    const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2 • Gemini Vision + Layout</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.3 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -577,7 +644,12 @@
       ${
         ready
           ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
-              <button id="toby-ai-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#fef08a;color:#713f12;font-weight:800;font-size:11.5px;cursor:pointer;">🧠 AI Fill Screen</button>
+              <button id="toby-ai-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#fef08a;color:#713f12;font-weight:800;font-size:11.5px;cursor:pointer;">🧠 ${wdStep ? 'Fill This Step' : 'AI Fill Screen'}</button>
+              ${
+                isWorkdaySite()
+                  ? `<button id="toby-wd-auto-btn" title="Auto-fill each Workday step after you click Save & Continue" style="border:1px solid rgba(255,255,255,0.35);border-radius:8px;padding:5px 9px;background:${workdayAutoContinue ? 'rgba(56,189,248,0.28)' : 'rgba(255,255,255,0.08)'};color:#e0f2fe;font-weight:800;font-size:11px;cursor:pointer;">⚡ Auto-Step: ${workdayAutoContinue ? 'ON' : 'OFF'}</button>`
+                  : ''
+              }
               ${
                 missingCount > 0
                   ? `<button id="toby-missing-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#f59e0b;color:#ffffff;font-weight:800;font-size:11.5px;cursor:pointer;">⬇ Missing (${missingCount})</button>`
@@ -595,6 +667,10 @@
       showBanner(text, job, ready, missingCount);
     });
     bar.querySelector('#toby-ai-btn')?.addEventListener('click', () => runAiScreenFill(job, true));
+    bar.querySelector('#toby-wd-auto-btn')?.addEventListener('click', () => {
+      workdayAutoContinue = !workdayAutoContinue;
+      showBanner(text, job, ready, missingCount);
+    });
     bar.querySelector('#toby-missing-btn')?.addEventListener('click', jumpToNextMissing);
     bar.querySelector('#toby-applied-btn')?.addEventListener('click', (e) => {
       const btn = e.currentTarget;
@@ -767,19 +843,21 @@
       const clFileName = resp?.coverLetterName || `Nitin_Vedanand_${roleStem}_CoverLetter.pdf`;
       const resumeFile = resp?.resumeB64 ? base64ToPdfFile(resp.resumeB64, resumeFileName) : null;
       const clFile = resp?.coverLetterB64 ? base64ToPdfFile(resp.coverLetterB64, clFileName) : null;
+      if (resumeFile) cachedResumeFile = resumeFile;
+      if (clFile) cachedClFile = clFile;
+
+      const initStep = detectWorkdayStep();
+      if (initStep) {
+        lastWorkdayStepKey = initStep.key;
+        filledWorkdaySteps.add(initStep.key);
+        if (initStep.isReview) {
+          showBanner('🎉 Final Workday Review step! Double-check everything, click Submit, then tap ✅ Mark Applied.', job, true, 0);
+          return;
+        }
+      }
 
       // 1. Attach Resume PDF & Cover Letter PDF
-      let attachedRes = false;
-      let attachedCl = false;
-      const fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
-      fileInputs.forEach((fi, idx) => {
-        const h = getRichLabel(fi).toLowerCase();
-        if ((/cover|letter/.test(h) || (idx === 1 && attachedRes)) && clFile && !attachedCl) {
-          if (attachFileToInput(fi, clFile)) attachedCl = true;
-        } else if ((/resume|cv/.test(h) || idx === 0) && resumeFile && !attachedRes) {
-          if (attachFileToInput(fi, resumeFile)) attachedRes = true;
-        }
-      });
+      const { attachedRes, attachedCl } = attachCachedPdfsToVisibleFileInputs();
 
       // Let Greenhouse / Ashby auto-parse resume if it wants to before AI inspects remaining fields
       if (attachedRes) await sleep(850);
@@ -825,6 +903,65 @@
     }
   });
 
+  // Multi-Page Workday Auto-Continue Watcher: detects when you click "Save and Continue"
+  // and automatically attaches PDFs + fills the next step (pausing safely on the final Review page!)
+  function startWorkdayStepWatcher() {
+    if (workdayWatcherStarted || !isWorkdaySite()) return;
+    workdayWatcherStarted = true;
+    let debounceTimer = null;
+
+    const inspectStepChange = () => {
+      if (!workdayAutoContinue || runInFlight) return;
+      const step = detectWorkdayStep();
+      if (!step || step.key === lastWorkdayStepKey) return;
+      lastWorkdayStepKey = step.key;
+      if (filledWorkdaySteps.has(step.key)) return;
+
+      if (step.isReview) {
+        filledWorkdaySteps.add(step.key);
+        showBanner('🎉 Final Workday Review step! Double-check your answers, click Submit, then tap ✅ Mark Applied.', currentJob, true, 0);
+        return;
+      }
+
+      const unfilled = collectUnfilledFields();
+      const fileInputs = document.querySelectorAll('input[type="file"]');
+      if (unfilled.length === 0 && fileInputs.length === 0) return;
+
+      filledWorkdaySteps.add(step.key);
+      (async () => {
+        showBanner(`⚡ Detected ${step.label} — Toby AI is auto-filling this step...`, currentJob, false);
+        const { attachedRes } = attachCachedPdfsToVisibleFileInputs();
+        if (attachedRes) await sleep(800);
+        await runAiScreenFill(currentJob, false);
+      })();
+    };
+
+    const obs = new MutationObserver(() => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(inspectStepChange, 950);
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+
+    document.addEventListener(
+      'click',
+      (ev) => {
+        const btn = ev.target?.closest?.('button, [role="button"]');
+        if (!btn) return;
+        const label = `${btn.innerText || ''} ${btn.getAttribute('data-automation-id') || ''}`;
+        if (/save\s+and\s+continue|bottom-navigation-next-button|^next$/i.test(label.trim())) {
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(inspectStepChange, 1400);
+        }
+      },
+      true,
+    );
+  }
+
   // Auto-run smoothly ~1.2s after ATS form renders
-  setTimeout(() => runTobyFill(false), 1200);
+  setTimeout(() => {
+    runTobyFill(false);
+    startWorkdayStepWatcher();
+  }, 1200);
 })();

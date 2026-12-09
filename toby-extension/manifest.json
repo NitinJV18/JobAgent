@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Toby AI — Cozy Agent Loft Application Copilot",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "AI-first application copilot: auto-attaches Lauren's tailored 1-page Resume & Cover Letter PDFs and uses Gemini Vision + Layout AI to fill every field accurately.",
   "permissions": ["storage", "tabs", "activeTab", "scripting"],
   "host_permissions": [
@@ -12,6 +12,7 @@
     "https://jobs.lever.co/*",
     "https://jobs.smartrecruiters.com/*",
     "https://*.myworkdayjobs.com/*",
+    "https://*.myworkday.com/*",
     "https://careers.datadoghq.com/*",
     "https://jobs.dropbox.com/*",
     "https://careers.toasttab.com/*",
@@ -57,6 +58,7 @@
         "https://jobs.lever.co/*",
         "https://jobs.smartrecruiters.com/*",
         "https://*.myworkdayjobs.com/*",
+        "https://*.myworkday.com/*",
         "https://careers.datadoghq.com/*",
         "https://jobs.dropbox.com/*",
         "https://careers.toasttab.com/*",

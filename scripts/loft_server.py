@@ -23,6 +23,7 @@ import functools
 import gc
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -56,7 +57,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from ats_audit import sanitize_no_dashes  # noqa: E402
-from ats_sources import CHRISTIAN_ORG_REGEX, normalize_url  # noqa: E402
+from ats_sources import CHRISTIAN_ORG_REGEX, is_grad_or_early_career, is_senior_edge_title, normalize_url  # noqa: E402
 from telemetry import emit_lauren_state, emit_toby_state  # noqa: E402
 from toby import _drive_id_from_url, _extract_url, load_apply_queue_with_stats  # noqa: E402
 
@@ -192,6 +193,155 @@ def _parse_ats_pct(raw_val: Any) -> int | None:
         return None
 
 
+def _extract_action_date(item: dict[str, Any]) -> dt.date | None:
+    """Extract the most accurate applied/status date (from Last Email note, falling back to Date Found)."""
+    for field in (item.get("last_email") or "", item.get("date_found") or ""):
+        m = re.search(r"(20\d{2}-\d{2}-\d{2})", str(field))
+        if m:
+            try:
+                return dt.date.fromisoformat(m.group(1))
+            except Exception:
+                pass
+    return None
+
+
+def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
+    today = dt.date.today()
+    counts = {
+        "total": len(all_jobs),
+        "to_apply": 0,
+        "applied_active": 0,
+        "assessment": 0,
+        "interview": 0,
+        "offer": 0,
+        "rejected": 0,
+        "withdrawn": 0,
+        "skipped": 0,
+        "applied_total": 0,
+    }
+
+    def _blank_bucket(label: str) -> dict[str, Any]:
+        return {"label": label, "total": 0, "applied": 0, "active": 0, "interviews": 0, "rejected": 0}
+
+    by_cat = {
+        "faith": _blank_bucket("✝️ Faith"),
+        "nc": _blank_bucket("📍 NC Local"),
+        "other": _blank_bucket("🌐 Other"),
+    }
+    by_sen = {
+        "grad": _blank_bucket("🎓 Grad / Assoc"),
+        "mid": _blank_bucket("💼 Mid-Level"),
+        "senior": _blank_bucket("⚡ Senior Edge"),
+    }
+    ghosted_jobs: list[dict[str, Any]] = []
+    celebration_events: list[dict[str, Any]] = []
+    rejected_rows: list[dict[str, Any]] = []
+    oldest_active_days = 0
+    approaching_ghosted = 0
+    applied_7d = 0
+    rejected_7d = 0
+    added_7d = 0
+
+    for j in all_jobs:
+        st_low = str(j.get("status") or "To Apply").strip().lower()
+        bucket = j.get("bucket") or "to_apply"
+        cat_key = "faith" if j.get("is_christian_org") else ("nc" if j.get("nc_local") else "other")
+        title = j.get("title") or ""
+        sen_key = "grad" if is_grad_or_early_career(title) else ("senior" if is_senior_edge_title(title) else "mid")
+
+        by_cat[cat_key]["total"] += 1
+        by_sen[sen_key]["total"] += 1
+
+        # Track weekly velocity
+        try:
+            df = dt.date.fromisoformat(str(j.get("date_found") or "")[:10])
+            if (today - df).days <= 7:
+                added_7d += 1
+        except Exception:
+            pass
+
+        act_dt = _extract_action_date(j)
+        days_since = (today - act_dt).days if act_dt else 0
+
+        if bucket == "skipped":
+            counts["skipped"] += 1
+            continue
+        if bucket == "to_apply":
+            counts["to_apply"] += 1
+            continue
+
+        # Applied bucket (active, assessment, interview, offer, rejected, withdrawn)
+        counts["applied_total"] += 1
+        by_cat[cat_key]["applied"] += 1
+        by_sen[sen_key]["applied"] += 1
+        if act_dt and days_since <= 7 and st_low != "rejected":
+            applied_7d += 1
+
+        if st_low == "rejected":
+            counts["rejected"] += 1
+            by_cat[cat_key]["rejected"] += 1
+            by_sen[sen_key]["rejected"] += 1
+            if act_dt and days_since <= 7:
+                rejected_7d += 1
+            rejected_rows.append({
+                "row": j["row"],
+                "company": j["company"],
+                "title": j["title"],
+                "last_email": j.get("last_email") or "",
+            })
+        elif st_low in ("assessment", "interview", "offer"):
+            counts[st_low] += 1
+            by_cat[cat_key]["interviews"] += 1
+            by_sen[sen_key]["interviews"] += 1
+            celebration_events.append({
+                "row": j["row"],
+                "company": j["company"],
+                "title": j["title"],
+                "status": j["status"],
+                "last_email": j.get("last_email") or "",
+                "url": j.get("url") or "",
+            })
+        elif st_low == "withdrawn":
+            counts["withdrawn"] += 1
+        else:
+            counts["applied_active"] += 1
+            by_cat[cat_key]["active"] += 1
+            by_sen[sen_key]["active"] += 1
+            if act_dt:
+                oldest_active_days = max(oldest_active_days, days_since)
+                if days_since >= 14:
+                    ghosted_jobs.append({
+                        "row": j["row"],
+                        "company": j["company"],
+                        "title": j["title"],
+                        "url": j.get("url") or "",
+                        "days_waiting": days_since,
+                        "applied_date": act_dt.isoformat(),
+                        "is_christian_org": bool(j.get("is_christian_org")),
+                        "nc_local": bool(j.get("nc_local")),
+                    })
+                elif days_since >= 10:
+                    approaching_ghosted += 1
+
+    ghosted_jobs.sort(key=lambda x: x["days_waiting"], reverse=True)
+    return {
+        "counts": counts,
+        "by_category": by_cat,
+        "by_seniority": by_sen,
+        "ghosted_jobs": ghosted_jobs[:25],
+        "ghosted_count": len(ghosted_jobs),
+        "approaching_ghosted_count": approaching_ghosted,
+        "oldest_active_days": oldest_active_days,
+        "celebration_events": celebration_events,
+        "rejected_rows": rejected_rows,
+        "week_velocity": {
+            "added_7d": added_7d,
+            "applied_7d": applied_7d,
+            "rejected_7d": rejected_7d,
+        },
+    }
+
+
 def _build_snapshot_from_rows(raw_rows: list[list[Any]], source: str) -> dict:
     all_jobs: list[dict[str, Any]] = []
     unticked_jobs: list[dict[str, Any]] = []
@@ -275,12 +425,14 @@ def _build_snapshot_from_rows(raw_rows: list[list[Any]], source: str) -> dict:
     bullseye = sum(1 for j in latest_jobs if "bullseye" in (j.get("tier") or "").lower())
     ats_vals = [j["ats_match_pct"] for j in latest_jobs if isinstance(j.get("ats_match_pct"), int)]
     avg_ats = round(sum(ats_vals) / len(ats_vals)) if ats_vals else 0
+    analytics = _compute_funnel_analytics(all_jobs)
 
     return {
         "ok": True,
         "source": source,
         "synced_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "server_rss_mb": _get_process_rss_mb(),
+        "analytics": analytics,
         "lauren": {
             "last_run_date": latest_date,
             "dates": dates,

@@ -21,6 +21,9 @@ const SYNCED_GMAIL_LABEL = "JobAgent-Synced";
 const PROCESSED_IDS_KEY = "JOBAGENT_PROCESSED_MSG_IDS_V2";
 const MAX_PROCESSED_IDS = 450;
 const RENDER_REFRESH_URL = "https://jobagent-inj9.onrender.com/api/loft/sync?refresh=1";
+const COZY_LOFT_URL = "https://nitinjv18.github.io/JobAgent/";
+const FAITH_ORG_RE = /life\.?church|youversion|come\s+and\s+see|pushpay|resi\b|subsplash|planning\s+center|logos|faithlife|gloo\b|hallow\b|bibleproject|compassion\s+international|world\s+vision|samaritan'?s?\s+purse|thrivent|ramsey\s+solutions|rightnow\s+media|international\s+justice\s+mission|habitat\s+for\s+humanity|adventhealth|chick-?fil-?a|cru\b|church|ministries|ministry|christian|gospel|bible|baptist|fellowship|faith/i;
+const NC_LOCAL_RE = /raleigh|durham|cary|chapel\s+hill|morrisville|apex|research\s+triangle|\brtp\b|charlotte|greensboro|winston-salem|asheville|wilmington|boone|north\s+carolina|,\s*nc\b/i;
 
 // Generic ATS / email domains that should NOT be treated as a company name
 const GENERIC_EMAIL_DOMAINS = {
@@ -44,13 +47,16 @@ const GENERIC_EMAIL_DOMAINS = {
 const PROTECTED_STATUSES = { "Offer": true, "Withdrawn": true };
 
 /**
- * Run this ONCE to install (or refresh) the automatic hourly Gmail -> Sheet sync trigger
- * and immediately run a 14-day catch-up scan.
+ * Run this ONCE to install (or refresh):
+ *   1) Hourly Gmail -> Sheet rejection / interview / assessment auto-sync trigger
+ *   2) Sunday 6:00 PM ET Weekly Strategy Recap email trigger
+ * and immediately run a 14-day catch-up inbox scan.
  */
 function installInboxAutoSync() {
   const existing = ScriptApp.getProjectTriggers();
   for (let i = 0; i < existing.length; i++) {
-    if (existing[i].getHandlerFunction() === "syncJobEmailsHourly") {
+    const fn = existing[i].getHandlerFunction();
+    if (fn === "syncJobEmailsHourly" || fn === "sendWeeklyJobRecapEmail") {
       ScriptApp.deleteTrigger(existing[i]);
     }
   }
@@ -60,8 +66,21 @@ function installInboxAutoSync() {
     .everyHours(1)
     .create();
 
-  Logger.log("Installed hourly Gmail -> Sheet rejection/interview auto-sync trigger (v2.0)!");
+  ScriptApp.newTrigger("sendWeeklyJobRecapEmail")
+    .timeBased()
+    .onWeekDay(ScriptApp.WeekDay.SUNDAY)
+    .atHour(18)
+    .create();
+
+  Logger.log("Installed hourly Gmail -> Sheet auto-sync + Sunday 6 PM ET Weekly Recap trigger (v2.1)!");
   syncJobEmailsToSheet(14, false);
+}
+
+/**
+ * Preview & immediately email yourself a Sunday Weekly Recap right now!
+ */
+function testWeeklyRecapNow() {
+  sendWeeklyJobRecapEmail();
 }
 
 /**
@@ -547,4 +566,197 @@ function _getOrCreateLabel(name) {
   let lbl = GmailApp.getUserLabelByName(name);
   if (!lbl) lbl = GmailApp.createLabel(name);
   return lbl;
+}
+
+// ===================================================================================================
+// SUNDAY EVENING WEEKLY STRATEGY RECAP EMAIL (runs automatically every Sunday ~6:00 PM ET)
+// ===================================================================================================
+
+function _extractHyperlinkUrl(formula, fallbackVal) {
+  const f = String(formula || "");
+  const m = f.match(/HYPERLINK\("([^"]+)"/i);
+  if (m) return m[1].replace(/""/g, '"');
+  const v = String(fallbackVal || "").trim();
+  return /^https?:\/\//i.test(v) ? v : "";
+}
+
+function _parseIsoDateSafe(val) {
+  if (!val) return null;
+  if (val instanceof Date && !isNaN(val.getTime())) return val;
+  const m = String(val).match(/(20\d{2}-\d{2}-\d{2})/);
+  if (!m) return null;
+  const parts = m[1].split("-");
+  return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+}
+
+function _escHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function sendWeeklyJobRecapEmail() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_TAB_NAME);
+  if (!sheet) return;
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return;
+
+  const range = sheet.getRange(2, 1, lastRow - 1, 16);
+  const values = range.getValues();
+  const formulas = range.getFormulas();
+  const now = new Date();
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  const stats = {
+    total: 0, toApply: 0, active: 0, interviews: 0, rejected: 0, skipped: 0,
+    added7d: 0, applied7d: 0, rejected7d: 0,
+  };
+  const cats = {
+    faith: { label: "✝️ Faith-Based", total: 0, applied: 0, interviews: 0, rejected: 0 },
+    nc: { label: "📍 North Carolina", total: 0, applied: 0, interviews: 0, rejected: 0 },
+    other: { label: "🌐 Other US", total: 0, applied: 0, interviews: 0, rejected: 0 },
+  };
+  const untouchedPriority = [];
+  const ghosted14d = [];
+
+  for (let i = 0; i < values.length; i++) {
+    const r = values[i];
+    const f = formulas[i];
+    const company = String(r[3] || "").trim();
+    const role = String(r[4] || "").trim();
+    if (!company && !role) continue;
+
+    stats.total++;
+    const appliedBool = r[0] === true || String(r[0]).toUpperCase() === "TRUE";
+    const status = String(r[1] || "To Apply").trim();
+    const stLow = status.toLowerCase();
+    const dateFound = _parseIsoDateSafe(r[2]);
+    const lastEmail = String(r[14] || "").trim();
+    const actionDate = _parseIsoDateSafe(lastEmail) || dateFound;
+    const daysSinceFound = dateFound ? Math.floor((now.getTime() - dateFound.getTime()) / dayMs) : 999;
+    const daysSinceAction = actionDate ? Math.floor((now.getTime() - actionDate.getTime()) / dayMs) : 0;
+
+    const fit = parseFloat(r[8]) || 0;
+    const loc = String(r[12] || "").trim();
+    const url = _extractHyperlinkUrl(f[5], r[15]) || String(r[15] || "").trim();
+    const resUrl = _extractHyperlinkUrl(f[6], r[6]);
+    const clUrl = _extractHyperlinkUrl(f[7], r[7]);
+
+    const isFaith = FAITH_ORG_RE.test(company) || FAITH_ORG_RE.test(role);
+    const isNc = !isFaith && NC_LOCAL_RE.test(loc);
+    const catKey = isFaith ? "faith" : isNc ? "nc" : "other";
+    cats[catKey].total++;
+
+    if (daysSinceFound <= 7) stats.added7d++;
+
+    const isSkipped = stLow === "skipped" || stLow === "not interested" || stLow === "passed";
+    if (isSkipped) {
+      stats.skipped++;
+      continue;
+    }
+
+    const isApplied = appliedBool || stLow === "applied" || stLow === "assessment" || stLow === "interview" || stLow === "offer" || stLow === "rejected" || stLow === "withdrawn";
+    if (!isApplied) {
+      stats.toApply++;
+      if (isFaith || isNc || fit >= 9.0) {
+        untouchedPriority.push({ company, role, fit, loc, url, resUrl, clUrl, isFaith, isNc });
+      }
+      continue;
+    }
+
+    cats[catKey].applied++;
+    if (stLow === "rejected") {
+      stats.rejected++;
+      cats[catKey].rejected++;
+      if (daysSinceAction <= 7) stats.rejected7d++;
+    } else if (stLow === "interview" || stLow === "assessment" || stLow === "offer") {
+      stats.interviews++;
+      cats[catKey].interviews++;
+    } else if (stLow !== "withdrawn") {
+      stats.active++;
+      if (daysSinceAction <= 7) stats.applied7d++;
+      if (daysSinceAction >= 14) {
+        ghosted14d.push({ company, role, url, daysWaiting: daysSinceAction });
+      }
+    }
+  }
+
+  untouchedPriority.sort(function (a, b) {
+    return (b.isFaith ? 1 : 0) - (a.isFaith ? 1 : 0) || (b.isNc ? 1 : 0) - (a.isNc ? 1 : 0) || b.fit - a.fit;
+  });
+  ghosted14d.sort(function (a, b) { return b.daysWaiting - a.daysWaiting; });
+
+  const weekDate = Utilities.formatDate(now, "America/New_York", "MMM d, yyyy");
+  const subject = "📊 JobAgent Weekly Recap (" + weekDate + "): " + stats.applied7d + " Applied, " + stats.toApply + " Queued";
+
+  const topRowsHtml = untouchedPriority.slice(0, 8).map(function (j) {
+    const tag = j.isFaith
+      ? '<span style="background:#f3e8ff;color:#6b21a8;padding:1px 6px;border-radius:8px;font-size:10px;font-weight:700;">✝️ Faith</span> '
+      : j.isNc
+        ? '<span style="background:#fee2e2;color:#b91c1c;padding:1px 6px;border-radius:8px;font-size:10px;font-weight:700;">📍 NC</span> '
+        : "";
+    const links = [
+      j.url ? '<a href="' + _escHtml(j.url) + '" style="color:#0f172a;font-weight:700;">Apply</a>' : "",
+      j.resUrl ? '<a href="' + _escHtml(j.resUrl) + '" style="color:#2563eb;font-weight:700;">Resume</a>' : "",
+      j.clUrl ? '<a href="' + _escHtml(j.clUrl) + '" style="color:#059669;font-weight:700;">Cover Letter</a>' : "",
+    ].filter(Boolean).join(" · ");
+    return '<tr><td style="padding:8px 6px;border-bottom:1px solid #e5e7eb;font-size:13px;">' +
+      tag + "<strong>" + _escHtml(j.company) + "</strong> — " + _escHtml(j.role) +
+      '<div style="font-size:11px;color:#64748b;">' + _escHtml(j.loc) + " • Fit " + j.fit.toFixed(1) + "/10</div>" +
+      '</td><td style="padding:8px 6px;border-bottom:1px solid #e5e7eb;font-size:12px;white-space:nowrap;">' + links + "</td></tr>";
+  }).join("");
+
+  const ghostHtml = ghosted14d.length
+    ? ghosted14d.slice(0, 8).map(function (g) {
+        const li = "https://www.linkedin.com/search/results/people/?keywords=" + encodeURIComponent(g.company + " Recruiter OR Hiring Manager");
+        return '<li style="margin-bottom:6px;font-size:13px;"><strong>' + _escHtml(g.company) + "</strong> — " + _escHtml(g.role) +
+          ' <span style="color:#b45309;font-weight:700;">(' + g.daysWaiting + 'd waiting)</span> · ' +
+          '<a href="' + li + '" style="color:#2563eb;font-weight:700;">Find Recruiter ↗</a></li>';
+      }).join("")
+    : '<p style="font-size:13px;color:#475569;margin:0;">All active applications are still under 14 days old — nothing ghosted yet!</p>';
+
+  const catHtml = Object.keys(cats).map(function (k) {
+    const c = cats[k];
+    return '<tr><td style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;font-weight:700;">' + c.label +
+      '</td><td style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;">' + c.total +
+      '</td><td style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;">' + c.applied +
+      '</td><td style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;color:#6d28d9;font-weight:700;">' + c.interviews +
+      '</td><td style="padding:6px;border-bottom:1px solid #f1f5f9;font-size:13px;color:#dc2626;">' + c.rejected + "</td></tr>";
+  }).join("");
+
+  const html =
+    '<div style="font-family:Segoe UI,Arial,sans-serif;max-width:640px;margin:0 auto;color:#0f172a;">' +
+    '<div style="background:linear-gradient(135deg,#0f172a,#312e81);color:#fff;padding:18px 20px;border-radius:14px 14px 0 0;">' +
+    '<h2 style="margin:0 0 4px 0;font-size:19px;">📊 Nitin\'s Sunday JobAgent Weekly Recap</h2>' +
+    '<div style="font-size:12.5px;opacity:0.85;">Week ending ' + weekDate + " • Live Google Sheet Snapshot</div></div>" +
+    '<div style="border:1px solid #e2e8f0;border-top:none;border-radius:0 0 14px 14px;padding:18px 20px;background:#ffffff;">' +
+    '<table style="width:100%;border-collapse:separate;border-spacing:6px;margin-bottom:16px;"><tr>' +
+    '<td style="background:#f8fafc;border-radius:10px;padding:10px;text-align:center;"><div style="font-size:20px;font-weight:800;color:#2563eb;">+' + stats.added7d + '</div><div style="font-size:11px;color:#64748b;">Found (7d)</div></td>' +
+    '<td style="background:#ecfdf5;border-radius:10px;padding:10px;text-align:center;"><div style="font-size:20px;font-weight:800;color:#059669;">' + stats.applied7d + '</div><div style="font-size:11px;color:#047857;">Applied (7d)</div></td>' +
+    '<td style="background:#f3e8ff;border-radius:10px;padding:10px;text-align:center;"><div style="font-size:20px;font-weight:800;color:#7c3aed;">' + stats.interviews + '</div><div style="font-size:11px;color:#6b21a8;">Int / Offer</div></td>' +
+    '<td style="background:#fef2f2;border-radius:10px;padding:10px;text-align:center;"><div style="font-size:20px;font-weight:800;color:#dc2626;">' + stats.rejected7d + '</div><div style="font-size:11px;color:#991b1b;">Rej (7d)</div></td>' +
+    '<td style="background:#eff6ff;border-radius:10px;padding:10px;text-align:center;"><div style="font-size:20px;font-weight:800;color:#1d4ed8;">' + stats.toApply + '</div><div style="font-size:11px;color:#1e40af;">In Queue</div></td>' +
+    "</tr></table>" +
+    '<h3 style="margin:14px 0 8px;font-size:14.5px;">🎯 Top Priority Untouched Roles Still in Queue</h3>' +
+    (topRowsHtml ? '<table style="width:100%;border-collapse:collapse;">' + topRowsHtml + "</table>" : '<p style="font-size:13px;color:#475569;">All top Faith & NC roles are applied!</p>') +
+    '<h3 style="margin:18px 0 8px;font-size:14.5px;">👻 14+ Day Follow-Up Radar (' + ghosted14d.length + ")</h3>" +
+    (ghosted14d.length ? '<ul style="padding-left:18px;margin:0;">' + ghostHtml + "</ul>" : ghostHtml) +
+    '<h3 style="margin:18px 0 8px;font-size:14.5px;">📈 Pipeline Breakdown (' + stats.total + " Total Tracked)</h3>" +
+    '<table style="width:100%;border-collapse:collapse;"><tr><th align="left" style="font-size:11px;color:#64748b;padding:4px 6px;">Category</th><th align="left" style="font-size:11px;color:#64748b;padding:4px 6px;">Total</th><th align="left" style="font-size:11px;color:#64748b;padding:4px 6px;">Applied</th><th align="left" style="font-size:11px;color:#64748b;padding:4px 6px;">Int/Offer</th><th align="left" style="font-size:11px;color:#64748b;padding:4px 6px;">Rejected</th></tr>' + catHtml + "</table>" +
+    '<div style="margin-top:20px;text-align:center;">' +
+    '<a href="' + COZY_LOFT_URL + '" style="display:inline-block;padding:10px 16px;background:#059669;color:#fff;text-decoration:none;border-radius:9px;font-weight:700;font-size:13px;margin:4px;">🏠 Open Cozy Agent Loft</a>' +
+    '<a href="' + ss.getUrl() + '" style="display:inline-block;padding:10px 16px;background:#0f172a;color:#fff;text-decoration:none;border-radius:9px;font-weight:700;font-size:13px;margin:4px;">📊 Open Live Sheet</a>' +
+    "</div></div></div>";
+
+  const recipient = Session.getActiveUser().getEmail() || "nitinjvedanand@gmail.com";
+  GmailApp.sendEmail(
+    recipient,
+    subject,
+    "Weekly Recap: +" + stats.added7d + " found, " + stats.applied7d + " applied this week, " + stats.toApply + " in queue, " + ghosted14d.length + " waiting 14+ days. Open Loft: " + COZY_LOFT_URL,
+    { htmlBody: html }
+  );
+  Logger.log("Sent Sunday Weekly Recap email to " + recipient + "!");
 }

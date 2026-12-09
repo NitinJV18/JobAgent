@@ -13,7 +13,7 @@
       href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css?v=20261204f" />
+    <link rel="stylesheet" href="./styles.css?v=20261209a" />
     <script type="importmap">
       {
         "imports": {
@@ -52,6 +52,7 @@
       </div>
 
       <div id="mochi-toast" class="mochi-toast" style="display: none"></div>
+      <canvas id="confetti-canvas" class="confetti-canvas"></canvas>
 
       <!-- Top HUD -->
       <header class="hud-top">
@@ -61,16 +62,18 @@
             <div class="brand-title">Nitin's Cozy Agent Loft</div>
             <div class="brand-sub">
               <button id="hud-sheet-pill" class="hud-sheet-pill" title="Click to open Toby's live Sheet queue">⏳ Syncing Sheet...</button>
+              <span id="raleigh-clock-el" class="hud-raleigh-clock" title="Live Raleigh, NC time (auto-syncs loft lighting)">🌤️ Raleigh --:--</span>
               <span id="countdown-el">⏱ 9 AM run: --</span>
             </div>
           </div>
         </div>
 
         <div class="controls-dock">
-          <div class="ctrl-group" title="Loft Lighting (Auto-synced to ET)">
-            <button class="ctrl-btn active" data-mood="morning" title="Morning">☀️<span>Morning</span></button>
-            <button class="ctrl-btn" data-mood="sunset" title="Sunset">🌅<span>Sunset</span></button>
-            <button class="ctrl-btn" data-mood="night" title="Night">🌙<span>Night</span></button>
+          <div class="ctrl-group" title="Loft Lighting (Auto-synced to Raleigh, NC)">
+            <button class="ctrl-btn active" data-mood="auto" title="Auto-sync to real Raleigh, NC time">🕒<span>Auto</span></button>
+            <button class="ctrl-btn" data-mood="morning" title="Morning">☀️<span>Day</span></button>
+            <button class="ctrl-btn" data-mood="sunset" title="Golden Sunset">🌅<span>Sunset</span></button>
+            <button class="ctrl-btn" data-mood="night" title="Cozy Night">🌙<span>Night</span></button>
           </div>
 
           <div class="ctrl-group" title="Camera Focus">
@@ -82,7 +85,9 @@
 
           <button id="pet-mochi-btn" class="ctrl-btn" title="Pet Mochi the Office Cat">🐱<span>Mochi</span></button>
           <button id="lofi-btn" class="ctrl-btn" title="Toggle Cozy Winter Lo-Fi Music">🎵<span>Lo-Fi</span></button>
+          <button id="ambient-btn" class="ctrl-btn" title="Cycle Cozy Ambient Sound (Rain / Fireplace / Mix)">🌧️<span>Cozy</span></button>
           <button id="sound-btn" class="ctrl-btn icon-only" title="Toggle Click Chimes">🔊</button>
+          <button id="funnel-btn" class="ctrl-btn funnel-cta" title="Live Funnel Analytics & 14d+ Follow-Up Radar">📊<span>Funnel</span></button>
           <button id="run-lauren-btn" class="ctrl-btn run-now" title="Run Lauren now & email digest">▶ Run Lauren</button>
           <button id="inspect-btn" class="ctrl-btn cta" title="Open Lauren's Jobs Panel">✨ Lauren</button>
           <button id="inspect-toby-btn" class="ctrl-btn toby-cta" title="Open Toby's Apply Queue">👨‍💻 Toby</button>
@@ -91,10 +96,13 @@
 
       <div class="hint-corner">❄️ Drag to orbit • Scroll to zoom • Click Lauren, Toby, Mochi, Tree, or Vinyl Player</div>
 
-      <!-- Slide-Over Drawer (Lauren / Future Agent Desks) -->
+      <!-- Slide-Over Drawer (Lauren / Toby / Desk #3) -->
       <aside id="drawer" class="drawer" style="display: none"></aside>
+
+      <!-- Live Funnel & Ghosted Follow-Up Modal -->
+      <div id="funnel-modal-backdrop" class="funnel-modal-backdrop" style="display: none"></div>
     </div>
 
-    <script type="module" src="./app.js?v=20261204g"></script>
+    <script type="module" src="./app.js?v=20261209a"></script>
   </body>
 </html>

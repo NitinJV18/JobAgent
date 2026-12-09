@@ -630,8 +630,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.3 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.4 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -644,6 +644,11 @@
       ${
         ready
           ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
+              ${
+                !job?.row
+                  ? `<button id="toby-tailor-btn" style="border:none;border-radius:8px;padding:5px 10px;background:linear-gradient(135deg,#ec4899,#8b5cf6);color:#ffffff;font-weight:800;font-size:11.5px;cursor:pointer;">✨ Tailor This Page</button>`
+                  : ''
+              }
               <button id="toby-ai-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#fef08a;color:#713f12;font-weight:800;font-size:11.5px;cursor:pointer;">🧠 ${wdStep ? 'Fill This Step' : 'AI Fill Screen'}</button>
               ${
                 isWorkdaySite()
@@ -667,6 +672,39 @@
       showBanner(text, job, ready, missingCount);
     });
     bar.querySelector('#toby-ai-btn')?.addEventListener('click', () => runAiScreenFill(job, true));
+    bar.querySelector('#toby-tailor-btn')?.addEventListener('click', async () => {
+      if (runInFlight) return;
+      runInFlight = true;
+      try {
+        showBanner('✨ Lauren is crafting a 100%-ATS Resume + human Cover Letter (~15s)...', currentJob, false);
+        const scraped = {
+          url: window.location.href,
+          page_title: document.title || '',
+          company: '',
+          title: (document.querySelector('h1, h2')?.innerText || '').trim().slice(0, 150),
+          location: '',
+          jd_text: extractPageJobContext(5800),
+        };
+        const resp = await new Promise((resolve) => {
+          chrome.runtime.sendMessage({ type: 'TOBY_TAILOR_THIS_PAGE', scraped }, resolve);
+        });
+        if (!resp?.ok || !resp.job) {
+          showBanner(`⚠️ ${resp?.error || 'Could not tailor this page right now.'}`, currentJob, true, findMissingRequiredNodes().length);
+          return;
+        }
+        currentJob = resp.job;
+        if (resp.resume_b64) cachedResumeFile = base64ToPdfFile(resp.resume_b64, resp.resume_name || 'Nitin_Vedanand_Resume.pdf');
+        if (resp.cover_letter_b64) cachedClFile = base64ToPdfFile(resp.cover_letter_b64, resp.cover_letter_name || 'Nitin_Vedanand_CoverLetter.pdf');
+        document.querySelectorAll('input[type="file"]').forEach((fi) => delete fi.dataset.tobyPdfAttached);
+        const { attachedRes, attachedCl } = attachCachedPdfsToVisibleFileInputs();
+        if (attachedRes) await sleep(800);
+        showBanner(`✅ Added Row ${resp.job.row} (ATS ${resp.job.ats_match_pct}%)! Filling form with tailored PDFs...`, currentJob, false);
+        runInFlight = false;
+        await runAiScreenFill(currentJob, true);
+      } finally {
+        runInFlight = false;
+      }
+    });
     bar.querySelector('#toby-wd-auto-btn')?.addEventListener('click', () => {
       workdayAutoContinue = !workdayAutoContinue;
       showBanner(text, job, ready, missingCount);
@@ -688,7 +726,7 @@
     });
   }
 
-  function extractPageJobContext() {
+  function extractPageJobContext(maxChars = 1900) {
     try {
       const selectors = [
         '.job-post-content',
@@ -707,15 +745,15 @@
         const clone = el.cloneNode(true);
         clone.querySelectorAll('form, script, style, nav, footer, #toby-ext-banner').forEach((n) => n.remove());
         const txt = (clone.innerText || '').replace(/\s+/g, ' ').trim();
-        if (txt.length >= 120) return txt.slice(0, 1900);
+        if (txt.length >= 120) return txt.slice(0, maxChars);
       }
       const h1 = (document.querySelector('h1, h2')?.innerText || '').trim();
       const paras = Array.from(document.querySelectorAll('p, li'))
         .filter((p) => !p.closest('form, nav, footer, #toby-ext-banner') && isVisible(p))
         .map((p) => (p.innerText || '').trim())
         .filter((t) => t.length >= 30 && t.length <= 500)
-        .slice(0, 12);
-      return [h1, ...paras].filter(Boolean).join(' ').replace(/\s+/g, ' ').slice(0, 1900);
+        .slice(0, 24);
+      return [h1, ...paras].filter(Boolean).join(' ').replace(/\s+/g, ' ').slice(0, maxChars);
     } catch {
       return '';
     }

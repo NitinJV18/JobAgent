@@ -1176,6 +1176,70 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:
+        if self.path.startswith("/api/lauren/tailor-single"):
+            engine, missing = detect_engine()
+            if engine == "gemini_cloud" and "GEMINI_API_KEY" in missing:
+                self._send_json(503, {"ok": False, "error": "GEMINI_API_KEY not configured on Render."})
+                return
+            with RUN_STATE.lock:
+                batch_running = RUN_STATE.running
+            if batch_running:
+                self._send_json(409, {
+                    "ok": False,
+                    "error": "Lauren is finishing a batch hunt right now — try Tailor This Page again in ~2 minutes!",
+                })
+                return
+            try:
+                body = self._read_json_body(max_bytes=500_000)
+                if body is None:
+                    self._send_json(413, {"ok": False, "error": "Payload too large"})
+                    return
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                return
+
+            if not (body.get("url") or body.get("jd_text")):
+                self._send_json(400, {"ok": False, "error": "Provide a job URL or job description text."})
+                return
+
+            try:
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT_DIR / "tailor_single_job.py")],
+                    input=json.dumps(body, ensure_ascii=False),
+                    capture_output=True,
+                    text=True,
+                    cwd=str(ROOT_DIR),
+                    timeout=115,
+                )
+                marker = "__TAILOR_RESULT_JSON__:"
+                result_obj = None
+                for line in reversed((proc.stdout or "").splitlines()):
+                    if line.startswith(marker):
+                        result_obj = json.loads(line[len(marker):])
+                        break
+                if not result_obj:
+                    err_detail = (proc.stderr or proc.stdout or "Worker produced no output")[-280:].strip()
+                    self._send_json(500, {"ok": False, "error": f"Tailoring failed: {err_detail}"})
+                    return
+                if not result_obj.get("ok"):
+                    self._send_json(422, result_obj)
+                    return
+
+                _invalidate_sheet_cache()
+                # Strip heavy base64 PDFs only if caller asked for compact response (Loft UI);
+                # Chrome Extension keeps them for instant zero-latency PDF attachment!
+                if body.get("compact"):
+                    result_obj.pop("resume_b64", None)
+                    result_obj.pop("cover_letter_b64", None)
+                self._send_json(200, result_obj)
+                return
+            except subprocess.TimeoutExpired:
+                self._send_json(504, {"ok": False, "error": "Tailoring timed out — please try again."})
+                return
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)[:260]})
+                return
+
         if self.path.startswith("/api/lauren/import-jobs"):
             engine, missing = detect_engine()
             if engine == "gemini_cloud" and "GEMINI_API_KEY" in missing:

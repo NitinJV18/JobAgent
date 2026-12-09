@@ -642,6 +642,12 @@ body.theme-night .category-tabs .drawer-tab.cat-other.active {
   gap: 6px;
   align-items: center;
 }
+.tailor-url-box {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: -4px;
+}
 .drawer-search {
   flex: 1;
   border: 1.5px solid var(--border);

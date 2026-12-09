@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <style>
       body {
-        width: 300px;
+        width: 320px;
         margin: 0;
         padding: 14px;
         font-family: system-ui, -apple-system, Segoe UI, sans-serif;
@@ -59,18 +59,43 @@
         text-decoration: none;
         display: block;
       }
+      .btn:disabled { opacity: 0.6; cursor: wait; }
+      .btn.tailor { background: linear-gradient(135deg, #ec4899, #8b5cf6); color: #fff; box-shadow: 0 4px 14px rgba(236, 72, 153, 0.3); }
       .btn.primary { background: linear-gradient(135deg, #10b981, #059669); color: #fff; }
       .btn.ai { background: #fef08a; color: #713f12; }
       .btn.secondary { background: rgba(255, 255, 255, 0.09); color: #e2e8f0; border: 1px solid rgba(255, 255, 255, 0.12); }
-      #status { font-size: 11.5px; color: #6ee7b7; margin-top: 9px; min-height: 16px; line-height: 1.35; }
+      #status { font-size: 11.5px; color: #6ee7b7; margin-top: 9px; min-height: 16px; line-height: 1.38; }
+      .result-box {
+        display: none;
+        margin-top: 10px;
+        padding: 10px;
+        border-radius: 11px;
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid rgba(52, 211, 153, 0.4);
+      }
+      .result-title { font-size: 12px; font-weight: 800; color: #ecfdf5; }
+      .result-meta { font-size: 11px; color: #a7f3d0; margin-top: 3px; }
+      .result-btns { display: flex; gap: 6px; margin-top: 8px; }
+      .mini-btn {
+        flex: 1;
+        border: none;
+        border-radius: 8px;
+        padding: 6px 8px;
+        font-weight: 800;
+        font-size: 11px;
+        cursor: pointer;
+        background: rgba(255, 255, 255, 0.14);
+        color: #ffffff;
+      }
+      .mini-btn.go { background: #10b981; color: #fff; }
     </style>
   </head>
   <body>
     <div class="head">
       <div class="badge">🧠</div>
       <div>
-        <h1>Toby AI Copilot v2</h1>
-        <p>Gemini Vision + Layout Form Filler &amp; Auto-PDFs</p>
+        <h1>Toby + Lauren AI v2.4</h1>
+        <p>1-Click Tailor Any Job + Gemini Form Autofill</p>
       </div>
     </div>
     <div class="stats">
@@ -78,6 +103,8 @@
       <div class="stat"><div class="stat-val" id="s-applied" style="color:#60a5fa;">—</div><div class="stat-lbl">Applied</div></div>
       <div class="stat"><div class="stat-val" id="s-skipped" style="color:#94a3b8;">—</div><div class="stat-lbl">Skipped</div></div>
     </div>
+    <button id="tailor-page" class="btn tailor">✨ Tailor This Page (Resume + CL + Sheet)</button>
+    <div id="tailor-result" class="result-box"></div>
     <button id="fill-now" class="btn primary">📄 Attach PDFs + 🧠 AI Fill Tab</button>
     <button id="ai-only" class="btn ai">🧠 AI Fill Visible Screen Only</button>
     <a class="btn secondary" href="https://nitinjv18.github.io/JobAgent/" target="_blank">🏠 Open Cozy Agent Loft</a>

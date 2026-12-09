@@ -86,12 +86,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       let job = stored.activeJob || null;
 
       const isFresh = job && Date.now() - (job.savedAt || 0) < 30 * 60 * 1000;
+      const isJustTailored = job && job.justTailored && Date.now() - (job.savedAt || 0) < 12 * 60 * 1000;
       const urlMatches =
         isFresh &&
         job.url &&
         (pageUrl.includes(job.url.split('?')[0]) || job.url.includes(pageUrl.split('?')[0]));
 
-      if (!urlMatches) {
+      if (!urlMatches && !isJustTailored) {
         const matched = await matchJobByUrl(pageUrl);
         if (matched) {
           job = { ...matched, savedAt: Date.now() };
@@ -102,8 +103,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       const [resumeAsset, coverLetterAsset] = await Promise.all([
-        job?.resume_url ? fetchPdfAsset(job.resume_url) : Promise.resolve(null),
-        job?.cover_letter_url ? fetchPdfAsset(job.cover_letter_url) : Promise.resolve(null),
+        job?.cachedResumeB64
+          ? Promise.resolve({ b64: job.cachedResumeB64, filename: job.cachedResumeName || '' })
+          : job?.resume_url
+            ? fetchPdfAsset(job.resume_url)
+            : Promise.resolve(null),
+        job?.cachedClB64
+          ? Promise.resolve({ b64: job.cachedClB64, filename: job.cachedClName || '' })
+          : job?.cover_letter_url
+            ? fetchPdfAsset(job.cover_letter_url)
+            : Promise.resolve(null),
       ]);
 
       sendResponse({
@@ -196,6 +205,36 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(data);
       } catch {
         sendResponse(null);
+      }
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'TOBY_TAILOR_THIS_PAGE') {
+    (async () => {
+      try {
+        const res = await fetch(`${RENDER_BASE}/api/lauren/tailor-single`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(msg.scraped || {}),
+        });
+        const data = await res.json();
+        if (res.ok && data?.ok && data.job) {
+          const activeJob = {
+            ...data.job,
+            savedAt: Date.now(),
+            justTailored: true,
+            cachedResumeB64: data.resume_b64 || null,
+            cachedResumeName: data.resume_name || '',
+            cachedClB64: data.cover_letter_b64 || null,
+            cachedClName: data.cover_letter_name || '',
+          };
+          await chrome.storage.local.set({ activeJob });
+          broadcastSheetUpdateToLoft({});
+        }
+        sendResponse({ ok: res.ok && Boolean(data?.ok), ...data });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err) });
       }
     })();
     return true;

@@ -1445,6 +1445,11 @@ function renderDrawer() {
           <a class="mini-link pdf" style="justify-content:center;padding:7px 9px;" href="https://www.linkedin.com/jobs/search/?keywords=Associate%20Product%20Manager%20OR%20Product%20Manager%20Graduate&location=United%20States&f_TPR=r86400&f_E=2%2C3&sortBy=DD" target="_blank" rel="noreferrer">💼 LinkedIn 24h Grad ↗</a>
         </div>
 
+        <div class="tailor-url-box">
+          <input id="lauren-tailor-url-input" class="drawer-search" type="url" placeholder="Paste any job URL to tailor 1-click..." />
+          <button id="lauren-tailor-url-btn" class="mini-link lauren-primary" style="padding:7px 11px;white-space:nowrap;">✨ Tailor</button>
+        </div>
+
         <div class="drawer-tabs">
           <button class="drawer-tab ${laurenTab === 'latest' ? 'active' : ''}" data-lauren-tab="latest">Latest (${esc(lauren.last_run_date || '—')}) • ${(lauren.recent_jobs || []).length}</button>
           <button class="drawer-tab ${laurenTab === 'all' ? 'active' : ''}" data-lauren-tab="all">All Tracked • ${totalTracked}</button>
@@ -1682,6 +1687,49 @@ function renderDrawer() {
   });
   document.getElementById('drawer-run-btn')?.addEventListener('click', () => {
     triggerRunLaurenNow();
+  });
+  document.getElementById('lauren-tailor-url-btn')?.addEventListener('click', async () => {
+    const inp = document.getElementById('lauren-tailor-url-input');
+    const btn = document.getElementById('lauren-tailor-url-btn');
+    const rawUrl = (inp?.value || '').trim();
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+      showToast('Paste a valid https:// job URL first (or click ✨ Tailor This Page in the Chrome extension!).', 4000);
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ ~15s...';
+    }
+    showToast('✨ Lauren is fetching that job, writing a human cover letter & 100%-ATS resume...', 8000);
+    let tailoredResp = null;
+    for (const base of getCloudApiBases()) {
+      try {
+        const res = await fetchWithTimeout(
+          `${base}/api/lauren/tailor-single`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: rawUrl, compact: true }),
+          },
+          110000,
+        );
+        tailoredResp = await res.json();
+        if (res.ok && tailoredResp?.ok) break;
+      } catch {}
+    }
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '✨ Tailor';
+    }
+    if (tailoredResp?.ok && tailoredResp.job) {
+      const j = tailoredResp.job;
+      if (inp) inp.value = '';
+      showToast(`✅ Tailored ${j.company} — ${j.title} (Row ${j.row} • ATS ${j.ats_match_pct}%)!`, 6500);
+      playSoftChime(783.99);
+      await syncLoftFromSheet(true, false);
+    } else {
+      showToast(`⚠️ ${tailoredResp?.error || 'Could not read that URL directly — open it in Chrome and click ✨ Tailor This Page in the extension!'}`, 6500);
+    }
   });
   document.getElementById('lauren-handshake-hunt-btn')?.addEventListener('click', () => {
     const hsUrl = 'https://ncsu.joinhandshake.com/stu/postings';

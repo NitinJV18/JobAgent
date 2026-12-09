@@ -392,6 +392,34 @@ def parse_iso_dt(value: str | None) -> dt.datetime | None:
         return None
 
 
+_QUAL_SECTION_RE = re.compile(
+    r"\b(?:qualifications|requirements|what\s+you(?:'ll|\s+will)?\s+bring|skills\s+(?:&|and)\s+experience|"
+    r"required\s+skills|preferred\s+qualifications|who\s+you\s+are|what\s+we(?:'re|\s+are)\s+looking\s+for|"
+    r"minimum\s+qualifications|basic\s+qualifications)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_smart_jd_snippet(desc: str, max_len: int = 5500) -> str:
+    """Keep full JD up to max_len; if longer, preserve Role Overview + Qualifications/Skills section for ATS matching."""
+    txt = (desc or "").strip()
+    if len(txt) <= max_len:
+        return txt
+    head_len = 2300
+    tail_budget = max_len - head_len - 10
+    m = _QUAL_SECTION_RE.search(txt, pos=head_len // 2)
+    if m:
+        start = max(head_len, m.start() - 120)
+        tail = txt[start : start + tail_budget]
+        # If qualifications are near the very end, use remaining budget for Responsibilities before them
+        extra_head = max(0, max_len - len(tail) - 10 - head_len)
+        if extra_head > 0 and (head_len + extra_head) < start:
+            head_len += extra_head
+    else:
+        tail = txt[-tail_budget:]
+    return txt[:head_len].rstrip() + "\n...\n" + tail.lstrip()
+
+
 def make_job_record(
     source: str,
     company: str,
@@ -447,7 +475,7 @@ def make_job_record(
         "min_yoe_detected": min_yoe,
         "tier": tier,
         "sponsorship_hint": sponsorship_hint or "No restriction detected in JD",
-        "description_snippet": (desc or "")[:2800],
+        "description_snippet": _extract_smart_jd_snippet(desc or "", max_len=5500),
     }
 
 

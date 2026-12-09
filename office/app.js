@@ -815,16 +815,31 @@ function renderDrawer() {
             const atsLabel = formatAtsBadge(job.ats_match_pct, job.tier);
             const fb = pdfFallbacks(job);
             const bucket = job.bucket || 'to_apply';
-            const statusText = bucket === 'applied' ? 'Applied' : bucket === 'skipped' ? 'Skipped' : 'To Apply';
+            const rawStatus = String(job.status || '').trim();
+            const isRejected = rawStatus.toLowerCase() === 'rejected';
+            const isInterview = rawStatus.toLowerCase() === 'interview';
+            const isOffer = rawStatus.toLowerCase() === 'offer';
+            const chipCls = isRejected ? 'rejected' : isInterview ? 'interview' : isOffer ? 'offer' : bucket;
+            const statusText = isRejected
+              ? '✕ Rejected'
+              : isInterview
+                ? '🎯 Interview'
+                : isOffer
+                  ? '🎉 Offer'
+                  : bucket === 'applied'
+                    ? '✓ Applied'
+                    : bucket === 'skipped'
+                      ? '⏭ Skipped'
+                      : 'To Apply';
             return `
-              <div class="job-item">
+              <div class="job-item${isRejected ? ' is-rejected' : ''}">
                 <div class="job-top">
                   <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
                   <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(atsLabel)}</span>
                 </div>
                 <div class="job-title">${esc(job.title)}</div>
                 <div class="job-meta-row">
-                  <span class="status-chip ${esc(bucket)}">${esc(statusText)}</span>
+                  <span class="status-chip ${esc(chipCls)}">${esc(statusText)}</span>
                   ${job.date_found ? `<span>📅 ${esc(job.date_found)}</span>` : ''}
                   ${job.location ? `<span>• ${esc(String(job.location).slice(0, 38))}</span>` : ''}
                 </div>
@@ -974,8 +989,22 @@ function renderDrawer() {
             const stretchCls = String(job.tier || '').includes('Stretch') ? 'stretch' : '';
             const fb = pdfFallbacks(job);
             const isToApply = tobyTab === 'to_apply';
+            const rawStatus = String(job.status || '').trim();
+            const isRejected = rawStatus.toLowerCase() === 'rejected';
+            const isInterview = rawStatus.toLowerCase() === 'interview';
+            const isOffer = rawStatus.toLowerCase() === 'offer';
+            const chipCls = isRejected ? 'rejected' : isInterview ? 'interview' : isOffer ? 'offer' : tobyTab;
+            const chipLabel = isRejected
+              ? '✕ Rejected'
+              : isInterview
+                ? '🎯 Interview'
+                : isOffer
+                  ? '🎉 Offer'
+                  : tobyTab === 'applied'
+                    ? '✓ Applied'
+                    : '⏭ Skipped';
             return `
-              <div class="job-item">
+              <div class="job-item${isRejected ? ' is-rejected' : ''}">
                 <div class="job-top">
                   <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
                   <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(formatAtsBadge(job.ats_match_pct, job.tier))}</span>
@@ -991,7 +1020,7 @@ function renderDrawer() {
                       ? `<button class="mini-link primary toby-prep-btn" data-row="${esc(job.row || 0)}">🧠 Fill with Toby</button>
                          <button class="mini-link done toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}">✓ Applied</button>
                          <button class="mini-link skip toby-skip-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">✕ Skip</button>`
-                      : `<span class="status-chip ${tobyTab}">${tobyTab === 'applied' ? '✓ Applied' : '⏭ Skipped'}</span>
+                      : `<span class="status-chip ${esc(chipCls)}">${esc(chipLabel)}</span>
                          <button class="mini-link skip toby-restore-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">↩ Move to Queue</button>
                          <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>`
                   }

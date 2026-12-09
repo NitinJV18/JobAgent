@@ -40,7 +40,9 @@ from ats_audit import (  # noqa: E402
     audit_ats_match,
     build_linkedin_outreach_links,
     load_candidate_bank,
+    sanitize_cover_letter_prose,
     sanitize_no_dashes,
+    weave_missing_truthful_keywords,
 )
 from ats_sources import fetch_all_live_jobs, normalize_url  # noqa: E402
 from drive_and_tracker import (  # noqa: E402
@@ -458,10 +460,10 @@ def build_cover_letter_html(cl: dict[str, Any], font_pt: float = 10.6, line_h: f
     company = cl.get("company") or ""
     role = clean_display_role(cl.get("role") or "")
     doc_label = f"{shorten_company_slug(company)} {shorten_role_slug(role)}".replace("_", " ").strip()
-    greeting = sanitize_no_dashes(cl.get("greeting") or f"Hi {company} team,")
-    paragraphs = [sanitize_no_dashes(p) for p in (cl.get("paragraphs") or [])]
+    greeting = sanitize_cover_letter_prose(cl.get("greeting") or f"Hi {company} team,")
+    paragraphs = [sanitize_cover_letter_prose(p) for p in (cl.get("paragraphs") or [])]
     body_html = "".join(f"<p>{render_bold_markup(p)}</p>" for p in paragraphs)
-    closing = sanitize_no_dashes(cl.get("closing") or "Best,")
+    closing = sanitize_cover_letter_prose(cl.get("closing") or "Best,")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -518,6 +520,11 @@ def render_single_bundle(spec: dict[str, Any], out_dir: Path, candidate_bank: st
 
     resume_pdf = out_dir / f"Nitin_Vedanand_{stem}_Resume.pdf"
     cl_pdf = out_dir / f"Nitin_Vedanand_{stem}_CoverLetter.pdf"
+
+    # Guarantee any truthful missing JD keywords are cleanly woven into Skills BEFORE rendering PDF
+    jd_text = spec.get("jd_text") or ""
+    if jd_text and candidate_bank:
+        weave_missing_truthful_keywords(spec["resume"], jd_text, candidate_bank)
 
     resume_pages = 1
     for font_pt, line_h, margin_v in [(9.4, 1.24, 0.36), (8.9, 1.20, 0.32), (8.4, 1.16, 0.28), (8.0, 1.12, 0.25)]:

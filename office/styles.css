@@ -682,6 +682,17 @@ body.theme-night .category-tabs .drawer-tab.cat-other.active {
   border-color: rgba(16, 185, 129, 0.42);
   box-shadow: 0 6px 18px rgba(43, 36, 52, 0.08);
 }
+.job-item.is-rejected {
+  background: linear-gradient(135deg, rgba(254, 226, 226, 0.85), rgba(254, 242, 242, 0.92));
+  border-color: rgba(220, 38, 38, 0.34);
+}
+.job-item.is-rejected:hover {
+  border-color: rgba(220, 38, 38, 0.55);
+}
+body.theme-night .job-item.is-rejected {
+  background: rgba(185, 28, 28, 0.22);
+  border-color: rgba(248, 113, 113, 0.42);
+}
 .job-meta-row {
   display: flex;
   align-items: center;
@@ -701,9 +712,15 @@ body.theme-night .category-tabs .drawer-tab.cat-other.active {
 .status-chip.to_apply { background: #e0f2fe; color: #0369a1; }
 .status-chip.applied { background: #d1fae5; color: #047857; }
 .status-chip.skipped { background: #f1f5f9; color: #475569; }
+.status-chip.rejected { background: #fecaca; color: #991b1b; }
+.status-chip.interview { background: #dbeafe; color: #1d4ed8; }
+.status-chip.offer { background: #bbf7d0; color: #166534; }
 body.theme-night .status-chip.to_apply { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
 body.theme-night .status-chip.applied { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; }
 body.theme-night .status-chip.skipped { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+body.theme-night .status-chip.rejected { background: rgba(239, 68, 68, 0.32); color: #fecaca; }
+body.theme-night .status-chip.interview { background: rgba(59, 130, 246, 0.28); color: #bfdbfe; }
+body.theme-night .status-chip.offer { background: rgba(34, 197, 94, 0.28); color: #bbf7d0; }
 
 .mini-link {
   text-decoration: none;

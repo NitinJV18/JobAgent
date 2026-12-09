@@ -50,8 +50,12 @@ if str(SCRIPT_DIR) not in sys.path:
 from ats_audit import (  # noqa: E402
     audit_ats_match,
     build_linkedin_outreach_links,
+    check_cover_letter_human_quality,
+    extract_jd_ats_targets,
     load_candidate_bank,
+    sanitize_cover_letter_prose,
     sanitize_no_dashes,
+    weave_missing_truthful_keywords,
 )
 from ats_sources import CHRISTIAN_ORG_REGEX, canonical_role_key, fetch_all_live_jobs, is_grad_or_early_career, is_senior_edge_title, make_job_record, normalize_url, parse_iso_dt  # noqa: E402
 from drive_and_tracker import upsert_tracker_jobs  # noqa: E402
@@ -289,6 +293,54 @@ def _research_company(client, company: str, roles: list[str]) -> str:
         return f"{company} is actively expanding across {', '.join(roles[:2])}."
 
 
+def _polish_cover_letter_human(
+    client,
+    company: str,
+    role: str,
+    paragraphs: list[str],
+    issues: list[str],
+    is_christian_org: bool,
+) -> list[str]:
+    """Quick 1-shot humanizer pass triggered ONLY if the quality guard flags AI clichés or wordiness."""
+    faith_hint = (
+        "Keep Nitin's genuine Raleigh church and campus ministry connection warm and natural, never preachy. "
+        if is_christian_org
+        else ""
+    )
+    polish_prompt = f"""
+Rewrite this cover letter for {company} ({role}) so it sounds 100% like a real, thoughtful grad student writing a clear note to a hiring manager.
+
+Issues to fix:
+- {'; '.join(issues)}
+
+Hard rules:
+1. Exactly 3 short, easy-to-read paragraphs, 180 to 235 words TOTAL.
+2. Short, natural sentences (average 12 to 17 words). No 30+ word sentences.
+3. Plain everyday English. Cut technical jargon, acronym piles, and corporate buzzwords. Use at most 2 numbers total across the entire letter.
+4. NEVER use: delve, leverage, spearhead, tapestry, landscape, synergy, multifaceted, orchestrate, propel, elevate, foster, harness, cutting edge, fast paced, game changer, seamlessly, testament to, resonate deeply, thrilled to, excited to apply, unique blend, proven track record, bridge the gap, obsessed with, passionate about, translating complex, furthermore, moreover, additionally.
+5. STRICTLY ZERO dashes anywhere (no em dashes, no en dashes, no hyphens). Write naturally (say "over 50" instead of "52 plus").
+6. {faith_hint}Keep every fact strictly truthful to the draft below.
+
+Draft to rewrite:
+{json.dumps(paragraphs, ensure_ascii=False)}
+
+Return ONLY a valid JSON array of 3 strings (the 3 paragraphs).
+"""
+    try:
+        inter = client.interactions.create(
+            model=DEFAULT_GEMINI_MODEL,
+            input=polish_prompt,
+            generation_config={"thinking_level": "low"},
+            store=False,
+        )
+        rewritten = _extract_json_block(inter.output_text)
+        if isinstance(rewritten, list) and 2 <= len(rewritten) <= 4 and all(isinstance(p, str) and p.strip() for p in rewritten):
+            return [sanitize_cover_letter_prose(p) for p in rewritten]
+    except Exception:
+        pass
+    return paragraphs
+
+
 def _tailor_one_job(
     client,
     job: dict[str, Any],
@@ -297,14 +349,40 @@ def _tailor_one_job(
     date_human: str,
     include_dm: bool,
 ) -> dict[str, Any]:
+    jd_text = (job.get("description_snippet") or "")[:4800]
+    candidate_bank = f"{ctx.get('base_resume', '')}\n{ctx.get('portfolio_summary', '')}"
+    ats_targets = extract_jd_ats_targets(jd_text, candidate_bank)
+    must_kws = ats_targets.get("must_include_exact") or []
+    stretch_kws = ats_targets.get("stretch_do_not_fabricate") or []
+
+    ats_block = ""
+    if must_kws:
+        ats_block += (
+            "\nMANDATORY ATS KEYWORD CHECKLIST (100% TRUTHFUL — Nitin genuinely has these in his profile):\n"
+            f"Weave EVERY SINGLE ONE of these exact JD keywords naturally into the resume Summary, "
+            f"Work Experience bullets, Project bullets, and Skills (using the JD's exact spelling so ATS parsers score 95% to 100%): "
+            f"{', '.join(must_kws)}.\n"
+            "Also mirror the exact role-specific wording from the Job Description's Requirements and Responsibilities wherever truthful.\n"
+        )
+    if stretch_kws:
+        ats_block += (
+            f"DO NOT FABRICATE (not in Nitin's background — leave off the resume): {', '.join(stretch_kws)}.\n"
+        )
+
     system_inst = (
         "You are Lauren, Nitin Jeremiah Vedanand's Job Application Strategist. "
-        "STRICT TRUTHFULNESS: NEVER invent employers, titles, dates, degrees, certifications, or metrics. "
+        "STRICT TRUTHFULNESS: NEVER invent employers, titles, dates, degrees, certifications, tools, or metrics. "
         "Draw ONLY from Nitin's base resume and 11 portfolio case studies provided. "
-        "COVER LETTER STYLE: Human, warm, witty, casual, conversational, grounded in the real company research provided. "
-        "NEVER use corporate cliches like 'I am thrilled to apply' or 'I am writing to express my interest'. "
+        "ATS RESUME EXCELLENCE: Pack the 1-page resume cleanly with EVERY truthful keyword and phrase from the Job Description "
+        "(across Summary, Experience bullets, Projects, and Skills) so it clears automated ATS screening at 95% to 100%. "
+        "COVER LETTER STYLE: Sound like a genuine, grounded, easygoing NC State grad student writing directly to a real human hiring manager. "
+        "Keep cover letters SHORT (180 to 235 words total across 3 crisp paragraphs), plain-spoken, warm, and effortless to read. "
+        "AVOID technical jargon piles, acronym soup, press-release openers, resume regurgitating, and AI clichés "
+        "(NEVER use: delve, leverage, spearhead, tapestry, landscape, synergy, multifaceted, orchestrate, propel, elevate, foster, harness, "
+        "cutting edge, fast paced, game changer, seamlessly, testament to, resonate deeply, thrilled to, excited to apply, unique blend, "
+        "proven track record, bridge the gap, obsessed with, passionate about, translating complex, furthermore, moreover, additionally). "
         "STRICTLY ZERO DASHES in cover letter greeting, paragraphs, closing, and LinkedIn DM: "
-        "do NOT use em dashes, en dashes, or hyphens anywhere in those prose fields. "
+        "do NOT use em dashes, en dashes, or hyphens anywhere in those prose fields, and write natural numbers (e.g. 'over 50' not '52 plus'). "
         "ALWAYS include exact unique portfolio URLs from project_urls.json for every selected project."
     )
     faith_note = (
@@ -312,19 +390,19 @@ def _tailor_one_job(
         "Naturally and authentically connect Nitin's real ministry and community service from his profile "
         "(Student Leader & Worship Team Member at Ignite Campus Ministry and CityMovement Church in Raleigh, "
         "Worship Team & Community Events Coordinator at Zealous Community, Centre Lead at ANOKHA-NGO) "
-        "with his product/engineering management strengths. Keep it warm, genuine, grounded, and never preachy or cliche.\n"
+        "with how he works with people and teams. Keep it warm, genuine, plain-spoken, and never preachy or cliche.\n"
         if job.get("is_christian_org")
         else ""
     )
     prompt = f"""
-Create a tailored 1-page ATS resume JSON and a 1-page witty, casual, researched, ZERO-DASH cover letter JSON for:
+Create a tailored 1-page ATS-optimized resume JSON and a short, genuinely human, easy-to-read ZERO-DASH cover letter JSON for:
 - Company: {job['company']}
 - Role: {job['title']}
 - Location: {job['location']}
 - Track: {job['track']}{faith_note}
-- Job Description:
-{(job.get('description_snippet') or '')[:2200]}
-
+- Full Job Description & Requirements:
+{jd_text}
+{ats_block}
 Live Company Research for {job['company']}:
 {company_research}
 
@@ -337,12 +415,24 @@ Nitin's Portfolio Case Studies (pick the 3 most relevant for this specific role)
 Unique Project URLs (use exact matching URL for each project):
 {ctx['project_urls']}
 
+COVER LETTER WRITING GUIDE (FOLLOW STRICTLY):
+- Length: 3 short paragraphs, 180 to 235 words TOTAL. Busy hiring managers should read it effortlessly in 30 seconds.
+- Sentence rhythm: Keep sentences short and clear (average 12 to 17 words). No 30+ word run-on sentences.
+- Plain English over technical wordiness: Do NOT dump acronyms or repeat resume bullets. Pick ONE concrete story from Nitin's work or ONE project and explain it simply, like you are talking to a teammate over coffee. Use AT MOST 2 numbers in the entire cover letter.
+- BAD (too wordy / technical / AI): "Between Flexport Atlas expanding multimodal disruption tracking and your AI customs auditing tools pushing entry error rates down to 0.2 percent, Flexport is turning one of the most paper heavy corners of global trade into a genuine software advantage. Previously at Amdocs, I aligned cross-functional stakeholders around OKRs and JIRA sprints to lift velocity by 25 percent and sustain a 90 percent plus Sprint Success KPI..."
+- GOOD (human / clear / warm): "I have been following what your team is building at Flexport, especially how you are taking the headache out of customs paperwork with simpler software. I am finishing my Master of Engineering Management at NC State right now, and this role caught my attention because I love untangling messy operations and making them easier for teams to run. Before grad school, I spent two years at Amdocs working closely with engineers and business leads. When our sprints started slipping, I reorganized how we assigned work so tasks matched each developer's strengths, which lifted our delivery speed by 25 percent and took a lot of stress off the team. I also built a logistics project in grad school focused on spotting shipping delays early before they snowball for customers. I would love to bring that practical mindset to your team and help keep things moving smoothly. Thanks for taking a look at my application, and I hope we get a chance to chat soon."
+
+RESUME ATS GUIDE (FOLLOW STRICTLY):
+- Include EVERY truthful keyword from the MANDATORY ATS KEYWORD CHECKLIST above using the JD's exact spelling.
+- Mirror the JD's exact role-relevant terms in Summary, Experience bullets, Project bullets, and Skills without ever fabricating untrue skills.
+- Keep Skills crisp in 2 to 3 scannable categories so every relevant truthful JD skill is indexed on page 1.
+
 Return ONLY a valid JSON object matching this exact schema:
 {{
   "projects_highlighted": ["Short Project Name 1", "Short Project Name 2", "Short Project Name 3"],
-  "linkedin_dm": "{ '2-sentence casual witty zero-dash LinkedIn outreach DM to an NC State/VIT/Amdocs alum or hiring manager' if include_dm else '' }",
+  "linkedin_dm": "{ '2-sentence plain, friendly zero-dash LinkedIn outreach DM to an NC State/VIT/Amdocs alum or hiring manager' if include_dm else '' }",
   "resume": {{
-    "summary": "2-line tailored positioning summary.",
+    "summary": "2-line tailored ATS positioning summary mirroring exact JD role title and key truthful JD skills.",
     "education": [
       {{
         "school": "North Carolina State University",
@@ -366,28 +456,28 @@ Return ONLY a valid JSON object matching this exact schema:
         "company": "NC State Carmichael Facility",
         "location": "Raleigh, NC",
         "dates": "Aug 2025 - Present",
-        "bullets": ["1 truthful tailored bullet with **bolded metrics**"]
+        "bullets": ["1 truthful tailored bullet with **bolded metrics** and exact JD keywords"]
       }},
       {{
         "title": "Software Engineering Associate",
         "company": "Amdocs",
         "location": "Pune, India",
         "dates": "Aug 2023 - Jul 2025",
-        "bullets": ["2 truthful tailored bullets with **bolded metrics**"]
+        "bullets": ["2 truthful tailored bullets with **bolded metrics** and exact JD keywords"]
       }},
       {{
         "title": "Software Developer Intern",
         "company": "ECBEE Innovations Pvt Ltd",
         "location": "Chennai, India",
         "dates": "Nov 2022 - May 2023",
-        "bullets": ["1-2 truthful tailored bullets with **bolded metrics**"]
+        "bullets": ["1-2 truthful tailored bullets with **bolded metrics** and exact JD keywords"]
       }},
       {{
         "title": "Data Analysis Intern",
         "company": "Dreams Clues",
         "location": "Delhi, India",
         "dates": "Apr 2022 - May 2022",
-        "bullets": ["1 truthful tailored bullet with **bolded metrics**"]
+        "bullets": ["1 truthful tailored bullet with **bolded metrics** and exact JD keywords"]
       }}
     ],
     "projects": [
@@ -397,7 +487,7 @@ Return ONLY a valid JSON object matching this exact schema:
         "subtitle": "Short subtitle",
         "url": "https://nitinjv.me/projects/<id>",
         "dates": "Period",
-        "bullets": ["1 concise impact bullet with **bolded metrics**"]
+        "bullets": ["1 concise impact bullet with **bolded metrics** and exact JD keywords"]
       }}
     ],
     "certifications": [
@@ -409,19 +499,18 @@ Return ONLY a valid JSON object matching this exact schema:
       "**Community & Events Coordinator, Zealous (Oct 2023 - Jul 2025):** Organized conferences and cross-cultural forums for 60+ participants, including an international forum in Malaysia."
     ],
     "skills": [
-      {{"category": "Role-Relevant Category 1", "items": "Comma-separated real skills from Nitin's profile"}},
-      {{"category": "Technical & Analytics", "items": "Comma-separated real tools from Nitin's profile"}}
+      {{"category": "Role-Relevant Core Skills", "items": "Comma-separated exact truthful JD skills from Nitin's profile"}},
+      {{"category": "Technical & Analytics", "items": "Comma-separated exact truthful technical tools & methods from Nitin's profile"}}
     ]
   }},
   "cover_letter": {{
     "greeting": "Hi {job['company']} team,",
     "paragraphs": [
-      "Paragraph 1: Witty, casual opening referencing real recent {job['company']} research. ZERO DASHES.",
-      "Paragraph 2: Connect Nitin's real work metrics naturally. ZERO DASHES.",
-      "Paragraph 3: Connect 1 to 2 relevant portfolio projects naturally. ZERO DASHES.",
-      "Paragraph 4: Warm casual close. ZERO DASHES."
+      "Paragraph 1 (2-3 short plain sentences): Genuine reason for applying to {job['company']} referencing one real thing about their work in simple everyday English. ZERO DASHES.",
+      "Paragraph 2 (3-4 short plain sentences): One clear real story from Nitin's work or portfolio in everyday language (max 2 numbers total, no acronym salad). ZERO DASHES.",
+      "Paragraph 3 (2 short warm sentences): How Nitin hopes to help the team + simple human close. ZERO DASHES."
     ],
-    "closing": "Cheers,"
+    "closing": "Best,"
   }}
 }}
 """
@@ -449,24 +538,39 @@ Return ONLY a valid JSON object matching this exact schema:
 
     res_obj = parsed["resume"]
     res_obj["header"] = HEADER_INFO
+    # Post-tailor ATS safety net: guarantee ZERO truthful JD keywords were dropped!
+    if jd_text:
+        weave_missing_truthful_keywords(res_obj, jd_text, candidate_bank)
 
     cl_obj = parsed["cover_letter"]
     cl_obj["header"] = HEADER_INFO
     cl_obj["company"] = job["company"]
     cl_obj["role"] = job["title"]
     cl_obj["date"] = date_human
-    cl_obj["greeting"] = sanitize_no_dashes(cl_obj.get("greeting") or f"Hi {job['company']} team,")
-    cl_obj["paragraphs"] = [sanitize_no_dashes(p) for p in (cl_obj.get("paragraphs") or [])]
-    cl_obj["closing"] = sanitize_no_dashes(cl_obj.get("closing") or "Best,")
+    cl_obj["greeting"] = sanitize_cover_letter_prose(cl_obj.get("greeting") or f"Hi {job['company']} team,")
+    cl_paras = [sanitize_cover_letter_prose(p) for p in (cl_obj.get("paragraphs") or []) if str(p or "").strip()]
+    # Human-voice quality guard: if any AI cliché, wordiness (>275w), or long run-on sentences slipped in, polish once!
+    cl_quality = check_cover_letter_human_quality(cl_paras)
+    if not cl_quality["ok"]:
+        cl_paras = _polish_cover_letter_human(
+            client,
+            job["company"],
+            job["title"],
+            cl_paras,
+            cl_quality["issues"],
+            bool(job.get("is_christian_org")),
+        )
+    cl_obj["paragraphs"] = cl_paras
+    cl_obj["closing"] = sanitize_cover_letter_prose(cl_obj.get("closing") or "Best,")
 
-    dm = sanitize_no_dashes(parsed.get("linkedin_dm") or "") if include_dm else ""
+    dm = sanitize_cover_letter_prose(parsed.get("linkedin_dm") or "") if include_dm else ""
     return {
         "projects_highlighted": parsed.get("projects_highlighted") or [p.get("name", "") for p in res_obj.get("projects", [])],
         "linkedin_dm": dm,
         "spec": {
             "company": job["company"],
             "role": job["title"],
-            "jd_text": job.get("description_snippet") or "",
+            "jd_text": jd_text,
             "resume": res_obj,
             "cover_letter": cl_obj,
         },

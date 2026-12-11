@@ -647,19 +647,25 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         )
         + "4. WEBSITE / PORTFOLIO / OTHER LINK: Always use 'https://nitinjv.me/' (LinkedIn: 'https://www.linkedin.com/in/nitinjv/', GitHub: 'https://github.com/NitinJV18').\n"
         "5. WORK AUTHORIZATION & SPONSORSHIP: Legally authorized to work in the US = 'Yes'; Require sponsorship now or in the future (H-1B / F-1 OPT/CPT) = 'Yes'; Willing to relocate / hybrid / onsite / travel = 'Yes'.\n"
-        "6. VOLUNTARY SELF-ID / EEO (CRITICAL — NEVER GET VETERAN WRONG):\n"
-        "    - Gender = 'Male' / 'Man' (NEVER Female).\n"
+        "6. VOLUNTARY SELF-ID / EEO & U.S. STANDARD DEMOGRAPHICS (CRITICAL — NEVER GET VETERAN OR RACE WRONG):\n"
+        "    - Gender / Gender Identity = 'Male' or 'Man' (NEVER Female or Woman).\n"
         "    - Hispanic or Latino = 'No' / 'Not Hispanic or Latino'.\n"
-        "    - Race/Ethnicity = 'Asian' / 'Asian (United States of America)' / 'Asian (Not Hispanic or Latino)' / 'South Asian'. If Race/Ethnicity is a set of CHECKBOXES, set action='check' ONLY on the Asian checkbox and leave every other race checkbox unchecked.\n"
-        "    - Protected Veteran = Nitin is NOT a veteran at all! Prefer 'I am not a veteran' FIRST; only use 'I am not a protected veteran' if 'I am not a veteran' is not an option. STRICTLY NEVER pick 'I identify as a veteran, just not a protected veteran' or 'I identify as one or more of the classifications of protected veterans' or any affirmative veteran option!\n"
-        "    - Disability = 'No, I do not have a disability' (if checkboxes/radios, check ONLY 'No, I do not have a disability').\n"
-        "7. SCREENING & COMPANY HISTORY: 'Previously worked at <Company>?', 'Former employee?', 'Relatives at <Company>?', 'Government official?' = 'No'. 'At least 18 years old?' = 'Yes'. 'How did you hear about us?' = 'Company Website' / 'Careers Page' / 'Job Board' / 'LinkedIn'.\n"
+        "    - Race/Ethnicity = If options split Asian into East/South/Southeast Asian, choose 'South Asian'. Otherwise choose 'Asian' / 'Asian (United States of America)' / 'Asian (Not Hispanic or Latino)'. If Race/Ethnicity is a set of CHECKBOXES, set action='check' ONLY on the Asian checkbox and leave every other race checkbox unchecked.\n"
+        "    - Protected Veteran / Veteran or Active Member = Nitin is NOT a veteran at all! Prefer 'No, I am not a veteran or active member' or 'I am not a veteran' FIRST; only use 'I am not a protected veteran' if neither is an option. STRICTLY NEVER pick 'I identify as a veteran, just not a protected veteran' or 'I identify as one or more of the classifications of protected veterans' or any affirmative veteran option!\n"
+        "    - Disability = 'No, I do not have a disability' or 'No' (if checkboxes/radios, check ONLY 'No, I do not have a disability').\n"
+        "    - Sexual Orientation & Transgender (not specified in Candidate Context) = ALWAYS choose 'I don\\'t wish to answer' / 'Decline To Self Identify' (NEVER guess or invent).\n"
+        "7. SCREENING & COMPANY HISTORY:\n"
+        "    - 'Currently employed by <Company>?', 'Current contractor?', 'Previously worked at <Company>?', 'Former employee?', 'Relatives at <Company>?', 'Government official?' = 'No' (or exact negative option like 'Never been a contractor or an employee' when listed in options).\n"
+        "    - 'Highest level of education completed?' = 'Bachelors Degree' / 'Bachelor\\'s Degree' (completed Aug 2023; Master's is currently in progress graduating May 2027). If asked 'Highest degree pursuing / expected', choose 'Master\\'s Degree'.\n"
+        "    - 'At least 18 years old?' = 'Yes'.\n"
+        "    - 'How did you hear / learn about this opportunity?' = pick exact careers-page or LinkedIn option from 'options' (e.g. '<Company> Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)').\n"
+        "    - Required SMS / WhatsApp recruiting communication opt-in dropdown = 'No' (unless user prefers otherwise).\n"
         "8. EDUCATION, EXPERIENCE & ADDRESS FACTS:\n"
-        "    - Education 1 (NCSU / North Carolina State University): Degree dropdown = 'Master\\'s' (or 'Master of Engineering Management' if listed), Field of Study = 'Engineering Management' — if 'Engineering Management' is NOT an option, fall back to 'Business Administration' or 'Business Management' or 'Management' (include 'fallbacks': ['Business Administration', 'Business Management', 'Management']). GPA = '3.9', From = '2025' (Aug 2025), To (Actual or Expected) = '2027' (May 2027 — NEVER leave as 2025).\n"
-        "    - Education 2 (VIT / Vellore Institute of Technology): Degree dropdown = 'Bachelor\\'s' (or 'Bachelor of Technology' if listed), Field of Study = 'Computer Engineering' (fallbacks: ['Computer Science and Engineering', 'Computer Science']). GPA = '3.4', From = '2019' (Aug 2019), To = '2023' (Aug 2023).\n"
+        "    - Education 1 (NCSU / North Carolina State University): Degree dropdown = 'Master\\'s' / 'Master\\'s Degree' (or 'Master of Engineering Management' if listed), Field of Study / Discipline = 'Engineering Management' — if 'Engineering Management' is NOT an option, fall back to 'Business Administration' or 'Business Management' or 'Management' (include 'fallbacks': ['Business Administration', 'Business Management', 'Management']). GPA = '3.9', Start = 'August' / '2025' (Aug 2025), End / Expected = 'May' / '2027' (May 2027 — NEVER leave as 2025).\n"
+        "    - Education 2 (VIT / Vellore Institute of Technology): Degree dropdown = 'Bachelor\\'s' / 'Bachelor\\'s Degree' (or 'Bachelor of Technology' if listed), Field of Study / Discipline = 'Computer Engineering' (fallbacks: ['Computer Science and Engineering', 'Computer Science']). GPA = '3.4', Start = 'August' / '2019', End = 'August' / '2023'.\n"
         "    - Always check each field's 'section' to distinguish Education 1 (NCSU) vs Education 2 (VIT)!\n"
         "    - Work Experience: Prior full-time employer = 'Amdocs' (Software Engineering Associate, Aug 2023 to Jul 2025, ~2 years full-time + internships). Current on-campus role = Program Manager Assistant at NC State Carmichael Facility (Aug 2025 to Present).\n"
-        "    - Address: Street / Address Line 1 = '1511 Graduate Ln', Address Line 2 / Apt = 'Apt 003' (if only ONE street address box exists with no Line 2/Apt field, use '1511 Graduate Ln, Apt 003'), City = 'Raleigh', State = 'North Carolina' ('NC'), Postal/ZIP = '27606', Full Address = '1511 Graduate Ln, Apt 003, Raleigh, NC 27606'.\n"
+        "    - Address & Location: Street / Address Line 1 = '1511 Graduate Ln', Address Line 2 / Apt = 'Apt 003' (if only ONE street address box exists with no Line 2/Apt field, use '1511 Graduate Ln, Apt 003'), City = 'Raleigh', State = 'North Carolina' ('NC'), Postal/ZIP = '27606', Full Address = '1511 Graduate Ln, Apt 003, Raleigh, NC 27606'. For async Location (City) autocomplete dropdowns (e.g. Greenhouse #candidate-location), set value='Raleigh, North Carolina, United States' and search='Raleigh, North Carolina'.\n"
         "9. CHECKBOXES (CONSENT + SELF-ID): Set action='check' for required privacy/truthful-application acknowledgment checkboxes, AND for Race/Ethnicity ('Asian') or Disability ('No, I do not have a disability') checkboxes. Skip optional marketing/SMS opt-in checkboxes.\n"
         "10. OPTIONS & WORKDAY WIDGET MATCHING: Whenever a field provides an 'options' list, choose the EXACT string from 'options'. For 'kind': 'listbox_button', 'workday_prompt', or searchable 'combobox' without pre-listed options, set action='select', value='<primary target>', search='<short search query>', and optional 'fallbacks': ['<fallback 1>', '<fallback 2>'] (e.g. for NCSU Field of Study: value='Engineering Management', fallbacks=['Business Administration', 'Business Management', 'Management']).\n"
         "11. GENUINE HUMAN VOICE FOR ALL FREE-TEXT & ESSAY ANSWERS (CRITICAL):\n"
@@ -1158,6 +1164,31 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                     if ju and (ju in target_url or target_url in ju):
                         matched = j
                         break
+            # Greenhouse embed / custom-domain gh_jid / token / /jobs/<id> cross-origin matcher
+            if not matched and target_url:
+                def _gh_job_id(u: str) -> str:
+                    try:
+                        sp = urllib.parse.urlsplit(u)
+                        q = urllib.parse.parse_qs(sp.query)
+                        for key in ("gh_jid", "token"):
+                            vals = q.get(key) or []
+                            if vals and re.fullmatch(r"\d{6,12}", vals[0].strip()):
+                                if key == "gh_jid" or "greenhouse.io" in (sp.netloc or "").lower():
+                                    return vals[0].strip()
+                        pm = re.search(r"/(?:jobs|careers/search|positions)/(\d{6,12})\b", sp.path or "", re.I)
+                        if pm:
+                            return pm.group(1)
+                    except Exception:
+                        pass
+                    return ""
+
+                t_gh_id = _gh_job_id(target_url)
+                if t_gh_id:
+                    for j in candidates:
+                        ju = (j.get("url") or "").strip()
+                        if ju and _gh_job_id(ju) == t_gh_id:
+                            matched = j
+                            break
             # Workday SPA / locale-stripped / /apply/autofillWithResume fallback matcher
             if not matched and target_url and "myworkday" in target_url.lower():
                 t_parsed = urllib.parse.urlsplit(target_url)

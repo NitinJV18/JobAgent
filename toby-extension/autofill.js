@@ -60,6 +60,13 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  function isGreenhouseSite() {
+    if (/greenhouse\.io$/i.test(window.location.hostname)) return true;
+    return Boolean(
+      document.querySelector('form#application-form, div.education--container, div.eeoc__container, #grnhse_app'),
+    );
+  }
+
   function isWorkdaySite() {
     if (/\.myworkdayjobs\.com$|\.myworkday\.com$/i.test(window.location.hostname)) return true;
     return Boolean(
@@ -324,6 +331,133 @@
     return cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0';
   }
 
+  function getComboboxContainer(cb) {
+    return cb?.closest('.select__container, .select-shell, .select__control, .select, [class*="select__container"]') || cb?.parentElement || null;
+  }
+
+  function isComboboxVisible(cb) {
+    if (!cb) return false;
+    if (isVisible(cb)) return true;
+    const container = getComboboxContainer(cb);
+    return Boolean(container && isVisible(container));
+  }
+
+  function hasComboboxValue(cb) {
+    const container = getComboboxContainer(cb);
+    if (!container) return false;
+    const existingVal = container.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"]');
+    if (existingVal && (existingVal.innerText || '').trim()) return true;
+    if (container.querySelector('button[aria-label^="Remove "]')) return true;
+    return false;
+  }
+
+  function getComboboxToggleBtn(cb) {
+    const container = getComboboxContainer(cb);
+    if (!container) return null;
+    const explicit = container.querySelector(
+      'button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator',
+    );
+    if (explicit) return explicit;
+    const btns = Array.from(container.querySelectorAll('button')).filter((b) => {
+      const al = (b.getAttribute('aria-label') || '').toLowerCase();
+      return !/clear|remove/.test(al);
+    });
+    return btns.length === 1 ? btns[0] : null;
+  }
+
+  function getComboboxListbox(cb) {
+    if (!cb) return null;
+    const byCtrlId = cb.getAttribute('aria-controls') || cb.getAttribute('aria-owns');
+    if (byCtrlId) {
+      const lb = document.getElementById(byCtrlId);
+      if (lb && isVisible(lb)) return lb;
+    }
+    if (cb.id) {
+      const lb = document.getElementById(`react-select-${cb.id}-listbox`);
+      if (lb && isVisible(lb)) return lb;
+    }
+    const container = getComboboxContainer(cb);
+    const innerLb = container?.querySelector('[role="listbox"], .select__menu-list');
+    if (innerLb && isVisible(innerLb)) return innerLb;
+    return null;
+  }
+
+  function readComboboxOptionsFor(cb) {
+    const filterOpt = (o) => {
+      if (!o || o.closest('.iti__country-list') || o.closest('#toby-ext-banner') || !isVisible(o)) return false;
+      const t = (o.innerText || '').trim().toLowerCase();
+      return Boolean(t) && !/^loading\.{0,3}$|^no\s+options|^no\s+results|^type\s+to\s+search/.test(t);
+    };
+    const lb = getComboboxListbox(cb);
+    if (lb) {
+      const scoped = Array.from(lb.querySelectorAll('[role="option"], .select__option, [class*="select__option"]')).filter(filterOpt);
+      if (scoped.length > 0) return scoped;
+      // Listbox is explicitly mounted for THIS combobox but empty (e.g. still loading or no match) — do NOT bleed another menu's options!
+      return [];
+    }
+    return Array.from(document.querySelectorAll('.select__option, [class*="select__option"], [role="option"]')).filter((o) => {
+      if (!filterOpt(o)) return false;
+      if (cb?.id) {
+        const otherLb = o.closest('[id^="react-select-"][id$="-listbox"]');
+        if (otherLb && otherLb.id !== `react-select-${cb.id}-listbox`) return false;
+      }
+      return true;
+    });
+  }
+
+  function hasComboboxNoOptionsMsg(cb) {
+    const scope = getComboboxListbox(cb) || getComboboxContainer(cb);
+    if (!scope) return false;
+    const txt = (scope.innerText || '').trim().toLowerCase();
+    return /\bno\s+options\b|\bno\s+results\b/.test(txt);
+  }
+
+  async function openComboboxMenu(cb) {
+    if (!cb) return;
+    if (getComboboxListbox(cb)) {
+      cb.focus();
+      return;
+    }
+    const toggleBtn = getComboboxToggleBtn(cb);
+    const ctrl = getComboboxContainer(cb);
+    if (toggleBtn) {
+      // Single click avoids double-toggling Greenhouse custom Toggle flyout buttons (mousedown + click)!
+      toggleBtn.click();
+      await sleep(75);
+      if (!getComboboxListbox(cb) && cb.getAttribute('aria-expanded') !== 'true') {
+        toggleBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        toggleBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        await sleep(75);
+      }
+    } else if (ctrl) {
+      ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      ctrl.click();
+      await sleep(75);
+    }
+    cb.focus();
+  }
+
+  async function closeComboboxMenu(cb) {
+    if (!cb) return;
+    const isStillOpen = () => Boolean(getComboboxListbox(cb)) || cb.getAttribute('aria-expanded') === 'true';
+    if (!isStillOpen()) return;
+    try {
+      cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+      cb.blur();
+    } catch {}
+    await sleep(90);
+    if (isStillOpen()) {
+      const toggleBtn = getComboboxToggleBtn(cb);
+      if (toggleBtn) {
+        try {
+          toggleBtn.click();
+        } catch {}
+        await sleep(90);
+      }
+    }
+  }
+
   function getSectionHeading(el) {
     let heading = '';
     let schoolCtx = '';
@@ -374,12 +508,19 @@
     }
     const wl = el.closest('label');
     if (wl) parts.push((wl.innerText || '').trim());
-    const wrap = el.closest(
-      '.application-question,.ashby-application-form-field-entry,fieldset,.field,[class*="field"],[class*="question"],[data-automation-id*="formField"]',
-    );
-    if (wrap) {
-      const qEl = wrap.querySelector('legend,label,h3,h4,[class*="label"],[data-automation-id*="label"]');
-      if (qEl) parts.push((qEl.innerText || '').trim());
+    // Only pull container wrapper label if direct label wasn't found (prevents fieldset.phone-input leaking "Country*" into #phone!)
+    if (parts.length === 0) {
+      const wrap = el.closest(
+        '.application-question,.ashby-application-form-field-entry,.file-upload,fieldset,.field,[class*="field"],[class*="question"],[data-automation-id*="formField"]',
+      );
+      if (wrap) {
+        const qEls = Array.from(wrap.querySelectorAll('legend,label,h3,h4,[class*="label"],[data-automation-id*="label"]'));
+        const qEl = qEls.find((n) => {
+          const forAttr = n.getAttribute && n.getAttribute('for');
+          return !forAttr || !el.id || forAttr === el.id;
+        });
+        if (qEl) parts.push((qEl.innerText || '').trim());
+      }
     }
     ['aria-label', 'placeholder', 'name', 'id', 'autocomplete'].forEach((a) => {
       const v = el.getAttribute(a);
@@ -395,7 +536,8 @@
 
   function hasCountryCodeDropdown() {
     return Array.from(document.querySelectorAll('input[role="combobox"], select')).some((el) => {
-      if (!isVisible(el)) return false;
+      const vis = (el.getAttribute('role') || '').toLowerCase() === 'combobox' ? isComboboxVisible(el) : isVisible(el);
+      if (!vis) return false;
       return /\bcountry\b/i.test(getRichLabel(el));
     });
   }
@@ -460,10 +602,8 @@
 
     // 3. React-Select / ARIA comboboxes
     document.querySelectorAll('input[role="combobox"]').forEach((cb) => {
-      if (cb.disabled || !isVisible(cb) || (cb.id || '').includes('iti-')) return;
-      const ctrl = cb.closest('.select__control, [class*="control"]');
-      const existingVal = ctrl?.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value');
-      if (existingVal && (existingVal.innerText || '').trim()) return;
+      if (cb.disabled || !isComboboxVisible(cb) || (cb.id || '').includes('iti-')) return;
+      if (hasComboboxValue(cb)) return;
       const label = getRichLabel(cb);
       const id = `tf_${seq++}`;
       cb.setAttribute('data-toby-id', id);
@@ -574,6 +714,50 @@
     return fields;
   }
 
+  /**
+   * Enrich unfilled React-Select comboboxes with their REAL dropdown option texts so Gemini AI
+   * picks the exact option wording (e.g. "Never been a contractor or an employee", "Bachelors Degree",
+   * "South Asian") instead of guessing! Skips async/giant lists (Country, School, Location).
+   */
+  async function peekComboboxOptions(cb) {
+    const toggleBtn = getComboboxToggleBtn(cb);
+    if (!toggleBtn) return [];
+    const lbl = getRichLabel(cb).toLowerCase();
+    if (/country|school|university|candidate-location|location\s*\(city\)/.test(lbl)) return [];
+    try {
+      await openComboboxMenu(cb);
+      let opts = [];
+      for (let i = 0; i < 4; i++) {
+        opts = readComboboxOptionsFor(cb);
+        if (opts.length > 0) break;
+        await sleep(65);
+      }
+      const texts = opts.map((o) => (o.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 50);
+      await closeComboboxMenu(cb);
+      return texts;
+    } catch {
+      await closeComboboxMenu(cb);
+      return [];
+    }
+  }
+
+  async function collectUnfilledFieldsWithOptions() {
+    const fields = collectUnfilledFields();
+    let peeked = 0;
+    for (const f of fields) {
+      if (f.kind !== 'combobox' || (f.options && f.options.length > 0)) continue;
+      if (peeked >= 22) break;
+      const cb = document.querySelector(`[data-toby-id="${CSS.escape(f.id)}"]`);
+      if (!cb) continue;
+      const opts = await peekComboboxOptions(cb);
+      if (opts.length > 0) {
+        f.options = opts;
+        peeked += 1;
+      }
+    }
+    return fields;
+  }
+
   function getCheckboxVisualTarget(chk) {
     if (!chk) return null;
     if (isVisible(chk)) return chk;
@@ -620,35 +804,47 @@
 
   function _isAffirmativeVeteranOption(txt) {
     const t = String(txt || '').toLowerCase();
-    // HARD BLOCK: "I identify as a veteran, just not a protected veteran" STILL claims veteran status!
-    if (/\b(?:identify\s+as\s+a\s+veteran|just\s+not\s+a\s+protected\s+veteran|identify\s+as\s+one\s+or\s+more|i\s+am\s+a\s+(?:protected\s+)?veteran|disabled\s+veteran|recently\s+separated|active\s+duty|armed\s+forces|medal\s+veteran)\b/.test(t)) {
+    // 1. HARD BLOCK: "I identify as a veteran, just not a protected veteran" STILL claims veteran status!
+    if (/\b(?:identify\s+as\s+a\s+veteran|just\s+not\s+a\s+protected\s+veteran|identify\s+as\s+one\s+or\s+more)\b/.test(t)) {
       return true;
     }
-    if (/\b(?:i\s+am\s+not\s+a\s+(?:protected\s+)?veteran|no,?\s+i\s+am\s+not|non-?veteran|do\s+not\s+identify|not\s+applicable)\b/.test(t)) {
+    // 2. Explicit non-veteran options (including "No, I am not a veteran or active member [of the armed forces]")
+    if (/\b(?:i\s+am\s+not\s+a\s+(?:protected\s+)?veteran|no,?\s+i\s+am\s+not|not\s+a\s+(?:protected\s+)?veteran|non-?veteran|do\s+not\s+identify|not\s+applicable)\b/.test(t)) {
       return false;
     }
-    return /\b(?:protected\s+veteran|yes\b)\b/.test(t);
+    // 3. Any remaining affirmative veteran phrase
+    if (/\b(?:i\s+am\s+a\s+(?:protected\s+)?veteran|disabled\s+veteran|recently\s+separated|active\s+duty|armed\s+forces|medal\s+veteran|protected\s+veteran|yes\b)\b/.test(t)) {
+      return true;
+    }
+    return false;
+  }
+
+  function _stripApos(s) {
+    return String(s || '').replace(/['’`]/g, '');
   }
 
   function _isSafeMatch(targetLower, optText) {
     const t = String(optText || '').trim().toLowerCase();
     if (!t) return false;
 
-    // 1. Strict Gender guard
-    if ((targetLower === 'male' || targetLower === 'man') && t.includes('female')) return false;
-    // 2. Strict Degree guard
+    // 1. Strict Gender guard (block female / woman / women when picking male / man!)
+    if ((targetLower === 'male' || targetLower === 'man') && /\bfemale\b|\bwoman\b|\bwomen\b/.test(t)) return false;
+    // 2. Strict Yes/No word-boundary guard (never match "Non-binary" for "No"!)
+    if (targetLower === 'no' && !/\bno\b/.test(t)) return false;
+    if (targetLower === 'yes' && !/\byes\b/.test(t)) return false;
+    // 3. Strict Degree guard
     if (targetLower.includes('master') && t.includes('bachelor')) return false;
     if (targetLower.includes('bachelor') && t.includes('master')) return false;
-    // 3. Strict Veteran negation guard (NEVER pick an affirmative veteran option for Nitin!)
+    // 4. Strict Veteran negation guard (NEVER pick an affirmative veteran option for Nitin!)
     if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
       if (_isAffirmativeVeteranOption(t)) return false;
       if (!_isNegatedText(t)) return false;
     }
-    // 4. General negation polarity guard (except "Asian (Not Hispanic or Latino)" where "not" modifies Hispanic)
+    // 5. General negation polarity guard (except "Asian (Not Hispanic or Latino)" where "not" modifies Hispanic)
     const targetNeg = _isNegatedText(targetLower) && !targetLower.includes('asian');
     const optNeg = _isNegatedText(t) && !t.includes('not hispanic');
     if (targetNeg && !optNeg) return false;
-    if (!targetNeg && targetLower !== 'asian' && optNeg && (targetLower === 'yes' || targetLower.startsWith('yes'))) return false;
+    if (!targetNeg && !targetLower.includes('asian') && optNeg && (targetLower === 'yes' || targetLower.startsWith('yes'))) return false;
     return true;
   }
 
@@ -657,6 +853,7 @@
     for (const rawTarget of list) {
       const targetLower = String(rawTarget || '').toLowerCase().trim();
       if (!targetLower) continue;
+      const targetNoApos = _stripApos(targetLower);
       const safeOpts = opts.filter((o) => _isSafeMatch(targetLower, o.innerText || o.text || ''));
       if (!safeOpts.length) continue;
 
@@ -668,11 +865,11 @@
         });
         if (usMatch) return usMatch;
       }
-      // Special high-precision Veteran negative matcher (prefers "I am not a veteran" over "not a protected veteran"!)
+      // Special high-precision Veteran negative matcher (prefers "I am not a veteran" / "No, I am not a veteran..." over "not a protected veteran"!)
       if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
         const notVetExact = safeOpts.find((o) => {
           const t = (o.innerText || o.text || '').trim().toLowerCase();
-          return /\b(?:i\s+am\s+not\s+a\s+veteran|not\s+a\s+veteran|non-?veteran)\b/.test(t) && !t.includes('protected');
+          return /\b(?:no,?\s+i\s+am\s+not\s+a\s+veteran|i\s+am\s+not\s+a\s+veteran|not\s+a\s+veteran|non-?veteran)\b/.test(t) && !t.includes('protected');
         });
         if (notVetExact) return notVetExact;
         const vetNo = safeOpts.find((o) => {
@@ -686,20 +883,27 @@
         });
         if (vetNo) return vetNo;
       }
-      // 1. Exact match
+      // 1. Exact match (with apostrophe-insensitive fallback so "Master's Degree" == "Masters Degree"!)
       let m = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase() === targetLower);
       if (m) return m;
+      m = safeOpts.find((o) => _stripApos((o.innerText || o.text || '').trim().toLowerCase()) === targetNoApos);
+      if (m) return m;
       // 2. Starts-with match
-      m = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase().startsWith(targetLower));
+      m = safeOpts.find((o) => _stripApos((o.innerText || o.text || '').trim().toLowerCase()).startsWith(targetNoApos));
       if (m) return m;
-      // 3. Contains match
-      m = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase().includes(targetLower));
+      // 3. Contains match (avoid matching "East Asian" when plain "Asian" is requested if "South Asian" exists!)
+      if (targetNoApos === 'asian') {
+        const southAsian = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase().includes('south asian'));
+        if (southAsian) return southAsian;
+      }
+      m = safeOpts.find((o) => _stripApos((o.innerText || o.text || '').trim().toLowerCase()).includes(targetNoApos));
       if (m) return m;
-      // 4. Token overlap for multi-word terms like "Business Administration" / "Computer Engineering"
-      const tokens = targetLower.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !['the', 'and', 'for', 'not'].includes(w));
+      // 4. Token overlap for multi-word terms like "Business Administration" / "Raleigh, North Carolina"
+      const expandedTarget = targetNoApos.replace(/\bnc\b/g, 'north carolina').replace(/\busa\b/g, 'united states');
+      const tokens = expandedTarget.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !['the', 'and', 'for', 'not'].includes(w));
       if (tokens.length >= 2) {
         m = safeOpts.find((o) => {
-          const t = (o.innerText || o.text || '').trim().toLowerCase();
+          const t = _stripApos((o.innerText || o.text || '').trim().toLowerCase());
           return tokens.every((w) => t.includes(w));
         });
         if (m) return m;
@@ -1051,6 +1255,7 @@
         // Fix if unselected OR if mistakenly set to an affirmative veteran option (including "I identify as a veteran, just not a protected veteran"!)
         if (isUnselected || _isAffirmativeVeteranOption(txt)) {
           const ok = await selectListboxButtonOption(btn, [
+            'No, I am not a veteran or active member',
             'I am not a veteran',
             'Not a veteran',
             'I am not a protected veteran',
@@ -1063,10 +1268,10 @@
       } else if (isUnselected && /hispanic|latino/.test(lbl)) {
         if (await selectListboxButtonOption(btn, ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'])) filled += 1;
       } else if (isUnselected && /race|ethnic/.test(lbl)) {
-        if (await selectListboxButtonOption(btn, ['Asian (United States of America)', 'Asian (Not Hispanic or Latino)', 'South Asian', 'Asian'])) {
+        if (await selectListboxButtonOption(btn, ['South Asian', 'Asian (United States of America)', 'Asian (Not Hispanic or Latino)', 'Asian'])) {
           filled += 1;
         }
-      } else if (isUnselected && /\bgender\b|\bsex\b/.test(lbl)) {
+      } else if (isUnselected && /\bgender\b|\bsex\b/.test(lbl) && !/transgender|orientation/.test(lbl)) {
         if (await selectListboxButtonOption(btn, ['Male', 'Man'])) filled += 1;
       } else if (isUnselected && /disab/.test(lbl)) {
         if (
@@ -1082,58 +1287,319 @@
       }
     }
 
+    // 3. Greenhouse & Modern React-Select EEO / U.S. Standard Demographic Comboboxes
+    // Run Hispanic/Latino BEFORE Race so conditional `#race` mounts and gets filled in Pass 3b!
+    const fillDemographicComboboxes = async (onlyRace = false) => {
+      const cbs = Array.from(document.querySelectorAll('input[role="combobox"]')).filter(
+        (cb) => !cb.disabled && isComboboxVisible(cb) && !(cb.id || '').includes('iti-'),
+      );
+      for (const cb of cbs) {
+        if (hasComboboxValue(cb)) continue;
+        const idLow = (cb.id || '').toLowerCase();
+        const lbl = getRichLabel(cb).toLowerCase();
+        const inDemo = Boolean(cb.closest('.eeoc__container, #demographic-section, .demographic--container, [class*="eeoc"], [class*="demographic"]'));
+        const isRace = idLow === 'race' || /racial|ethnic|\brace\b/.test(lbl);
+
+        if (onlyRace) {
+          if (!isRace) continue;
+          if (
+            await selectComboboxOption(
+              cb,
+              ['South Asian', 'Asian (United States of America)', 'Asian (Not Hispanic or Latino)', 'Asian'],
+              { openFirst: true },
+            )
+          ) {
+            filled += 1;
+          }
+          continue;
+        }
+        if (isRace) continue; // Handled in Pass 3b after Hispanic/Latino triggers conditional #race
+
+        if (idLow === 'veteran_status' || /\bveteran\b/.test(lbl)) {
+          if (
+            await selectComboboxOption(
+              cb,
+              [
+                'No, I am not a veteran or active member',
+                'I am not a veteran',
+                'Not a veteran',
+                'I am not a protected veteran',
+                'No, I am not a protected veteran',
+                'Not a protected veteran',
+                'No',
+              ],
+              { openFirst: true },
+            )
+          ) {
+            filled += 1;
+          }
+        } else if (idLow === 'hispanic_ethnicity' || /hispanic|latino/.test(lbl)) {
+          if (await selectComboboxOption(cb, ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'], { openFirst: true })) {
+            filled += 1;
+          }
+        } else if (/transgender/.test(lbl)) {
+          if (await selectComboboxOption(cb, ["I don't wish to answer", 'Decline To Self Identify', 'Prefer not to answer'], { openFirst: true })) {
+            filled += 1;
+          }
+        } else if (/sexual\s*orientation/.test(lbl)) {
+          if (await selectComboboxOption(cb, ["I don't wish to answer", 'Decline To Self Identify', 'Prefer not to answer'], { openFirst: true })) {
+            filled += 1;
+          }
+        } else if (idLow === 'gender' || (/\bgender\b/.test(lbl) && !/transgender/.test(lbl))) {
+          if (await selectComboboxOption(cb, ['Male', 'Man'], { openFirst: true })) {
+            filled += 1;
+          }
+        } else if (/disab|chronic\s+condition/.test(lbl) && (inDemo || /self-?identif|major\s+life\s+activit|disability/.test(lbl))) {
+          if (
+            await selectComboboxOption(
+              cb,
+              ['No, I do not have a disability', 'I do not have a disability', 'No'],
+              { openFirst: true },
+            )
+          ) {
+            filled += 1;
+          }
+        }
+      }
+    };
+
+    await fillDemographicComboboxes(false);
+    // Let conditional `#race` mount after `#hispanic_ethnicity` = "No", then fill Race/Ethnicity comboboxes!
+    await sleep(320);
+    await fillDemographicComboboxes(true);
+
     return filled;
   }
 
-  async function selectComboboxOption(cb, targetVal, searchHint = '') {
-    const ctrl = cb.closest('.select__control, [class*="control"]');
-    const toggleBtn = ctrl ? ctrl.querySelector('button') : null;
-    if (toggleBtn) {
-      toggleBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      toggleBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-      toggleBtn.click();
-    } else if (ctrl) {
-      ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      ctrl.click();
+  /**
+   * Dedicated Greenhouse Standard & Education Block Filler:
+   * - Personal Info (#first_name, #last_name, #email, #country -> United States +1, #phone -> 984-382-9995)
+   * - Async Geocode Location (#candidate-location -> Raleigh, North Carolina, United States)
+   * - Education 1 (NCSU -> Master's Degree, Engineering Management fallback Business Administration, Aug 2025 - May 2027)
+   * - Education 2 (auto-clicks "Add another" for VIT -> Bachelor's Degree, Computer Engineering fallback Computer Science, Aug 2019 - Aug 2023;
+   *   cleanly removes block --1 if VIT isn't present in that company's Greenhouse school catalog!)
+   */
+  async function fillGreenhouseStandardAndEducation() {
+    if (!isGreenhouseSite()) return 0;
+    let filled = 0;
+
+    const fillTextIfEmpty = (sel, val, countIntoOuter = true) => {
+      const el = document.querySelector(sel);
+      if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) return false;
+      setVal(el, val);
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+      highlightField(el, '#10b981');
+      if (countIntoOuter) filled += 1;
+      return true;
+    };
+
+    // 1. Personal Info
+    fillTextIfEmpty('#first_name', P.first);
+    fillTextIfEmpty('#last_name', P.last);
+    fillTextIfEmpty('#email', P.email);
+
+    const countryCb = document.querySelector('input#country[role="combobox"]');
+    if (countryCb && !countryCb.disabled && isComboboxVisible(countryCb) && !hasComboboxValue(countryCb)) {
+      if (await selectComboboxOption(countryCb, ['United States +1', 'United States'], { search: ['United States'], openFirst: false })) {
+        filled += 1;
+      }
     }
-    cb.focus();
+    const phoneVal = hasCountryCodeDropdown() ? P.phoneLocal : P.phone;
+    fillTextIfEmpty('#phone', phoneVal);
 
-    const searchTxt = (searchHint || '').trim();
-    const isAsync = /raleigh|north carolina|university|college|school/i.test(searchTxt || targetVal);
-    if (searchTxt) {
-      setVal(cb, searchTxt);
-      await sleep(isAsync ? 680 : 320);
-    } else {
-      await sleep(260);
+    // 2. Async Geocode Location (City)* (`#candidate-location`)
+    const locCb = document.querySelector('input#candidate-location[role="combobox"]');
+    if (locCb && !locCb.disabled && isComboboxVisible(locCb) && !hasComboboxValue(locCb)) {
+      if (
+        await selectComboboxOption(
+          locCb,
+          ['Raleigh, North Carolina, United States', 'Raleigh, North Carolina', 'Raleigh, NC'],
+          { search: ['Raleigh, North Carolina', 'Raleigh'], isAsync: true, openFirst: false },
+        )
+      ) {
+        filled += 1;
+      }
     }
 
-    const readVisibleOpts = () =>
-      Array.from(document.querySelectorAll('.select__option, [class*="select__option"], [role="option"]')).filter(
-        (o) => !o.closest('.iti__country-list') && isVisible(o),
-      );
+    // 3. Education Blocks (`#school--0` NCSU, plus `#school--1` VIT via "Add another")
+    const fillGhEduIdx = async (idx, cfg) => {
+      let blockFilled = 0;
+      const schoolCb = document.querySelector(`input#school--${idx}[role="combobox"]`);
+      if (!schoolCb || schoolCb.disabled || !isComboboxVisible(schoolCb)) return { schoolOk: false, blockFilled: 0 };
 
-    let opts = readVisibleOpts();
-    // If empty and we haven't typed yet, try typing the target value as a search query!
-    if (opts.length === 0 && !searchTxt && targetVal.length <= 36) {
-      setVal(cb, targetVal);
-      await sleep(450);
-      opts = readVisibleOpts();
+      let schoolOk = hasComboboxValue(schoolCb);
+      if (!schoolOk) {
+        schoolOk = await selectComboboxOption(schoolCb, cfg.schools, {
+          search: cfg.schoolQueries,
+          isAsync: true,
+          openFirst: false,
+        });
+        if (schoolOk) blockFilled += 1;
+      }
+      if (!schoolOk) return { schoolOk: false, blockFilled };
+
+      const degCb = document.querySelector(`input#degree--${idx}[role="combobox"]`);
+      if (degCb && !degCb.disabled && isComboboxVisible(degCb) && !hasComboboxValue(degCb)) {
+        if (await selectComboboxOption(degCb, cfg.degrees, { openFirst: true })) blockFilled += 1;
+      }
+      const discCb = document.querySelector(`input#discipline--${idx}[role="combobox"]`);
+      if (discCb && !discCb.disabled && isComboboxVisible(discCb) && !hasComboboxValue(discCb)) {
+        if (await selectComboboxOption(discCb, cfg.disciplines, { openFirst: true })) blockFilled += 1;
+      }
+      const smCb = document.querySelector(`input#start-month--${idx}[role="combobox"]`);
+      if (smCb && !smCb.disabled && isComboboxVisible(smCb) && !hasComboboxValue(smCb)) {
+        if (await selectComboboxOption(smCb, [cfg.startMonth], { openFirst: true })) blockFilled += 1;
+      }
+      if (fillTextIfEmpty(`#start-year--${idx}`, cfg.startYear, false)) blockFilled += 1;
+      const emCb = document.querySelector(`input#end-month--${idx}[role="combobox"]`);
+      if (emCb && !emCb.disabled && isComboboxVisible(emCb) && !hasComboboxValue(emCb)) {
+        if (await selectComboboxOption(emCb, [cfg.endMonth], { openFirst: true })) blockFilled += 1;
+      }
+      if (fillTextIfEmpty(`#end-year--${idx}`, cfg.endYear, false)) blockFilled += 1;
+      return { schoolOk: true, blockFilled };
+    };
+
+    const edu0 = await fillGhEduIdx(0, {
+      schools: ['North Carolina State University', 'North Carolina State University - Raleigh', 'NC State University'],
+      schoolQueries: ['North Carolina State University', 'NC State'],
+      degrees: ["Master's Degree", "Master's", 'Master of Engineering', 'Master of Science', 'Master'],
+      disciplines: ['Engineering Management', 'Business Administration', 'Business Management', 'Business', 'Management', 'Engineering'],
+      startMonth: 'August',
+      startYear: '2025',
+      endMonth: 'May',
+      endYear: '2027',
+    });
+    filled += edu0.blockFilled;
+
+    // Add Education 2 (VIT) cleanly if Education 1 succeeded!
+    const eduContainer = document.querySelector('.education--container');
+    if (edu0.schoolOk && eduContainer) {
+      let addedByToby = false;
+      if (!document.querySelector('input#school--1') && eduContainer.dataset.tobyAddedVit !== '1') {
+        const addBtn = eduContainer.querySelector('button.add-another-button');
+        if (addBtn && isVisible(addBtn)) {
+          eduContainer.dataset.tobyAddedVit = '1';
+          addBtn.click();
+          addedByToby = true;
+          await sleep(350);
+        }
+      }
+      if (document.querySelector('input#school--1')) {
+        const edu1 = await fillGhEduIdx(1, {
+          schools: ['Vellore Institute of Technology', 'Vellore Institute of Technology (VIT)', 'VIT University'],
+          schoolQueries: ['Vellore Institute of Technology', 'VIT University'],
+          degrees: ["Bachelor's Degree", "Bachelor's", 'Bachelor of Technology', 'Bachelor of Engineering', 'Bachelor of Science', 'Bachelor'],
+          disciplines: ['Computer Engineering', 'Computer Science and Engineering', 'Computer Science', 'Engineering'],
+          startMonth: 'August',
+          startYear: '2019',
+          endMonth: 'August',
+          endYear: '2023',
+        });
+        if (edu1.schoolOk) {
+          filled += edu1.blockFilled;
+        } else if (addedByToby) {
+          // Roll back Education 2 if this company's Greenhouse school list doesn't include VIT, so no blank required fields remain!
+          const forms = eduContainer.querySelectorAll('.education--form');
+          const lastForm = forms[forms.length - 1];
+          const removeBtn = lastForm?.querySelector('button[aria-label="Remove education"]');
+          if (removeBtn) {
+            removeBtn.click();
+            await sleep(200);
+          }
+        }
+      }
     }
 
-    const chosen = _matchOptionElement(opts, [targetVal]);
-    if (chosen) {
+    return filled;
+  }
+
+  async function selectComboboxOption(cb, targetCandidates, optsOrSearch = {}) {
+    const candidates = (Array.isArray(targetCandidates) ? targetCandidates : [targetCandidates])
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    if (!candidates.length) return false;
+
+    const optsCfg = typeof optsOrSearch === 'string' ? { search: optsOrSearch ? [optsOrSearch] : [] } : optsOrSearch || {};
+    const searchListRaw = Array.isArray(optsCfg.search)
+      ? optsCfg.search
+      : optsCfg.search
+        ? [optsCfg.search]
+        : [];
+    const ctrl = getComboboxContainer(cb);
+    const toggleBtn = getComboboxToggleBtn(cb);
+    const isAsyncOnly = Boolean(optsCfg.isAsync) || !toggleBtn;
+    const tryOpenFirst = optsCfg.openFirst !== false && !isAsyncOnly;
+
+    try {
+      cb.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {}
+
+    const clickOptionCleanly = async (chosen) => {
       chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
       chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
       chosen.click();
       highlightField(cb, '#10b981');
-      await sleep(120);
+      await sleep(140);
+      // Close menu cleanly (critical for multi-selects with closeMenuOnSelect=false so options never bleed into the next dropdown!)
+      await closeComboboxMenu(cb);
       return true;
+    };
+
+    // Pass 1: Open WITHOUT typing first (prevents apostrophe/wording mismatches from filtering options down to "No options"!)
+    if (tryOpenFirst) {
+      await openComboboxMenu(cb);
+      let opts = [];
+      for (let i = 0; i < 4; i++) {
+        opts = readComboboxOptionsFor(cb);
+        if (opts.length > 0) break;
+        await sleep(95);
+      }
+      if (opts.length > 0) {
+        const chosen = _matchOptionElement(opts, candidates);
+        if (chosen) return clickOptionCleanly(chosen);
+      }
     }
 
-    // Close menu cleanly if no match
-    if (toggleBtn) toggleBtn.click();
-    else cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-    await sleep(90);
+    // Pass 2: Type search queries (handles async geocode Location, remote Greenhouse Schools, 244-option Country, etc.)
+    const queries = Array.from(
+      new Set(
+        [
+          ...searchListRaw,
+          ...candidates.filter((c) => c.length <= 52),
+        ]
+          .map((q) => String(q || '').trim())
+          .filter(Boolean),
+      ),
+    );
+
+    for (const q of queries) {
+      if (!getComboboxListbox(cb)) await openComboboxMenu(cb);
+      cb.focus();
+      setVal(cb, q);
+
+      const maxPolls = isAsyncOnly || /raleigh|north carolina|university|college|school|institute|united states/i.test(q) ? 12 : 5;
+      let opts = [];
+      for (let p = 0; p < maxPolls; p++) {
+        await sleep(220);
+        opts = readComboboxOptionsFor(cb);
+        if (opts.length > 0) {
+          // On async school/location search, wait one quick extra tick if list looks like unfiltered default page 1
+          const quickMatch = _matchOptionElement(opts, [...candidates, q]);
+          if (quickMatch) return clickOptionCleanly(quickMatch);
+        }
+        if (p >= 4 && hasComboboxNoOptionsMsg(cb)) break;
+      }
+
+      if (opts.length > 0) {
+        const chosen = _matchOptionElement(opts, [...candidates, q]);
+        if (chosen) return clickOptionCleanly(chosen);
+      }
+      setVal(cb, '');
+      await sleep(100);
+    }
+
+    setVal(cb, '');
+    await closeComboboxMenu(cb);
     return false;
   }
 
@@ -1178,11 +1644,12 @@
           ) {
             if (await selectWorkdayPromptOption(el, cands)) count += 1;
           } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
-            let ok = false;
-            for (const cand of cands) {
-              ok = await selectComboboxOption(el, cand, act.search || cand);
-              if (ok) break;
-            }
+            const isAsyncCb = /candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el);
+            const ok = await selectComboboxOption(el, cands, {
+              search: act.search ? [act.search] : [],
+              isAsync: isAsyncCb,
+              openFirst: !isAsyncCb,
+            });
             if (ok) count += 1;
           }
         } else if (act.action === 'click' && val) {
@@ -1255,6 +1722,35 @@
           count += 1;
         }
       });
+
+    // Also fill standard screening React-Select comboboxes locally when cloud AI is asleep!
+    const cbs = Array.from(document.querySelectorAll('input[role="combobox"]')).filter(
+      (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb) && !(cb.id || '').includes('iti-'),
+    );
+    for (const cb of cbs) {
+      const h = getRichLabel(cb).toLowerCase();
+      let cands = null;
+      if (/how\s+did\s+you\s+(?:learn|hear|find)|referral\s+source/.test(h)) {
+        cands = ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
+      } else if (/previously\s+worked.*contractor|worked.*as\s+a\s+contractor/.test(h)) {
+        cands = ['Never been a contractor or an employee', 'Never', 'No'];
+      } else if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at/.test(h)) {
+        cands = ['No', 'Never been a contractor or an employee'];
+      } else if (/highest\s+level\s+of\s+education\s+completed/.test(h)) {
+        cands = ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's"];
+      } else if (/authorized\s+to\s+work|legally\s+authorized|eligible\s+to\s+work/.test(h)) {
+        cands = ['Yes'];
+      } else if (/visa\s+sponsorship|require\s+sponsorship|sponsorship\s+now\s+or/.test(h)) {
+        cands = ['Yes'];
+      } else if (/willing\s+to\s+relocate|relocation|at\s+least\s+18/.test(h)) {
+        cands = ['Yes'];
+      } else if (/sms|whatsapp|text\s+message/.test(h)) {
+        cands = ['No'];
+      }
+      if (cands && (await selectComboboxOption(cb, cands, { openFirst: true }))) {
+        count += 1;
+      }
+    }
     return count;
   }
 
@@ -1269,6 +1765,19 @@
         missing.push({ el, label: f.label });
       }
     }
+    // Also detect required Greenhouse Resume/CV upload groups that still have no file attached!
+    document.querySelectorAll('.file-upload[aria-required="true"]').forEach((grp) => {
+      if (!isVisible(grp)) return;
+      const fi = grp.querySelector('input[type="file"]');
+      const hasFile =
+        (fi && fi.files && fi.files.length > 0) ||
+        Boolean(grp.querySelector('[class*="filename"], [data-testid*="remove"], button[aria-label*="Remove" i]')) ||
+        Boolean(grp.querySelector('textarea')?.value?.trim());
+      if (!hasFile) {
+        highlightField(grp, '#f59e0b');
+        missing.push({ el: grp, label: (grp.querySelector('.upload-label')?.innerText || 'Resume/CV').trim() });
+      }
+    });
     return missing;
   }
 
@@ -1337,8 +1846,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.5 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.5 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -1487,7 +1996,7 @@
   }
 
   async function runAiPassOnce(job) {
-    const fields = collectUnfilledFields();
+    const fields = await collectUnfilledFieldsWithOptions();
     if (!fields.length) return { ok: true, count: 0, needsUser: [] };
     const resp = await new Promise((resolve) => {
       chrome.runtime.sendMessage(
@@ -1517,14 +2026,16 @@
       showBanner('🧠 Toby AI is reading the screen layout & filling fields...', job, false);
       const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(false);
       if (attachedRes) await sleep(800);
+      const ghFilled = await fillGreenhouseStandardAndEducation();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
+      const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let res = await runAiPassOnce(currentJob || job);
-      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + wdEduFilled + wdSelfIdFilled + (res.count || 0);
+      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + wdEduFilled + wdSelfIdFilled + (res.count || 0);
 
       if (!res.ok) {
         // Cloud AI unavailable (e.g. cold start) -> use local deterministic fallback cleanly!
-        total = await runOfflineFallbackFill();
+        total += await runOfflineFallbackFill();
         const miss = findMissingRequiredNodes().length;
         showBanner(
           `⚡ Cloud AI waking (${res.error?.slice(0, 45) || 'retry'}) — local fill updated ${total} fields. Click 🧠 AI Fill Screen in a few sec!`,
@@ -1535,11 +2046,13 @@
         return;
       }
 
-      // Dynamic follow-up pass: if selecting Country / Sponsorship revealed NEW fields, fill them too!
+      // Dynamic follow-up pass: catch newly revealed conditional fields (required OR optional, like Greenhouse #race!)
       await sleep(450);
-      const afterFields = collectUnfilledFields().filter((f) => f.required);
-      if (afterFields.length > 0 && afterFields.length <= 12 && total > 0) {
-        showBanner(`🧠 Filled ${total} fields — checking ${afterFields.length} newly revealed required fields...`, job, false);
+      total += await fillWorkdayVoluntarySelfId();
+      const afterFields = collectUnfilledFields();
+      const newlyRevealed = afterFields.filter((f) => f.required || !seenKeysBefore.has(`${f.kind}::${f.label}`));
+      if (newlyRevealed.length > 0 && newlyRevealed.length <= 12 && total > 0) {
+        showBanner(`🧠 Filled ${total} fields — checking ${newlyRevealed.length} newly revealed fields...`, job, false);
         const res2 = await runAiPassOnce(job);
         if (res2.ok) total += res2.count || 0;
       }
@@ -1597,22 +2110,26 @@
       // Let Workday / Greenhouse / Ashby auto-parse resume before AI inspects remaining fields
       if (attachedRes) await sleep(initStep?.isAutofillResume ? 1100 : 850);
 
-      // 2. Workday Education + Voluntary Self-ID Pass + AI-First Visual + Layout Pass
+      // 2. Greenhouse Standard/Education + Workday Education + Voluntary Self-ID + AI-First Visual + Layout Pass
       showBanner('🧠 Toby AI is reading the screen layout & filling every field...', job, false);
+      const ghFilled = await fillGreenhouseStandardAndEducation();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
+      const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let aiRes = await runAiPassOnce(job);
-      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + wdEduFilled + wdSelfIdFilled + (aiRes.count || 0);
+      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + wdEduFilled + wdSelfIdFilled + (aiRes.count || 0);
 
       if (!aiRes.ok) {
         const fallbackFilled = await runOfflineFallbackFill();
         filled += fallbackFilled;
       } else {
-        // Dynamic follow-up pass for newly revealed conditional fields (e.g. after selecting Country or Sponsorship)
+        // Dynamic follow-up pass for newly revealed conditional fields (required OR optional like #race!)
         await sleep(500);
-        const remainingReq = collectUnfilledFields().filter((f) => f.required);
-        if (remainingReq.length > 0 && remainingReq.length <= 12) {
-          showBanner(`🧠 Checking ${remainingReq.length} newly revealed fields...`, job, false);
+        filled += await fillWorkdayVoluntarySelfId();
+        const remainingAfter = collectUnfilledFields();
+        const newlyRevealed = remainingAfter.filter((f) => f.required || !seenKeysBefore.has(`${f.kind}::${f.label}`));
+        if (newlyRevealed.length > 0 && newlyRevealed.length <= 12) {
+          showBanner(`🧠 Checking ${newlyRevealed.length} newly revealed fields...`, job, false);
           const aiRes2 = await runAiPassOnce(job);
           if (aiRes2.ok) filled += aiRes2.count || 0;
         }

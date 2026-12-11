@@ -42,6 +42,35 @@ async function matchJobByUrl(pageUrl, pageTitle = '') {
   }
 }
 
+function extractGreenhouseJobId(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const ghJid = u.searchParams.get('gh_jid');
+    if (ghJid && /^\d{6,12}$/.test(ghJid)) return ghJid;
+    if (/greenhouse\.io$/i.test(u.hostname)) {
+      const tok = u.searchParams.get('token');
+      if (tok && /^\d{6,12}$/.test(tok)) return tok;
+      const pm = u.pathname.match(/\/jobs\/(\d{6,12})\b/);
+      if (pm) return pm[1];
+    }
+    const cm = u.pathname.match(/\/(?:careers\/search|jobs|positions)\/(\d{6,12})\b/);
+    if (cm) return cm[1];
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function sameGreenhouseJob(urlA, urlB) {
+  const idA = extractGreenhouseJobId(urlA);
+  const idB = extractGreenhouseJobId(urlB);
+  return Boolean(idA && idB && idA === idB);
+}
+
+function isGreenhouseEmbedUrl(rawUrl) {
+  return /greenhouse\.io\/embed\/job_app/i.test(String(rawUrl || ''));
+}
+
 function sameWorkdayJobOrHost(urlA, urlB) {
   try {
     const a = new URL(urlA);
@@ -105,8 +134,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg?.type === 'TOBY_GET_JOB_AND_PDFS') {
     (async () => {
-      const pageUrl = msg.pageUrl || sender?.tab?.url || '';
-      const pageTitle = msg.pageTitle || sender?.tab?.title || '';
+      const frameUrl = msg.pageUrl || '';
+      const tabUrl = sender?.tab?.url || '';
+      // For cross-origin Greenhouse embeds (e.g. lucidmotors.com -> job-boards.greenhouse.io/embed/job_app),
+      // prefer the parent tab URL when available, and also cross-match by gh_jid / token!
+      const pageUrl = (isGreenhouseEmbedUrl(frameUrl) && tabUrl) ? tabUrl : (frameUrl || tabUrl);
+      const pageTitle = (isGreenhouseEmbedUrl(frameUrl) && sender?.tab?.title) ? sender.tab.title : (msg.pageTitle || sender?.tab?.title || '');
       const stored = await chrome.storage.local.get(['activeJob']);
       let job = stored.activeJob || null;
 
@@ -117,10 +150,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         job.url &&
         (pageUrl.includes(job.url.split('?')[0]) ||
           job.url.includes(pageUrl.split('?')[0]) ||
+          sameGreenhouseJob(pageUrl, job.url) ||
+          sameGreenhouseJob(frameUrl, job.url) ||
           sameWorkdayJobOrHost(pageUrl, job.url));
 
       if (!urlMatches && !isJustTailored) {
-        const matched = await matchJobByUrl(pageUrl, pageTitle);
+        let matched = await matchJobByUrl(pageUrl, pageTitle);
+        if (!matched && frameUrl && frameUrl !== pageUrl) {
+          matched = await matchJobByUrl(frameUrl, pageTitle);
+        }
         if (matched) {
           job = { ...matched, savedAt: Date.now() };
           await chrome.storage.local.set({ activeJob: job });
@@ -172,6 +210,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       try {
+        const frameUrl = msg.pageUrl || '';
+        const tabUrl = sender?.tab?.url || '';
+        const canonicalUrl = (isGreenhouseEmbedUrl(frameUrl) && tabUrl) ? tabUrl : (frameUrl || tabUrl);
+        const canonicalTitle = (isGreenhouseEmbedUrl(frameUrl) && sender?.tab?.title) ? sender.tab.title : (msg.pageTitle || sender?.tab?.title || '');
         const res = await fetch(`${RENDER_BASE}/api/toby/smart-fill`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -179,8 +221,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             fields: msg.fields || [],
             screenshot_b64,
             has_country_dropdown: Boolean(msg.hasCountryDropdown),
-            page_url: msg.pageUrl || sender?.tab?.url || '',
-            page_title: msg.pageTitle || sender?.tab?.title || '',
+            page_url: canonicalUrl,
+            page_title: canonicalTitle,
             page_context: msg.pageContext || '',
             job: msg.job || null,
           }),
@@ -240,10 +282,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_TAILOR_THIS_PAGE') {
     (async () => {
       try {
+        const scraped = { ...(msg.scraped || {}) };
+        // If triggered from inside a Greenhouse embed iframe, use the parent tab URL & parse `for=` board company hint!
+        if (isGreenhouseEmbedUrl(scraped.url)) {
+          try {
+            const u = new URL(scraped.url);
+            const boardFor = (u.searchParams.get('for') || '').trim();
+            if (boardFor && !scraped.company) scraped.company = boardFor;
+          } catch {}
+          if (sender?.tab?.url && sender.tab.url.startsWith('http')) {
+            scraped.url = sender.tab.url.split('#')[0];
+          }
+          if (sender?.tab?.title && (!scraped.page_title || /greenhouse/i.test(scraped.page_title))) {
+            scraped.page_title = sender.tab.title;
+          }
+        }
         const res = await fetch(`${RENDER_BASE}/api/lauren/tailor-single`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(msg.scraped || {}),
+          body: JSON.stringify(scraped),
         });
         const data = await res.json();
         if (res.ok && data?.ok && data.job) {

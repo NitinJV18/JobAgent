@@ -171,7 +171,9 @@ async function runOnActiveTab(msgType, label) {
     statusEl.textContent = `✅ ${label} started!`;
   } catch {
     try {
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['autofill.js'] });
+      await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['autofill.js'] });
+      await new Promise((r) => setTimeout(r, 350));
+      chrome.tabs.sendMessage(tab.id, { type: msgType }).catch(() => {});
       statusEl.textContent = '✅ Injected Toby AI into this page!';
     } catch {
       statusEl.textContent = '⚠️ Open a job application tab first.';

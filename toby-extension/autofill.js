@@ -1175,7 +1175,19 @@
         : ["Bachelor's", "Bachelor's Degree", 'Bachelor of Technology', 'Bachelor of Engineering', 'Bachelor of Science', 'Bachelor', 'Undergraduate'];
 
       const fieldCandidates = isNcsu
-        ? ['Engineering Management', 'Business Administration', 'Business Management', 'Business Admin', 'Management']
+        ? [
+            'Engineering Management',
+            'Engineering',
+            'Industrial Engineering',
+            'Systems Engineering',
+            'Operations Research & Strategy',
+            'Operations Management',
+            'Technology Management',
+            'Business Administration',
+            'Business Management',
+            'Business Admin',
+            'Management',
+          ]
         : ['Computer Engineering', 'Computer Science and Engineering', 'Computer Science'];
 
       // 1. Degree* dropdown (Workday listbox button OR native select)
@@ -1543,7 +1555,19 @@
       schools: ['North Carolina State University - Raleigh', 'North Carolina State University', 'NC State University'],
       schoolQueries: ['North Carolina State University', 'NC State'],
       degrees: ["Master's Degree", "Master's", 'Master of Engineering', 'Master of Science', 'Master'],
-      disciplines: ['Engineering Management', 'Business Administration', 'Business Management', 'Business', 'Management', 'Engineering'],
+      disciplines: [
+        'Engineering Management',
+        'Engineering',
+        'Industrial Engineering',
+        'Systems Engineering',
+        'Operations Research & Strategy',
+        'Operations Management',
+        'Technology Management',
+        'Business Administration',
+        'Business Management',
+        'Business',
+        'Management',
+      ],
       startMonth: 'August',
       startYear: '2025',
       endMonth: 'May',
@@ -1979,8 +2003,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7.2 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7.3 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">

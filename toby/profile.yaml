@@ -63,6 +63,12 @@ education:
     degree_full: "Master of Engineering Management (MEM)"
     field_of_study: "Engineering Management"
     field_of_study_fallbacks:
+      - "Engineering"
+      - "Industrial Engineering"
+      - "Systems Engineering"
+      - "Operations Research & Strategy"
+      - "Operations Management"
+      - "Technology Management"
       - "Business Administration"
       - "Business Management"
       - "Management"

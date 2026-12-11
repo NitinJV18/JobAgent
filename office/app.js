@@ -928,6 +928,7 @@ function isTobyExtensionInstalled() {
 
 let loftLiveSynced = false;
 let loftSyncInFlight = false;
+let tobyMutationInFlight = 0;
 let lastSheetSyncLabel = '';
 let tobyLocalStateHoldUntil = 0;
 
@@ -1103,8 +1104,9 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
 }
 
 async function syncLoftFromSheet(force = false, showFeedback = false) {
-  if (loftSyncInFlight && !force) return false;
+  if (!force && (loftSyncInFlight || tobyMutationInFlight > 0)) return false;
   loftSyncInFlight = true;
+  const syncStartedAt = Date.now();
   try {
     const q = force ? `refresh=1&t=${Date.now()}` : `t=${Date.now()}`;
     for (const base of getCloudApiBases()) {
@@ -1112,6 +1114,8 @@ async function syncLoftFromSheet(force = false, showFeedback = false) {
         const res = await fetchWithTimeout(`${base}/api/loft/sync?${q}`, {}, 15000);
         if (!res.ok) continue;
         const data = await res.json();
+        // Never let a stale background sync overwrite an active user Applied/Skip click!
+        if (!force && tobyMutationInFlight > 0 && Date.now() - syncStartedAt < 25000) return false;
         if (applyUnifiedLoftSnapshot(data)) {
           localBridgeAvailable = true;
           if (base) bridgeBaseUrl = base;
@@ -1219,26 +1223,49 @@ async function mutateTobyRow(endpoint, bodyObj, successMsg, optimisticBucket, un
     if (selectedDrawer) renderDrawer();
   }
 
-  for (const base of getCloudApiBases()) {
-    try {
-      const res = await fetch(`${base}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyObj),
-      });
-      const data = await res.json();
-      if (data.ok) {
-        if (data.snapshot) applyUnifiedLoftSnapshot(data.snapshot);
-        else syncLoftFromSheet(true, false);
-        showToast(successMsg, undoAction ? 6500 : 3600, undoAction);
-        playSoftChime(optimisticBucket === 'applied' ? 783.99 : 587.33);
-        return true;
+  tobyMutationInFlight += 1;
+  let respData = null;
+  try {
+    const bases = getCloudApiBases();
+    for (let attempt = 0; attempt < 2 && !respData?.ok; attempt++) {
+      for (const base of bases) {
+        try {
+          const res = await fetchWithTimeout(
+            `${base}${endpoint}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(bodyObj),
+            },
+            20000,
+          );
+          const parsed = await res.json().catch(() => null);
+          if (res.ok && parsed?.ok) {
+            respData = parsed;
+            break;
+          }
+        } catch {
+          // Try next base or brief retry
+        }
       }
-    } catch {
-      // Try next base
+      if (!respData?.ok && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+      }
     }
+  } finally {
+    tobyMutationInFlight = Math.max(0, tobyMutationInFlight - 1);
   }
-  // Roll back on failure
+
+  if (respData?.ok) {
+    try {
+      if (respData.snapshot) applyUnifiedLoftSnapshot(respData.snapshot);
+      else syncLoftFromSheet(true, false);
+    } catch {}
+    showToast(successMsg, undoAction ? 6500 : 3600, undoAction);
+    playSoftChime(optimisticBucket === 'applied' ? 783.99 : 587.33);
+    return true;
+  }
+  // Roll back on genuine failure
   toby.queue_preview = snapBackup.q;
   toby.applied_jobs = snapBackup.a;
   toby.skipped_jobs = snapBackup.s;
@@ -1371,7 +1398,7 @@ async function skipClosedTobyJobs() {
         try {
           sessionStorage.setItem('toby_link_health_v1', JSON.stringify(tobyLinkHealth));
         } catch {}
-        if (data?.snapshot) applyLiveSheetSnapshot(data.snapshot);
+        if (data?.snapshot) applyUnifiedLoftSnapshot(data.snapshot);
         showToast(`✅ ${data.message || `Skipped ${closedRows.length} closed postings!`}`, 4800);
         playSoftChime(659.25);
         if (selectedDrawer === 'toby') renderDrawer({ force: true });

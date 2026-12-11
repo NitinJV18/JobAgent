@@ -543,10 +543,26 @@ def _update_sheet_range(range_a1: str, values: list[list[Any]]) -> bool:
 
 
 def _mark_sheet_row_applied(row_num: int) -> bool:
+    """Update Applied checkbox, Status, and timestamp note in ONE Sheets batchUpdate call (~2x faster)."""
     today = dt.date.today().isoformat()
-    ok1 = _update_sheet_range(f"Applications!A{row_num}:B{row_num}", [[True, "Applied"]])
-    _update_sheet_range(f"Applications!O{row_num}", [[f"Applied via Toby on {today}"]])
-    return ok1
+    sheet_id = os.environ.get("TRACKER_SHEET_ID", DEFAULT_SHEET_ID)
+    url = (
+        f"https://sheets.googleapis.com/v4/spreadsheets/{urllib.parse.quote(sheet_id)}"
+        "/values:batchUpdate"
+    )
+    body = {
+        "valueInputOption": "USER_ENTERED",
+        "data": [
+            {"range": f"Applications!A{row_num}:B{row_num}", "values": [[True, "Applied"]]},
+            {"range": f"Applications!O{row_num}", "values": [[f"Applied via Toby on {today}"]]},
+        ],
+    }
+    try:
+        res = _google_rest_json(url, method="POST", body=body, timeout=18)
+        _invalidate_sheet_cache()
+        return res is not None
+    except Exception:
+        return False
 
 
 def _skip_sheet_row(row_num: int) -> bool:
@@ -2256,14 +2272,19 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             ok = _mark_sheet_row_applied(row_num)
             snap = _get_live_sheet_snapshot(force=True)
             toby_info = snap.get("toby") or {}
-            emit_toby_state(
-                state="celebrating",
-                thought_bubble=f"Checked off {company} in your Live Sheet! {toby_info.get('count', 0)} unticked left.",
-                queue_count=int(toby_info.get("count", 0)),
-                submitted_total=int(toby_info.get("applied_count", 0)),
-                queue_preview=(toby_info.get("jobs") or [])[:25],
-                log_entry=f"Marked Row {row_num} ({company}) Applied via Loft/Extension",
-            )
+            try:
+                emit_toby_state(
+                    state="celebrating",
+                    thought_bubble=f"Checked off {company} in your Live Sheet! {toby_info.get('count', 0)} unticked left.",
+                    metrics={
+                        "queue_count": int(toby_info.get("count", 0)),
+                        "submitted_total": int(toby_info.get("applied_count", 0)),
+                    },
+                    queue_preview=(toby_info.get("jobs") or [])[:25],
+                    log_entry=f"Marked Row {row_num} ({company}) Applied via Loft/Extension",
+                )
+            except Exception:
+                pass
             resp_out = dict(toby_info)
             resp_out.update({"ok": ok, "message": f"Marked {company} as Applied!" if ok else "Sheet update failed", "snapshot": snap})
             self._send_json(200 if ok else 502, resp_out)

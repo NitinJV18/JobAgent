@@ -1879,22 +1879,36 @@
 
   function fillMotivationTextareasFromCoverLetter() {
     if (!cachedClText) return 0;
-    let count = 0;
+    const candidates = [];
     document.querySelectorAll('textarea').forEach((ta) => {
       if (ta.disabled || ta.readOnly || !isVisible(ta) || (ta.value || '').trim().length > 0) return;
-      const ctx = `${getRichLabel(ta)} ${getFieldHint(ta)}`.toLowerCase();
+      const lbl = getRichLabel(ta);
+      const hint = getFieldHint(ta);
+      const ctx = `${lbl} ${hint}`.toLowerCase();
       if (
         /\bwhy\b|want\s+to\s+work|interested\s+in|excites?\s+you|cover\s*letter|additional\s+info|anything\s+else|tell\s+us\s+about\s+yourself|motivation/.test(
           ctx,
         ) &&
         !/referral|salary|pronoun|address|phone/.test(ctx)
       ) {
-        setVal(ta, cachedClText);
-        ta.dispatchEvent(new Event('blur', { bubbles: true }));
-        highlightField(ta, '#10b981');
-        count += 1;
+        const isPrimaryWhy = /\bwhy\b|want\s+to\s+work|interested\s+in|excites?\s+you/.test(ctx);
+        const isReq = isFieldRequired(ta, lbl);
+        candidates.push({ ta, isPrimaryWhy, isReq });
       }
     });
+    if (!candidates.length) return 0;
+    // Prioritize required "Why <Company>?" boxes first so we don't duplicate the exact same text into an optional "Additional Information" box!
+    candidates.sort((a, b) => Number(b.isReq) - Number(a.isReq) || Number(b.isPrimaryWhy) - Number(a.isPrimaryWhy));
+    let count = 0;
+    let usedCoverLetter = false;
+    for (const item of candidates) {
+      if (usedCoverLetter && !item.isReq) continue;
+      setVal(item.ta, cachedClText);
+      item.ta.dispatchEvent(new Event('blur', { bubbles: true }));
+      highlightField(item.ta, '#10b981');
+      count += 1;
+      usedCoverLetter = true;
+    }
     return count;
   }
 
@@ -1940,7 +1954,7 @@
       (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb) && !(cb.id || '').includes('iti-'),
     );
     for (const cb of cbs) {
-      const h = getRichLabel(cb).toLowerCase();
+      const h = `${getRichLabel(cb)} ${getFieldHint(cb)}`.toLowerCase();
       let cands = null;
       if (/how\s+did\s+you\s+(?:learn|hear|find)|referral\s+source/.test(h)) {
         cands = ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
@@ -1954,7 +1968,13 @@
         cands = ['Yes'];
       } else if (/visa\s+sponsorship|require\s+sponsorship|sponsorship\s+now\s+or/.test(h)) {
         cands = ['Yes'];
-      } else if (/willing\s+to\s+relocate|relocation|willing\s+to\s+travel|driver'?s?\s+license|background\s+check|drug\s+screen|at\s+least\s+18/.test(h)) {
+      } else if (
+        /willing\s+to\s+relocate|relocation|willing\s+to\s+travel|working\s+in-?person|in-?office|open\s+to\s+working|hybrid|onsite|on-?site|driver'?s?\s+license|background\s+check|drug\s+screen|at\s+least\s+18/.test(
+          h,
+        )
+      ) {
+        cands = ['Yes'];
+      } else if (/ai\s+policy|confirm\s+your\s+understanding|selecting\s+["“']?yes["”']?|acknowledge|agree\s+to/.test(h)) {
         cands = ['Yes'];
       } else if (/sms|whatsapp|text\s+message/.test(h)) {
         cands = ['Yes'];
@@ -2062,8 +2082,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.8 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.8 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.8.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.8.1 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -2255,11 +2275,15 @@
       let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + wdEduFilled + wdSelfIdFilled + (res.count || 0);
 
       if (!res.ok) {
-        // Cloud AI unavailable (e.g. cold start) -> use local deterministic fallback cleanly!
+        // Cloud AI unavailable (e.g. HTTP 402 credits depleted or cold start) -> use local deterministic + Cover Letter fallback cleanly!
         total += await runOfflineFallbackFill();
         const miss = findMissingRequiredNodes().length;
+        const isBilling = /402|prepayment|credits?\s+are\s+depleted|billing/i.test(String(res.error || ''));
+        const reason = isBilling
+          ? '⚠️ AI Studio credits depleted (top up at ai.studio/projects)'
+          : `⚡ Cloud AI waking (${res.error?.slice(0, 45) || 'retry'})`;
         showBanner(
-          `⚡ Cloud AI waking (${res.error?.slice(0, 45) || 'retry'}) — local fill updated ${total} fields. Click 🧠 AI Fill Screen in a few sec!`,
+          `${reason} — local fill + Cover Letter filled ${total} field${total === 1 ? '' : 's'}${miss > 0 ? ` • ${miss} left` : '!'}.`,
           job,
           true,
           miss,

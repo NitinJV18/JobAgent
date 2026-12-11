@@ -618,7 +618,7 @@ _PDF_TEXT_CACHE_LOCK = threading.Lock()
 
 
 def _extract_pdf_text_pure(data: bytes) -> str:
-    """Zero-dependency pure-Python PDF text extractor for WeasyPrint PDFs (~0.1 MB RAM)."""
+    """Zero-dependency pure-Python PDF text extractor supporting BOTH PDF 1.4 and PDF 1.7 /ObjStm (Linux/Windows WeasyPrint)."""
     if not data:
         return ""
     objs: dict[int, bytes] = {}
@@ -636,6 +636,22 @@ def _extract_pdf_text_pure(data: bytes) -> str:
             except Exception:
                 return b""
         return raw
+
+    # Unpack PDF 1.5+ /ObjStm compressed object streams (used by Linux Render WeasyPrint 62+!)
+    for _oid, ob in list(objs.items()):
+        if b"/ObjStm" in ob:
+            fm = re.search(rb"/First\s+(\d+)", ob)
+            nm = re.search(rb"/N\s+(\d+)", ob)
+            dec = _get_stream(ob)
+            if fm and nm and dec:
+                first = int(fm.group(1))
+                n = int(nm.group(1))
+                hdr = dec[:first].decode("latin1", errors="ignore").split()
+                pairs = [(int(hdr[i]), int(hdr[i + 1])) for i in range(0, min(len(hdr) - 1, n * 2), 2)]
+                for idx, (sub_id, rel_off) in enumerate(pairs):
+                    start = first + rel_off
+                    end = first + pairs[idx + 1][1] if idx + 1 < len(pairs) else len(dec)
+                    objs[sub_id] = dec[start:end]
 
     def _parse_cmap(cmap_bytes: bytes) -> dict[int, str]:
         txt = cmap_bytes.decode("latin1", errors="ignore")
@@ -677,10 +693,16 @@ def _extract_pdf_text_pure(data: bytes) -> str:
                 fallback_cmap.update(cm)
                 font_cmaps[oid] = cm
 
+    if not fallback_cmap:
+        for ob in objs.values():
+            dec = _get_stream(ob)
+            if b"begincmap" in dec:
+                fallback_cmap.update(_parse_cmap(dec))
+
     name_to_cmap: dict[str, dict[int, str]] = {}
     for ob in objs.values():
         if b"/Font" in ob:
-            for fm in re.finditer(rb"/([A-Za-z0-9_]+)\s+(\d+)\s+\d+\s+R", ob):
+            for fm in re.finditer(rb"/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R", ob):
                 fname = fm.group(1).decode("latin1")
                 foid = int(fm.group(2))
                 if foid in font_cmaps:
@@ -695,14 +717,28 @@ def _extract_pdf_text_pure(data: bytes) -> str:
         cur_cmap = fallback_cmap
         for bt in re.findall(r"BT(.*?)ET", txt, re.S):
             parts: list[str] = []
+            prev_y: float | None = None
             for m in re.finditer(
-                r"/([A-Za-z0-9_]+)\s+[\d.]+\s+Tf|<([0-9A-Fa-f]+)>\s*Tj|\[(.*?)\]\s*TJ|(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Td",
+                r"/([A-Za-z0-9_.-]+)\s+[\d.]+\s+Tf"
+                r"|<([0-9A-Fa-f]+)>\s*Tj"
+                r"|\[(.*?)\]\s*TJ"
+                r"|(?:-?\d+(?:\.\d+)?\s+){4}(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Tm"
+                r"|(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Td",
                 bt,
                 re.S,
             ):
-                fname, tj_hex, tj_arr, _tdx, tdy = m.groups()
+                fname, tj_hex, tj_arr, _tmx, tmy, _tdx, tdy = m.groups()
                 if fname and fname in name_to_cmap:
                     cur_cmap = name_to_cmap[fname]
+                elif tmy is not None:
+                    cur_y = float(tmy)
+                    if prev_y is not None:
+                        dy = abs(cur_y - prev_y)
+                        if dy > 26.5:
+                            parts.append("\n\n")
+                        elif dy > 4.0:
+                            parts.append("\n")
+                    prev_y = cur_y
                 elif tdy is not None and abs(float(tdy)) > 2.0:
                     parts.append("\n")
                 elif tj_hex:
@@ -710,14 +746,18 @@ def _extract_pdf_text_pure(data: bytes) -> str:
                     for i in range(0, len(tj_hex), step):
                         parts.append(cur_cmap.get(int(tj_hex[i : i + step], 16), ""))
                 elif tj_arr:
-                    for hx in re.findall(r"<([0-9A-Fa-f]+)>", tj_arr):
-                        step = 4 if len(hx) >= 4 and len(hx) % 4 == 0 else 2
-                        for i in range(0, len(hx), step):
-                            parts.append(cur_cmap.get(int(hx[i : i + step], 16), ""))
+                    for tok in re.finditer(r"<([0-9A-Fa-f]+)>|(-?\d+(?:\.\d+)?)", tj_arr):
+                        hx, kern = tok.groups()
+                        if hx:
+                            step = 4 if len(hx) >= 4 and len(hx) % 4 == 0 else 2
+                            for i in range(0, len(hx), step):
+                                parts.append(cur_cmap.get(int(hx[i : i + step], 16), ""))
+                        elif kern and float(kern) < -180:
+                            parts.append(" ")
             s = unicodedata.normalize("NFKC", "".join(parts)).strip()
             if s:
                 blocks.append(s)
-    return "\n".join(blocks)
+    return "\n\n".join(blocks)
 
 
 def _extract_cover_letter_body(raw_text: str) -> str:

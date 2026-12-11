@@ -921,7 +921,8 @@ let laurenSearch = '';
 let tobyTab = 'to_apply'; // 'to_apply' | 'applied' | 'skipped'
 let tobyCategory = 'faith'; // 'faith' | 'nc' | 'other'
 let tobySearch = '';
-let tobySort = 'fit'; // 'fit' | 'newest' | 'ats'
+let tobySort = 'newest'; // 'newest' | 'fit' | 'ats'
+let lastDrawerRenderSig = '';
 
 const IS_GITHUB_PAGES = window.location.hostname.endsWith('github.io');
 
@@ -1022,10 +1023,12 @@ function applyUnifiedLoftSnapshot(snap) {
   updateHudLiveBadges();
   syncThoughtBubble();
   syncTobyThoughtBubble();
-  // Avoid clobbering active typing inside search inputs
+  // Avoid clobbering active typing or jumping scroll during background 30s polls
   const activeEl = document.activeElement;
-  const typingInDrawer = activeEl && activeEl.classList?.contains('drawer-search');
-  if (selectedDrawer && !typingInDrawer) renderDrawer();
+  const typingInDrawer =
+    activeEl &&
+    (activeEl.classList?.contains('drawer-search') || activeEl.id === 'lauren-tailor-url-input');
+  if (selectedDrawer && !typingInDrawer) renderDrawer({ force: false });
   if (funnelModalOpen) renderFunnelModal();
   return true;
 }
@@ -1259,13 +1262,54 @@ async function downloadTobyPdf(driveUrl, fallbackName, btn) {
   }
 }
 
-function renderDrawer() {
+function _computeDrawerRenderSig() {
+  if (!selectedDrawer) return 'closed';
+  const extActive = isTobyExtensionInstalled();
+  if (selectedDrawer === 'toby') {
+    const arr =
+      tobyTab === 'applied'
+        ? toby.applied_jobs || []
+        : tobyTab === 'skipped'
+          ? toby.skipped_jobs || []
+          : toby.queue_preview || [];
+    const itemsSig = arr.map((j) => `${j.row}:${j.status}:${j.bucket}`).join(',');
+    return `toby|${loftLiveSynced}|${extActive}|${tobyTab}|${tobyCategory}|${tobySort}|${tobySearch}|${toby.metrics?.queue_count}|${toby.metrics?.submitted_total}|${toby.metrics?.skipped_count}|${itemsSig}`;
+  }
+  if (selectedDrawer === 'lauren') {
+    const arr = laurenTab === 'all' ? lauren.all_jobs || [] : lauren.recent_jobs || [];
+    const itemsSig = arr.map((j) => `${j.row}:${j.status}:${j.bucket}`).join(',');
+    return `lauren|${loftLiveSynced}|${liveRunActive}|${laurenTab}|${laurenSearch}|${lauren.last_run_date}|${lauren.metrics?.total_tracked}|${itemsSig}`;
+  }
+  return `desk3|${selectedDrawer}`;
+}
+
+function renderDrawer(opts = {}) {
+  const { resetScroll = false, force = true } = opts || {};
   const drawer = document.getElementById('drawer');
   if (!selectedDrawer) {
     drawer.style.display = 'none';
     drawer.className = 'drawer';
+    lastDrawerRenderSig = 'closed';
     return;
   }
+
+  const nextSig = _computeDrawerRenderSig();
+  if (!force && nextSig === lastDrawerRenderSig && drawer.style.display === 'flex') {
+    // Nothing in the drawer list changed — only refresh the sync timestamp pill in-place without touching scroll!
+    const syncEl = drawer.querySelector('.sync-pill');
+    if (syncEl && loftLiveSynced) {
+      syncEl.classList.remove('syncing');
+      syncEl.textContent = `🟢 Live Sheet • Synced ${lastSheetSyncLabel || 'just now'}`;
+    }
+    return;
+  }
+
+  // Preserve current scroll positions before re-rendering DOM so background updates never snap to top!
+  const prevDrawerScroll = resetScroll ? 0 : drawer.scrollTop || 0;
+  const prevBodyScroll = resetScroll ? 0 : drawer.querySelector('.drawer-body')?.scrollTop || 0;
+  const prevListScroll = resetScroll ? 0 : drawer.querySelector('.job-list')?.scrollTop || 0;
+
+  lastDrawerRenderSig = nextSig;
   drawer.style.display = 'flex';
   drawer.className = `drawer ${selectedDrawer === 'toby' ? 'theme-toby' : selectedDrawer === 'lauren' ? 'theme-lauren' : ''}`;
 
@@ -1647,8 +1691,8 @@ function renderDrawer() {
         <div class="drawer-filter-row">
           <input id="toby-search-input" class="drawer-search" type="search" placeholder="Filter ${esc(activeCatLabel)} roles..." value="${esc(tobySearch)}" />
           <select id="toby-sort-select" class="drawer-sort" title="Sort queue">
+            <option value="newest" ${tobySort === 'newest' ? 'selected' : ''}>Newest First</option>
             <option value="fit" ${tobySort === 'fit' ? 'selected' : ''}>Best Fit</option>
-            <option value="newest" ${tobySort === 'newest' ? 'selected' : ''}>Newest</option>
             <option value="ats" ${tobySort === 'ats' ? 'selected' : ''}>ATS %</option>
           </select>
         </div>
@@ -1774,26 +1818,26 @@ function renderDrawer() {
   drawer.querySelectorAll('[data-lauren-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       laurenTab = btn.dataset.laurenTab;
-      renderDrawer();
+      renderDrawer({ resetScroll: true });
     });
   });
   drawer.querySelectorAll('[data-toby-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tobyTab = btn.dataset.tobyTab;
-      renderDrawer();
+      renderDrawer({ resetScroll: true });
     });
   });
   drawer.querySelectorAll('[data-toby-cat]').forEach((btn) => {
     btn.addEventListener('click', () => {
       tobyCategory = btn.dataset.tobyCat;
-      renderDrawer();
+      renderDrawer({ resetScroll: true });
       playSoftChime(tobyCategory === 'faith' ? 659.25 : tobyCategory === 'nc' ? 587.33 : 523.25);
     });
   });
   drawer.querySelectorAll('.toby-cat-jump').forEach((btn) => {
     btn.addEventListener('click', () => {
       tobyCategory = btn.dataset.jumpCat || 'other';
-      renderDrawer();
+      renderDrawer({ resetScroll: true });
     });
   });
   document.getElementById('lauren-search-input')?.addEventListener('input', (e) => {
@@ -1818,7 +1862,7 @@ function renderDrawer() {
   });
   document.getElementById('toby-sort-select')?.addEventListener('change', (e) => {
     tobySort = e.target.value;
-    renderDrawer();
+    renderDrawer({ resetScroll: true });
   });
   document.getElementById('toby-bookmarklet-link')?.addEventListener('click', (e) => {
     e.preventDefault();
@@ -1867,6 +1911,19 @@ function renderDrawer() {
       downloadTobyPdf(btn.dataset.pdfUrl || '', btn.dataset.pdfName || '', btn);
     });
   });
+
+  // Restore scroll positions cleanly (unless user explicitly switched tabs/sort)
+  const restoreScrolls = () => {
+    if (prevDrawerScroll) drawer.scrollTop = prevDrawerScroll;
+    const bodyEl = drawer.querySelector('.drawer-body');
+    if (bodyEl && prevBodyScroll) bodyEl.scrollTop = prevBodyScroll;
+    const listEl = drawer.querySelector('.job-list');
+    if (listEl && prevListScroll) listEl.scrollTop = prevListScroll;
+  };
+  restoreScrolls();
+  if (prevDrawerScroll || prevBodyScroll || prevListScroll) {
+    requestAnimationFrame(restoreScrolls);
+  }
 }
 
 function setActiveCam(preset) {
@@ -2085,7 +2142,7 @@ async function checkLocalBridge() {
         const st = info.lauren || {};
         liveRunActive = Boolean(st.running);
         updateRunButtonUI(liveRunActive, st.elapsed_sec || 0);
-        if (selectedDrawer) renderDrawer();
+        if (selectedDrawer) renderDrawer({ force: false });
         return;
       }
     } catch {

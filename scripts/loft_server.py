@@ -443,17 +443,17 @@ def _build_snapshot_from_rows(raw_rows: list[list[Any]], source: str) -> dict:
                 "avg_ats_pct": avg_ats,
                 "total_tracked": len(all_jobs),
             },
-            "recent_jobs": latest_jobs,
-            "all_jobs": list(reversed(all_jobs))[:120],
+            "recent_jobs": list(reversed(latest_jobs)),
+            "all_jobs": list(reversed(all_jobs))[:250],
         },
         "toby": {
             "count": len(unticked_jobs),
             "applied_count": len(applied_jobs),
             "skipped_count": len(skipped_jobs),
             "total_count": len(all_jobs),
-            "jobs": unticked_jobs[:100],
-            "applied_jobs": list(reversed(applied_jobs))[:60],
-            "skipped_jobs": list(reversed(skipped_jobs))[:60],
+            "jobs": list(reversed(unticked_jobs))[:200],
+            "applied_jobs": list(reversed(applied_jobs))[:150],
+            "skipped_jobs": list(reversed(skipped_jobs))[:100],
         },
     }
 

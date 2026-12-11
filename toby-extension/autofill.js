@@ -26,7 +26,13 @@
     email: 'nitinjvedanand@gmail.com',
     phone: '+1 9843829995',
     phoneLocal: '984-382-9995',
+    address1: '1511 Graduate Ln',
+    address2: 'Apt 003',
+    streetFull: '1511 Graduate Ln, Apt 003',
+    fullAddress: '1511 Graduate Ln, Apt 003, Raleigh, NC 27606',
     city: 'Raleigh',
+    state: 'North Carolina',
+    stateAbbr: 'NC',
     loc: 'Raleigh, NC',
     zip: '27606',
     country: 'United States',
@@ -541,6 +547,11 @@
         else if (/linkedin/.test(h)) val = P.linkedin;
         else if (/github/.test(h)) val = P.github;
         else if (/portfolio|website|personal site|url/.test(h)) val = P.portfolio;
+        else if (/address\s*(?:line\s*)?2|apt|apartment|suite|unit\b/.test(h)) val = P.address2;
+        else if (/address\s*(?:line\s*)?1|street\s*address|mailing\s*address|home\s*address|\baddress\b/.test(h)) val = P.address1;
+        else if (/postal|zip/.test(h)) val = P.zip;
+        else if (/\bcity\b/.test(h)) val = P.city;
+        else if (/\bstate\b|province/.test(h)) val = P.state;
         if (val) {
           setVal(el, val);
           el.dispatchEvent(new Event('blur', { bubbles: true }));

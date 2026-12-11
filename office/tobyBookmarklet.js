@@ -14,7 +14,11 @@ async function tobyBookmarkletPayload() {
     email: 'nitinjvedanand@gmail.com',
     phone: '+1 9843829995',
     phoneLocal: '984-382-9995',
+    address1: '1511 Graduate Ln',
+    address2: 'Apt 003',
+    fullAddress: '1511 Graduate Ln, Apt 003, Raleigh, NC 27606',
     city: 'Raleigh',
+    state: 'North Carolina',
     loc: 'Raleigh, NC',
     zip: '27606',
     country: 'United States',
@@ -88,8 +92,11 @@ async function tobyBookmarkletPayload() {
     if (/linkedin/.test(h)) return P.linkedin;
     if (/github/.test(h)) return P.github;
     if (/portfolio|website|web site|homepage|home page|personal site|personal url|other website|blog|link|url/.test(h)) return P.portfolio;
+    if (/address\s*(?:line\s*)?2|apt|apartment|suite|unit\b/.test(h)) return P.address2;
+    if (/address\s*(?:line\s*)?1|street\s*address|mailing\s*address|home\s*address|\baddress\b/.test(h)) return P.address1;
     if (/postal|zip/.test(h)) return P.zip;
     if (/^city$|current city/.test(h)) return P.city;
+    if (/^state$|state province/.test(h)) return P.state;
     if (/location|where are you located|where are you based/.test(h)) return P.loc;
     if (/school|university|college/.test(h)) return P.school;
     if (/degree/.test(h)) return P.degree;
@@ -106,6 +113,12 @@ async function tobyBookmarkletPayload() {
       return {
         search: 'United States',
         test: (t) => /\bunited states\b/.test(t) && !t.includes('minor') && !t.includes('virgin') && !t.includes('outlying'),
+      };
+    }
+    if (/^state$|state\s*\/?\s*province/.test(h)) {
+      return {
+        search: 'North Carolina',
+        test: (t) => t === 'nc' || t.includes('north carolina'),
       };
     }
     if (/location|city/.test(h)) {

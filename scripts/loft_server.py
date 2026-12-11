@@ -893,20 +893,17 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         if cl_url:
             _, cover_letter_text = _get_cover_letter_text_for_url(cl_url)
 
-    prompt = (
+    # Move ALL static Toby rules + Nitin's static profile/resume/portfolio into `system_instruction`
+    # so consecutive applications hit Gemini's automatic 90% OFF implicit context caching!
+    system_inst = (
         "You are Toby, Nitin Jeremiah Vedanand's AI Application Copilot.\n"
-        "You are given a live screenshot of a job application page, a snippet of the job page text, and a structured JSON map of all visible form fields.\n"
+        "You are given a live screenshot of a job application page, a snippet of the job page text, an optional tailored Cover Letter, and a structured JSON map of all visible form fields.\n"
         "Analyze BOTH the visual layout (what fields sit next to each other, section headings, checkboxes, dropdowns) AND the JSON field metadata, then output exact fill actions.\n\n"
         "NON-NEGOTIABLE RULES:\n"
         "1. NEVER fabricate employers, degrees, certifications, dates, or metrics. Use ONLY facts from Candidate Context.\n"
         "2. NEVER fill passwords, OTP codes, SSN, bank info, CAPTCHAs, or click Submit.\n"
-        "3. PHONE & COUNTRY RULE: "
-        + (
-            "A separate Country code dropdown IS present on this page — select 'United States' (or 'United States +1') in Country and put '984-382-9995' (NO +1) in Phone.\n"
-            if has_country_dropdown
-            else "No separate Country dropdown was detected — put '+1 9843829995' in Phone (unless the screenshot shows a +1 country flag prefix next to the phone box, in which case put '984-382-9995').\n"
-        )
-        + "4. WEBSITE / PORTFOLIO / OTHER LINK: Always use 'https://nitinjv.me/' (LinkedIn: 'https://www.linkedin.com/in/nitinjv/', GitHub: 'https://github.com/NitinJV18').\n"
+        "3. PHONE & COUNTRY RULE: If a separate Country code dropdown IS present, select 'United States' (or 'United States +1') in Country and put '984-382-9995' (NO +1) in Phone. Otherwise put '+1 9843829995' in Phone (unless the screenshot shows a +1 country flag prefix next to the phone box, in which case put '984-382-9995').\n"
+        "4. WEBSITE / PORTFOLIO / OTHER LINK: Always use 'https://nitinjv.me/' (LinkedIn: 'https://www.linkedin.com/in/nitinjv/', GitHub: 'https://github.com/NitinJV18').\n"
         "5. WORK AUTHORIZATION, VISA, CITIZENSHIP, RELOCATION & AVAILABILITY:\n"
         "    - Legally authorized to work in the US = 'Yes'; Current visa status = 'F-1'; STEM-OPT eligible = 'Yes' (NC State MEM is STEM-designated, 36-month STEM OPT); Require sponsorship now or in the future (H-1B) = 'Yes'.\n"
         "    - Country of Citizenship = 'India'.\n"
@@ -927,50 +924,67 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "    - 'Highest level of education completed?' = 'Bachelors Degree' / 'Bachelor\\'s Degree' (completed Aug 2023; Master's is currently in progress graduating May 2027). If asked 'Highest degree pursuing / expected', choose 'Master\\'s Degree'.\n"
         "    - 'At least 18 years old?' = 'Yes'. 'Willing to complete background check / drug screening?' = 'Yes'.\n"
         "    - 'How did you hear / learn about this opportunity?' = pick exact careers-page or LinkedIn option from 'options' (e.g. '<Company> Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)').\n"
-        "    - SMS / WhatsApp / Text recruiting communications consent = 'Yes'.\n"
+        "    - SMS / WhatsApp / Text recruiting communications consent = 'Yes'. AI Policy / acknowledgment questions = 'Yes'.\n"
         "8. EDUCATION, EXPERIENCE & ADDRESS FACTS:\n"
         "    - Education 1 (NCSU / North Carolina State University): Degree dropdown = 'Master\\'s' / 'Master\\'s Degree' (or 'Master of Engineering Management' if listed). Field of Study / Discipline STRICT PRIORITY ORDER: 1st = 'Engineering Management', 2nd = 'Engineering', 3rd = closely related engineering/operations management ('Industrial Engineering', 'Systems Engineering', 'Operations Research & Strategy', 'Operations Management', 'Technology Management'), and ONLY as a last resort = 'Business Administration' / 'Business Management' / 'Management' (include 'fallbacks': ['Engineering', 'Industrial Engineering', 'Operations Research & Strategy', 'Business Administration', 'Business Management', 'Management']). GPA = '3.9', Start = 'August' / '2025' (Aug 2025), End / Expected = 'May' / '2027' (May 2027 — NEVER leave as 2025).\n"
         "    - Education 2 (VIT / Vellore Institute of Technology): Degree dropdown = 'Bachelor\\'s' / 'Bachelor\\'s Degree' (or 'Bachelor of Technology' if listed), Field of Study / Discipline = 'Computer Engineering' (fallbacks: ['Computer Science and Engineering', 'Computer Science']). GPA = '3.4', Start = 'August' / '2019', End = 'August' / '2023'.\n"
         "    - Always check each field's 'section' to distinguish Education 1 (NCSU) vs Education 2 (VIT)!\n"
         "    - Work Experience: Prior full-time employer = 'Amdocs' (Software Engineering Associate, Aug 2023 to Jul 2025, ~2 years full-time + internships). Current on-campus role = Program Manager Assistant at NC State Carmichael Facility (Aug 2025 to Present).\n"
-        "    - Address & Location: Street / Address Line 1 = '1511 Graduate Ln', Address Line 2 / Apt = 'Apt 003' (if only ONE street address box exists with no Line 2/Apt field, use '1511 Graduate Ln, Apt 003'), City = 'Raleigh', State = 'North Carolina' ('NC'), Postal/ZIP = '27606', Full Address = '1511 Graduate Ln, Apt 003, Raleigh, NC 27606'. For async Location (City) autocomplete dropdowns (e.g. Greenhouse #candidate-location), set value='Raleigh, North Carolina, United States' and search='Raleigh, North Carolina'.\n"
+        "    - Address & Location: Street / Address Line 1 = '1511 Graduate Ln', Address Line 2 / Apt = 'Apt 003' (if only ONE street address box exists with no Line 2/Apt field, use '1511 Graduate Ln, Apt 003'), City = 'Raleigh', State = 'North Carolina' ('NC'), Postal/ZIP = '27606', Full Address = '1511 Graduate Ln, Apt 003, Raleigh, NC 27606'. For async Location (City) autocomplete dropdowns (e.g. Greenhouse #candidate-location), set action='select', value='Raleigh, North Carolina, United States', and search='Raleigh, North Carolina'.\n"
         "9. CHECKBOXES (CONSENT + SELF-ID): Set action='check' for required privacy/truthful-application acknowledgment checkboxes, SMS/WhatsApp recruiting opt-in checkboxes, AND for Race/Ethnicity ('Asian') or Disability ('No, I do not have a disability') checkboxes.\n"
-        "10. OPTIONS & WORKDAY WIDGET MATCHING: Whenever a field provides an 'options' list, choose the EXACT string from 'options'. For 'kind': 'listbox_button', 'workday_prompt', or searchable 'combobox' without pre-listed options, set action='select', value='<primary target>', search='<short search query>', and optional 'fallbacks': ['<fallback 1>', '<fallback 2>'] (e.g. for NCSU Field of Study: value='Engineering Management', fallbacks=['Engineering', 'Industrial Engineering', 'Operations Research & Strategy', 'Business Administration', 'Business Management', 'Management']).\n"
+        "10. OPTIONS & WORKDAY WIDGET MATCHING: Whenever a field provides an 'options' list, choose the EXACT string from 'options'. For 'kind': 'listbox_button', 'workday_prompt', or searchable 'combobox' without pre-listed options, set action='select', value='<primary target>', search='<short search query>', and optional 'fallbacks': ['<fallback 1>', '<fallback 2>'].\n"
         "11. GENUINE HUMAN VOICE FOR ALL FREE-TEXT & ESSAY ANSWERS (CRITICAL):\n"
-        "    - Write exactly the way Nitin naturally talks to a thoughtful teammate over coffee: warm, direct, grounded, curious, and honest.\n"
-        "    - Use natural contractions ('I\\'m', 'I\\'ve', 'it\\'s', 'that\\'s', 'what\\'s', 'didn\\'t'). Vary sentence length so it reads like a real person.\n"
+        "    - Write naturally the way Nitin talks to a thoughtful teammate over coffee: warm, direct, grounded, curious, and honest.\n"
+        "    - Use natural contractions ('I\\'m', 'I\\'ve', 'it\\'s', 'that\\'s'). Vary sentence length.\n"
         "    - STRICTLY BANNED AI CLICHES: NEVER use 'I am excited to', 'I am passionate about', 'thrilled to apply', 'leverage', 'delve', 'tapestry', 'spearhead', 'foster', 'cutting-edge', 'aligns seamlessly', 'uniquely positioned', 'proven track record', 'dynamic environment', 'synergy', 'resonates deeply', 'make a meaningful impact', 'testament to', 'game-changer', or robotic 3-adjective lists.\n"
         "    - ZERO EM-DASHES OR HYPHEN PAUSES: Never use '—', '–', or ' - ' in prose answers. Use plain commas or periods.\n"
-        "    - ANSWER THE SPECIFIC QUESTION DIRECTLY: Never start with 'As a Master of Engineering Management student at NC State...' and never cram Nitin's entire resume into one box. Pick ONE concrete detail from the PAGE JOB CONTEXT (what the team actually builds or solves) and connect it to ONE real, specific experience of Nitin's (e.g., matching user stories to engineers' strengths at Amdocs to lift sprint velocity 25%, pivoting FitSeal after real user interviews with dive shops, building Inside Alex's Brain for high schoolers, coordinating 52+ student clubs at NC State Carmichael, or serving with Ignite/CityMovement/Zealous if it's a Christian or mission-driven org).\n"
-        "    - FAITH-BASED / CHRISTIAN ORG ESSAYS: ONLY when applying to a Christian/faith-based organization and explicitly asked for a Faith Statement, Personal Testimony, or Spiritual Journey, write warmly and faithfully from Nitin's real testimony in Candidate Context (meeting the Lord at 16, God meeting him with peace through deep loss at 21, healing through Christian community, baptism at 22, serving in Worship & Pastoral Care, Genesis 12:1 call to the US, wanting to use his skills for purpose rather than just a paycheck) in natural, unscripted prose matching the box size. For shorter mission questions at Christian orgs, focus naturally on his heart for ministry, serving in Worship & Pastoral Care, CityMovement Church / Ignite Campus Ministry, and building for eternal purpose. NEVER insert personal testimony into secular corporate applications.\n"
-        "    - USE THE TAILORED COVER LETTER FOR 'WHY <COMPANY>?' / ESSAY QUESTIONS (CRITICAL): Whenever a TAILORED COVER LETTER FOR THIS ROLE is provided below and a textarea or text field asks 'Why <Company>?', 'Why do you want to work here?', 'Why this role?', 'What excites you about this opportunity?', 'Cover Letter', 'Additional Information', or 'Tell us about yourself', ALWAYS fill it directly by adapting the tailored Cover Letter's company-specific insights, motivation, and real project connections to answer the exact question! Strip any letter salutation ('Hi team,', 'Dear Hiring Team,') and sign-off ('Cheers, Nitin') so it reads like a natural, direct essay answer rather than a raw pasted letter.\n"
-        "    - RESPECT WORD COUNT HINTS & MATCH FIELD SIZE: Always read each field's 'hint' and 'label'! If a field specifies a target length (e.g., '200-400 words' or '150-300 words' on 'Why Anthropic?'), write cleanly inside that exact target range (e.g., 230 to 300 genuine, grounded words across 2 to 3 crisp paragraphs — expanding thoughtfully on the tailored Cover Letter + Nitin's real work at Amdocs, NC State MEM, FitSeal, Inside Alex's Brain, or Student-AI Math ML as relevant!). If no word count is specified: for single-line text boxes ('kind': 'text'), keep answers brief (2 to 14 words, like 'May 11, 2027' or 'Raleigh, NC, open to relocating anywhere'); for multi-line textareas ('kind': 'textarea'), write 3 to 4 crisp, genuine sentences (roughly 65 to 120 words; up to 140 words for a full faith statement/testimony).\n"
-        "12. Also return a 'needs_user' array ONLY for fields that genuinely cannot be answered from Candidate Context or the Tailored Cover Letter (e.g. specific employee referral name, custom file upload, CAPTCHA). NEVER put 'Why <Company>?', 'Why this role?', 'Cover letter', motivation essays, or salary fields in 'needs_user' — ALWAYS fill them!\n\n"
-        f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n"
-        + (f"TAILORED COVER LETTER FOR THIS ROLE (use this as primary inspiration for 'Why <Company>?' & essay textareas — remove salutation/sign-off):\n{cover_letter_text}\n\n" if cover_letter_text else "")
-        + (f"PAGE JOB CONTEXT (use specific details from this when answering 'Why us / Why this role' questions):\n{page_context}\n\n" if page_context else "\n")
-        + f"{_get_candidate_ai_context()}\n\n"
-        f"VISIBLE FORM FIELDS JSON:\n{json.dumps(fields[:60], ensure_ascii=False)}\n\n"
+        "    - FAITH-BASED / CHRISTIAN ORG ESSAYS: ONLY when applying to a Christian/faith-based organization and explicitly asked for a Faith Statement, Personal Testimony, or Spiritual Journey, write warmly and faithfully from Nitin's real testimony in Candidate Context. For shorter mission questions at Christian orgs, focus naturally on his heart for ministry, serving in Worship & Pastoral Care, CityMovement Church / Ignite Campus Ministry, and building for eternal purpose. NEVER insert personal testimony into secular corporate applications.\n"
+        "    - USE THE TAILORED COVER LETTER FOR 'WHY <COMPANY>?' / ESSAY QUESTIONS (CRITICAL): Whenever a TAILORED COVER LETTER FOR THIS ROLE is provided and a textarea or text field asks 'Why <Company>?', 'Why do you want to work here?', 'Why this role?', 'What excites you about this opportunity?', 'Cover Letter', 'Additional Information', or 'Tell us about yourself', ALWAYS fill it directly by adapting the tailored Cover Letter's company-specific insights, motivation, and real project connections to answer the exact question! Strip any salutation ('Hi team,', 'Dear Hiring Team,') and sign-off ('Cheers, Nitin') so it reads like a natural essay answer.\n"
+        "    - RESPECT WORD COUNT HINTS & MATCH FIELD SIZE: Read each field's 'hint' and 'label'! If a field specifies a target length (e.g. '200-400 words' on 'Why Anthropic?'), write cleanly inside that target range (230 to 300 genuine words across 2 to 3 crisp paragraphs). If no word count is given: single-line text boxes = 2 to 14 words; textareas = 3 to 4 crisp sentences (65 to 120 words).\n"
+        "12. Return 'needs_user' ONLY for fields that genuinely cannot be answered from Candidate Context or the Tailored Cover Letter (e.g. specific employee referral name, custom file upload, CAPTCHA). NEVER put 'Why <Company>?', 'Why this role?', 'Cover letter', motivation essays, or salary fields in 'needs_user' — ALWAYS fill them!\n\n"
+        f"{_get_candidate_ai_context()}\n\n"
         "Return ONLY valid JSON matching this exact schema (no prose outside JSON):\n"
         '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional search query", "fallbacks": ["optional ordered fallback options"]}], "needs_user": ["tf_9"]}'
     )
 
-    inputs: list[dict] = [{"type": "text", "text": prompt}]
+    country_hint = (
+        "Separate Country code dropdown IS present -> put '984-382-9995' (NO +1) in Phone."
+        if has_country_dropdown
+        else "No separate Country dropdown detected -> put '+1 9843829995' in Phone (unless screenshot shows +1 flag)."
+    )
+    dynamic_prompt = (
+        f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n"
+        f"PHONE HINT: {country_hint}\n"
+        + (f"TAILORED COVER LETTER FOR THIS ROLE (adapt for 'Why <Company>?' & essay textareas — strip salutation/sign-off):\n{cover_letter_text}\n\n" if cover_letter_text else "")
+        + (f"PAGE JOB CONTEXT:\n{page_context}\n\n" if page_context else "")
+        + f"VISIBLE FORM FIELDS JSON:\n{json.dumps(fields[:60], ensure_ascii=False)}"
+    )
+
+    inputs: list[dict] = [{"type": "text", "text": dynamic_prompt}]
     shot = str(payload.get("screenshot_b64") or "").strip()
     if shot:
         if "," in shot[:60]:
             shot = shot.split(",", 1)[1]
-        inputs.append({"type": "image", "data": shot, "mime_type": "image/jpeg"})
+        # Low media resolution cuts vision input tokens by ~70% while keeping layout & section headers crisp!
+        inputs.append({"type": "image", "data": shot, "mime_type": "image/jpeg", "resolution": "low"})
 
-    model = os.environ.get("TOBY_VISION_MODEL", os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")).strip() or "gemini-4-hydrogen"
+    # Default to `gemini-3.5-flash-lite` ($0.30/$2.50 + minimal thinking = ~90% cheaper per application!)
+    model = (
+        os.environ.get("TOBY_VISION_MODEL", os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")).strip()
+        or "gemini-3.5-flash-lite"
+    )
+    m_low = model.lower()
+    t_level = "minimal" if ("flash-lite" in m_low or "3.6-flash" in m_low or "3-flash" in m_low) else "low"
     endpoint = "https://generativelanguage.googleapis.com/v1beta/interactions"
     try:
         req = urllib.request.Request(
             endpoint,
             data=json.dumps({
                 "model": model,
+                "system_instruction": system_inst,
                 "input": inputs,
-                "generation_config": {"thinking_level": "low"},
+                "generation_config": {"thinking_level": t_level},
+                "store": False,
             }).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",

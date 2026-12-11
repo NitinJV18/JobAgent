@@ -58,11 +58,13 @@ from jobagent import OUTPUT_DIR, build_short_doc_stem, render_single_bundle  # n
 from lauren_cloud import (  # noqa: E402
     DEFAULT_GEMINI_MODEL,
     DEFAULT_TRACKER_SHEET_ID,
+    FAST_GEMINI_MODEL,
     _extract_json_block,
     _get_genai_client,
     _load_profile_context,
     _research_company,
     _tailor_one_job,
+    _thinking_level_for,
     _upload_pdfs_to_github_branch,
 )
 
@@ -171,9 +173,9 @@ Return ONLY a valid JSON object:
 """
     try:
         inter = client.interactions.create(
-            model=DEFAULT_GEMINI_MODEL,
+            model=FAST_GEMINI_MODEL,
             input=prompt,
-            generation_config={"thinking_level": "low"},
+            generation_config={"thinking_level": _thinking_level_for(FAST_GEMINI_MODEL, prefer_minimal=True)},
             store=False,
         )
         data = _extract_json_block(inter.output_text)

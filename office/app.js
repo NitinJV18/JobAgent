@@ -938,7 +938,38 @@ let tobyTab = 'to_apply'; // 'to_apply' | 'applied' | 'skipped'
 let tobyCategory = 'faith'; // 'faith' | 'nc' | 'other'
 let tobySearch = '';
 let tobySort = 'newest'; // 'newest' | 'fit' | 'ats'
+let tobyAtsFilter = 'all'; // 'all' | 'greenhouse' | 'workday' | 'linkedin' | 'handshake' | 'ashby' | 'lever' | 'smartrecruiters' | 'other'
 let lastDrawerRenderSig = '';
+
+function detectAtsPlatform(rawUrl) {
+  const u = String(rawUrl || '').toLowerCase();
+  if (!u) return { key: 'other', label: 'Other', icon: '🌐', cls: 'ats-other' };
+  if (u.includes('greenhouse.io') || u.includes('gh_jid=')) {
+    return { key: 'greenhouse', label: 'Greenhouse', icon: '🌿', cls: 'ats-greenhouse' };
+  }
+  if (u.includes('myworkdayjobs.com') || u.includes('myworkday.com') || /wd\d+\.myworkday/.test(u)) {
+    return { key: 'workday', label: 'Workday', icon: '⚙️', cls: 'ats-workday' };
+  }
+  if (u.includes('linkedin.com')) {
+    return { key: 'linkedin', label: 'LinkedIn', icon: '💼', cls: 'ats-linkedin' };
+  }
+  if (u.includes('joinhandshake.com')) {
+    return { key: 'handshake', label: 'Handshake', icon: '🤝', cls: 'ats-handshake' };
+  }
+  if (u.includes('ashbyhq.com')) {
+    return { key: 'ashby', label: 'Ashby', icon: '⚡', cls: 'ats-ashby' };
+  }
+  if (u.includes('lever.co')) {
+    return { key: 'lever', label: 'Lever', icon: '🔧', cls: 'ats-lever' };
+  }
+  if (u.includes('smartrecruiters.com')) {
+    return { key: 'smartrecruiters', label: 'SmartRecruiters', icon: '📋', cls: 'ats-sr' };
+  }
+  if (u.includes('icims.com') || u.includes('bamboohr.com')) {
+    return { key: 'other', label: u.includes('bamboohr') ? 'BambooHR' : 'iCIMS', icon: '🏢', cls: 'ats-other' };
+  }
+  return { key: 'other', label: 'Other', icon: '🌐', cls: 'ats-other' };
+}
 
 const IS_GITHUB_PAGES = window.location.hostname.endsWith('github.io');
 
@@ -1457,7 +1488,7 @@ function _computeDrawerRenderSig() {
           ? toby.skipped_jobs || []
           : toby.queue_preview || [];
     const itemsSig = arr.map((j) => `${j.row}:${j.status}:${j.bucket}`).join(',');
-    return `toby|${loftLiveSynced}|${extActive}|${tobyTab}|${tobyCategory}|${tobySort}|${tobySearch}|${toby.metrics?.queue_count}|${toby.metrics?.submitted_total}|${toby.metrics?.skipped_count}|${itemsSig}`;
+    return `toby|${loftLiveSynced}|${extActive}|${tobyTab}|${tobyCategory}|${tobySort}|${tobyAtsFilter}|${tobySearch}|${toby.metrics?.queue_count}|${toby.metrics?.submitted_total}|${toby.metrics?.skipped_count}|${itemsSig}`;
   }
   if (selectedDrawer === 'lauren') {
     const arr = laurenTab === 'all' ? lauren.all_jobs || [] : lauren.recent_jobs || [];
@@ -1597,6 +1628,7 @@ function renderDrawer(opts = {}) {
               dividerHtml = `<div class="date-divider"><span class="date-divider-pill">📅 ${esc(formatDateGroupLabel(dateKey))}</span></div>`;
             }
             const hasPdfs = Boolean(job.resume_drive_url || job.cover_letter_drive_url);
+            const atsPlat = detectAtsPlatform(job.url);
             return `${dividerHtml}
               <div class="job-item${isRejected ? ' is-rejected' : ''}">
                 <div class="job-top">
@@ -1606,6 +1638,7 @@ function renderDrawer(opts = {}) {
                 <div class="job-title">${esc(job.title)}</div>
                 <div class="job-meta-row">
                   <span class="status-chip ${esc(chipCls)}">${esc(statusText)}</span>
+                  <span class="ats-pill ${esc(atsPlat.cls)}">${atsPlat.icon} ${esc(atsPlat.label)}</span>
                   ${job.date_found ? `<span>📅 ${esc(job.date_found)}</span>` : ''}
                   ${job.location ? `<span>• ${esc(String(job.location).slice(0, 38))}</span>` : ''}
                 </div>
@@ -1724,10 +1757,19 @@ function renderDrawer(opts = {}) {
     const catList =
       tobyCategory === 'faith' ? faithJobs : tobyCategory === 'nc' ? ncJobs : otherJobs;
 
+    const atsCounts = { greenhouse: 0, workday: 0, linkedin: 0, handshake: 0, ashby: 0, lever: 0, smartrecruiters: 0, other: 0 };
+    catList.forEach((j) => {
+      const k = detectAtsPlatform(j.url).key;
+      atsCounts[k] = (atsCounts[k] || 0) + 1;
+    });
+
+    const atsFiltered =
+      tobyAtsFilter === 'all' ? catList : catList.filter((j) => detectAtsPlatform(j.url).key === tobyAtsFilter);
+
     const q = tobySearch.trim().toLowerCase();
     let list = q
-      ? catList.filter((j) => `${j.company} ${j.title} ${j.location} ${j.track}`.toLowerCase().includes(q))
-      : [...catList];
+      ? atsFiltered.filter((j) => `${j.company} ${j.title} ${j.location} ${j.track} ${detectAtsPlatform(j.url).label}`.toLowerCase().includes(q))
+      : [...atsFiltered];
 
     if (tobySort === 'fit') {
       list.sort((a, b) => (b.is_christian_org ? 1 : 0) - (a.is_christian_org ? 1 : 0) || (parseFloat(b.match_score) || 0) - (parseFloat(a.match_score) || 0));
@@ -1785,6 +1827,7 @@ function renderDrawer(opts = {}) {
               dividerHtml = `<div class="date-divider"><span class="date-divider-pill">📅 ${esc(formatDateGroupLabel(dateKey))}</span></div>`;
             }
             const hasPdfs = Boolean(job.resume_url || job.cover_letter_url);
+            const atsPlat = detectAtsPlatform(job.url);
             const ncsuLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} North Carolina State University`)}`;
             const recLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} Recruiter OR Hiring Manager`)}`;
             const statusOpts = ['Applied', 'Assessment', 'Interview', 'Offer', 'Rejected', 'Withdrawn', 'To Apply']
@@ -1798,8 +1841,9 @@ function renderDrawer(opts = {}) {
                 </div>
                 <div class="job-title">${esc(job.title)}</div>
                 <div class="job-meta-row">
+                  <span class="ats-pill ${esc(atsPlat.cls)}">${atsPlat.icon} ${esc(atsPlat.label)}</span>
                   ${job.date_found ? `<span>📅 ${esc(job.date_found)}</span>` : ''}
-                  ${job.location ? `<span>• ${esc(String(job.location).slice(0, 42))}</span>` : ''}
+                  ${job.location ? `<span>• ${esc(String(job.location).slice(0, 38))}</span>` : ''}
                 </div>
                 ${
                   job.h1b_note || job.last_email
@@ -1917,6 +1961,17 @@ function renderDrawer(opts = {}) {
 
         <div class="drawer-filter-row">
           <input id="toby-search-input" class="drawer-search" type="search" placeholder="Filter ${esc(activeCatLabel)} roles..." value="${esc(tobySearch)}" />
+          <select id="toby-ats-select" class="drawer-sort" title="Filter by ATS / Job Site">
+            <option value="all" ${tobyAtsFilter === 'all' ? 'selected' : ''}>All Sites (${catList.length})</option>
+            ${atsCounts.greenhouse || tobyAtsFilter === 'greenhouse' ? `<option value="greenhouse" ${tobyAtsFilter === 'greenhouse' ? 'selected' : ''}>🌿 Greenhouse (${atsCounts.greenhouse})</option>` : ''}
+            ${atsCounts.workday || tobyAtsFilter === 'workday' ? `<option value="workday" ${tobyAtsFilter === 'workday' ? 'selected' : ''}>⚙️ Workday (${atsCounts.workday})</option>` : ''}
+            ${atsCounts.linkedin || tobyAtsFilter === 'linkedin' ? `<option value="linkedin" ${tobyAtsFilter === 'linkedin' ? 'selected' : ''}>💼 LinkedIn (${atsCounts.linkedin})</option>` : ''}
+            ${atsCounts.handshake || tobyAtsFilter === 'handshake' ? `<option value="handshake" ${tobyAtsFilter === 'handshake' ? 'selected' : ''}>🤝 Handshake (${atsCounts.handshake})</option>` : ''}
+            ${atsCounts.ashby || tobyAtsFilter === 'ashby' ? `<option value="ashby" ${tobyAtsFilter === 'ashby' ? 'selected' : ''}>⚡ Ashby (${atsCounts.ashby})</option>` : ''}
+            ${atsCounts.lever || tobyAtsFilter === 'lever' ? `<option value="lever" ${tobyAtsFilter === 'lever' ? 'selected' : ''}>🔧 Lever (${atsCounts.lever})</option>` : ''}
+            ${atsCounts.smartrecruiters || tobyAtsFilter === 'smartrecruiters' ? `<option value="smartrecruiters" ${tobyAtsFilter === 'smartrecruiters' ? 'selected' : ''}>📋 SmartRec (${atsCounts.smartrecruiters})</option>` : ''}
+            ${atsCounts.other || tobyAtsFilter === 'other' ? `<option value="other" ${tobyAtsFilter === 'other' ? 'selected' : ''}>🌐 Other (${atsCounts.other})</option>` : ''}
+          </select>
           <select id="toby-sort-select" class="drawer-sort" title="Sort queue">
             <option value="newest" ${tobySort === 'newest' ? 'selected' : ''}>Newest First</option>
             <option value="fit" ${tobySort === 'fit' ? 'selected' : ''}>Best Fit</option>
@@ -2091,6 +2146,10 @@ function renderDrawer(opts = {}) {
       nextInp.focus();
       nextInp.setSelectionRange(pos, pos);
     }
+  });
+  document.getElementById('toby-ats-select')?.addEventListener('change', (e) => {
+    tobyAtsFilter = e.target.value;
+    renderDrawer({ resetScroll: true });
   });
   document.getElementById('toby-sort-select')?.addEventListener('change', (e) => {
     tobySort = e.target.value;

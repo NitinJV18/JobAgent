@@ -30,14 +30,38 @@ async function fetchPdfAsset(pdfUrl) {
   }
 }
 
-async function matchJobByUrl(pageUrl) {
+async function matchJobByUrl(pageUrl, pageTitle = '') {
   try {
-    const res = await fetch(`${RENDER_BASE}/api/toby/match?url=${encodeURIComponent(pageUrl)}`);
+    const q = `url=${encodeURIComponent(pageUrl)}${pageTitle ? `&title=${encodeURIComponent(pageTitle)}` : ''}`;
+    const res = await fetch(`${RENDER_BASE}/api/toby/match?${q}`);
     if (!res.ok) return null;
     const data = await res.json();
     return data.ok ? data.job : null;
   } catch {
     return null;
+  }
+}
+
+function sameWorkdayJobOrHost(urlA, urlB) {
+  try {
+    const a = new URL(urlA);
+    const b = new URL(urlB);
+    if (a.hostname.toLowerCase() !== b.hostname.toLowerCase()) return false;
+    if (!/myworkdayjobs\.com$|myworkday\.com$/i.test(a.hostname)) return false;
+    const normPath = (p) =>
+      p
+        .toLowerCase()
+        .replace(/^\/[a-z]{2}-[a-z]{2}\//, '/')
+        .replace(/\/apply(?:\/.*)?$/, '')
+        .replace(/\/details\//, '/job/');
+    const pa = normPath(a.pathname);
+    const pb = normPath(b.pathname);
+    if (pa === pb || pa.includes(pb) || pb.includes(pa)) return true;
+    // Also match when Workday redirects through /login or /userHome on the SAME company tenant
+    if (/\/(?:login|userhome|apply)\b/i.test(a.pathname)) return true;
+    return false;
+  } catch {
+    return false;
   }
 }
 
@@ -82,18 +106,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_GET_JOB_AND_PDFS') {
     (async () => {
       const pageUrl = msg.pageUrl || sender?.tab?.url || '';
+      const pageTitle = msg.pageTitle || sender?.tab?.title || '';
       const stored = await chrome.storage.local.get(['activeJob']);
       let job = stored.activeJob || null;
 
-      const isFresh = job && Date.now() - (job.savedAt || 0) < 30 * 60 * 1000;
-      const isJustTailored = job && job.justTailored && Date.now() - (job.savedAt || 0) < 12 * 60 * 1000;
+      const isFresh = job && Date.now() - (job.savedAt || 0) < 90 * 60 * 1000;
+      const isJustTailored = job && job.justTailored && Date.now() - (job.savedAt || 0) < 20 * 60 * 1000;
       const urlMatches =
         isFresh &&
         job.url &&
-        (pageUrl.includes(job.url.split('?')[0]) || job.url.includes(pageUrl.split('?')[0]));
+        (pageUrl.includes(job.url.split('?')[0]) ||
+          job.url.includes(pageUrl.split('?')[0]) ||
+          sameWorkdayJobOrHost(pageUrl, job.url));
 
       if (!urlMatches && !isJustTailored) {
-        const matched = await matchJobByUrl(pageUrl);
+        const matched = await matchJobByUrl(pageUrl, pageTitle);
         if (matched) {
           job = { ...matched, savedAt: Date.now() };
           await chrome.storage.local.set({ activeJob: job });

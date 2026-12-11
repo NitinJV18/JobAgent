@@ -1143,6 +1143,7 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/toby/match"):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             target_url = (qs.get("url") or [""])[0].strip()
+            target_title = (qs.get("title") or [""])[0].strip().lower()
             norm_target = normalize_url(target_url)
             snap = _get_live_sheet_snapshot(force=False)
             candidates = (snap.get("toby", {}).get("jobs") or []) + (snap.get("toby", {}).get("applied_jobs") or [])
@@ -1157,6 +1158,42 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                     if ju and (ju in target_url or target_url in ju):
                         matched = j
                         break
+            # Workday SPA / locale-stripped / /apply/autofillWithResume fallback matcher
+            if not matched and target_url and "myworkday" in target_url.lower():
+                t_parsed = urllib.parse.urlsplit(target_url)
+                t_host = (t_parsed.netloc or "").lower()
+                t_path = re.sub(r"^/[a-z]{2}-[a-z]{2}/", "/", (t_parsed.path or "").lower())
+                t_path = re.sub(r"/apply(?:/.*)?$", "", t_path).replace("/details/", "/job/")
+                t_req = re.search(r"[_/]((?:jr|req|r)?[-_]?\d{4,10})(?:/|$)", t_path, re.I)
+                t_req_id = t_req.group(1).lower() if t_req else ""
+                same_host_jobs = []
+                for j in candidates:
+                    ju = (j.get("url") or "").strip()
+                    if not ju:
+                        continue
+                    jp = urllib.parse.urlsplit(ju)
+                    if (jp.netloc or "").lower() != t_host:
+                        continue
+                    same_host_jobs.append(j)
+                    j_path = re.sub(r"^/[a-z]{2}-[a-z]{2}/", "/", (jp.path or "").lower())
+                    j_path = re.sub(r"/apply(?:/.*)?$", "", j_path).replace("/details/", "/job/")
+                    if t_path and j_path and (t_path == j_path or t_path in j_path or j_path in t_path):
+                        matched = j
+                        break
+                    if t_req_id and t_req_id in j_path:
+                        matched = j
+                        break
+                if not matched and same_host_jobs:
+                    if len(same_host_jobs) == 1:
+                        matched = same_host_jobs[0]
+                    elif target_title:
+                        best_overlap = 0
+                        for j in same_host_jobs:
+                            toks = [w for w in re.findall(r"[a-z0-9]+", (j.get("title") or "").lower()) if len(w) >= 3]
+                            ov = sum(1 for w in toks if w in target_title)
+                            if ov > best_overlap:
+                                best_overlap = ov
+                                matched = j
             self._send_json(200, {"ok": bool(matched), "job": matched})
             return
 

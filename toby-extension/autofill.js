@@ -69,6 +69,7 @@
 
   function detectWorkdayStep() {
     if (!isWorkdaySite()) return null;
+    const isAutofillResumeUrl = /autofillWithResume/i.test(window.location.pathname + window.location.hash);
     const activeEl =
       document.querySelector('[data-automation-id="progressBarActiveStep"]') ||
       document.querySelector('[aria-current="step"]');
@@ -76,7 +77,11 @@
       document.querySelector('[data-automation-id="applyFlowPage"] h2') ||
       document.querySelector('main h2') ||
       document.querySelector('h2');
-    const title = ((activeEl?.innerText || headingEl?.innerText || '').replace(/\s+/g, ' ').trim()).slice(0, 60);
+    let title = ((activeEl?.innerText || headingEl?.innerText || '').replace(/\s+/g, ' ').trim()).slice(0, 60);
+    if (!title && isAutofillResumeUrl) title = 'Autofill with Resume';
+    if (!title && document.querySelector('[data-automation-id="file-upload-drop-zone"]')) {
+      title = 'Upload Resume';
+    }
     const allSteps = Array.from(
       document.querySelectorAll('[data-automation-id="progressBar"] [role="listitem"], [data-automation-id="progressBar"] li'),
     );
@@ -92,30 +97,198 @@
       stepNum,
       totalSteps,
       isReview: /\breview\b/i.test(title),
+      isAutofillResume: isAutofillResumeUrl || /autofill\s+with\s+resume/i.test(title),
       key: `${title.toLowerCase()}::${window.location.pathname}`,
       label: stepNum && totalSteps ? `Step ${stepNum}/${totalSteps}: ${title}` : title,
     };
   }
 
-  function attachCachedPdfsToVisibleFileInputs() {
+  let jobFetchPromise = null;
+  async function ensureJobAndPdfsLoaded(forceRefresh = false) {
+    if (!forceRefresh && currentJob && cachedResumeFile) {
+      return { job: currentJob, resumeFile: cachedResumeFile, clFile: cachedClFile };
+    }
+    if (jobFetchPromise && !forceRefresh) return jobFetchPromise;
+    jobFetchPromise = (async () => {
+      try {
+        const resp = await new Promise((resolve) => {
+          chrome.runtime.sendMessage(
+            { type: 'TOBY_GET_JOB_AND_PDFS', pageUrl: window.location.href, pageTitle: document.title || '' },
+            (r) => resolve(r || {}),
+          );
+        });
+        const job = resp?.job || currentJob || null;
+        if (job) currentJob = job;
+
+        const cleanComp = String(job?.company || 'Application')
+          .split('/')[0]
+          .replace(/\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|careers|usa|foundation)\b/gi, ' ')
+          .replace(/[^A-Za-z0-9]+/g, '')
+          .slice(0, 18) || 'Application';
+        const t = String(job?.title || '');
+        const shortRole = /\b(associate\s+product\s+manager|apm)\b/i.test(t)
+          ? 'APM'
+          : /\bproduct\s+operations\b/i.test(t)
+            ? 'ProductOps'
+            : /\bproduct\s+manager\b/i.test(t)
+              ? 'PM'
+              : /\bbusiness\s+operations\b|\bbizops\b/i.test(t)
+                ? 'BizOps'
+                : /\bstrategy\s*(&|and)\s*operations\b/i.test(t)
+                  ? 'StratOps'
+                  : /\bproject\s+manager\b/i.test(t)
+                    ? 'ProjMgr'
+                    : /\bprogram\s+manager\b/i.test(t)
+                      ? 'ProgMgr'
+                      : /\boperations\s+manager\b/i.test(t)
+                        ? 'OpsMgr'
+                        : t.replace(/\([^)]*\)/g, ' ').replace(/[^A-Za-z0-9]+/g, '').slice(0, 14) || 'Role';
+        const roleStem = `${cleanComp}_${shortRole}`;
+        const resumeFileName = resp?.resumeName || `Nitin_Vedanand_${roleStem}_Resume.pdf`;
+        const clFileName = resp?.coverLetterName || `Nitin_Vedanand_${roleStem}_CoverLetter.pdf`;
+
+        if (resp?.resumeB64) cachedResumeFile = base64ToPdfFile(resp.resumeB64, resumeFileName);
+        if (resp?.coverLetterB64) cachedClFile = base64ToPdfFile(resp.coverLetterB64, clFileName);
+        return { job: currentJob, resumeFile: cachedResumeFile, clFile: cachedClFile };
+      } finally {
+        jobFetchPromise = null;
+      }
+    })();
+    return jobFetchPromise;
+  }
+
+  function hasWorkdayUploadedFileNear(el) {
+    const scope =
+      el?.closest('[data-automation-id="resumeSection"], [data-automation-id*="file-upload"], [data-automation-id*="attachment"], section, form') ||
+      document;
+    const uploadedItems = Array.from(
+      scope.querySelectorAll(
+        '[data-automation-id="file-upload-item"], [data-automation-id="file-upload-successful"], [data-automation-id="file-upload-item-name"]',
+      ),
+    ).filter((n) => isVisible(n) && (n.innerText || '').trim().length > 0);
+    return uploadedItems.length > 0;
+  }
+
+  async function attachFileToInput(inputEl, file) {
+    if (!inputEl || !file) return false;
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const filesDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files');
+      if (filesDesc && filesDesc.set) {
+        filesDesc.set.call(inputEl, dt.files);
+      } else {
+        inputEl.files = dt.files;
+      }
+      inputEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+
+      // On Workday, verify React accepted the file; if not, also trigger Drag-and-Drop on the dropzone!
+      if (isWorkdaySite()) {
+        await sleep(650);
+        if (hasWorkdayUploadedFileNear(inputEl)) {
+          highlightField(
+            inputEl.closest('[data-automation-id="file-upload-drop-zone"]') || inputEl.parentElement || inputEl,
+            '#10b981',
+          );
+          return true;
+        }
+        const dropZone =
+          inputEl.closest('[data-automation-id="file-upload-drop-zone"]') ||
+          document.querySelector('[data-automation-id="file-upload-drop-zone"]');
+        if (dropZone) {
+          const dtDrop = new DataTransfer();
+          dtDrop.items.add(file);
+          ['dragenter', 'dragover', 'drop'].forEach((evName) => {
+            try {
+              const ev = new DragEvent(evName, { bubbles: true, cancelable: true, dataTransfer: dtDrop });
+              dropZone.dispatchEvent(ev);
+            } catch {
+              const fallbackEv = new Event(evName, { bubbles: true, cancelable: true });
+              Object.defineProperty(fallbackEv, 'dataTransfer', { value: dtDrop });
+              dropZone.dispatchEvent(fallbackEv);
+            }
+          });
+          await sleep(700);
+          if (hasWorkdayUploadedFileNear(dropZone)) {
+            highlightField(dropZone, '#10b981');
+            return true;
+          }
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function attachCachedPdfsToVisibleFileInputs(forceRetry = false) {
     let attachedRes = false;
     let attachedCl = false;
-    const fileInputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    fileInputs.forEach((fi, idx) => {
-      if (fi.dataset.tobyPdfAttached === '1') return;
-      const h = getRichLabel(fi).toLowerCase();
-      if ((/cover|letter/.test(h) || (idx === 1 && attachedRes)) && cachedClFile && !attachedCl) {
-        if (attachFileToInput(fi, cachedClFile)) {
+
+    const rawInputs = Array.from(
+      document.querySelectorAll('input[type="file"], input[data-automation-id="file-upload-input-ref"]'),
+    );
+    const hasDropZone = Boolean(document.querySelector('[data-automation-id="file-upload-drop-zone"]'));
+    if (!rawInputs.length && !hasDropZone) return { attachedRes, attachedCl };
+
+    // Always lazily load the tailored PDFs from background.js if Workday SPA navigated here after Sign-In!
+    if (!cachedResumeFile) {
+      await ensureJobAndPdfsLoaded(false);
+    }
+    if (!cachedResumeFile && !cachedClFile) return { attachedRes, attachedCl };
+
+    const wdMode = isWorkdaySite();
+    const wdStep = detectWorkdayStep();
+
+    for (let idx = 0; idx < rawInputs.length; idx++) {
+      const fi = rawInputs[idx];
+      if (!forceRetry && fi.dataset.tobyPdfAttached === '1') {
+        if (!wdMode || hasWorkdayUploadedFileNear(fi)) continue;
+      }
+      if (wdMode && !forceRetry && hasWorkdayUploadedFileNear(fi)) {
+        // Workday already shows an uploaded resume pill in this dropzone — don't upload duplicates!
+        fi.dataset.tobyPdfAttached = '1';
+        attachedRes = true;
+        continue;
+      }
+
+      const sec = getSectionHeading(fi).toLowerCase();
+      const h = `${sec} ${getRichLabel(fi).toLowerCase()}`;
+      const isCoverZone = /cover\s*letter|additional\s*document|other\s*attachment/.test(h);
+
+      if ((isCoverZone || (!wdMode && idx === 1 && attachedRes)) && cachedClFile && !attachedCl && !wdStep?.isAutofillResume) {
+        if (await attachFileToInput(fi, cachedClFile)) {
           fi.dataset.tobyPdfAttached = '1';
           attachedCl = true;
         }
-      } else if ((/resume|cv|upload|document/.test(h) || idx === 0) && cachedResumeFile && !attachedRes) {
-        if (attachFileToInput(fi, cachedResumeFile)) {
+      } else if ((/resume|cv|upload|document|drop|file/.test(h) || idx === 0) && cachedResumeFile && !attachedRes) {
+        if (await attachFileToInput(fi, cachedResumeFile)) {
           fi.dataset.tobyPdfAttached = '1';
           attachedRes = true;
         }
       }
-    });
+    }
+
+    // Fallback: Workday dropzone rendered before input mounted -> drop directly on dropzone!
+    if (wdMode && !attachedRes && cachedResumeFile && hasDropZone) {
+      const dz = document.querySelector('[data-automation-id="file-upload-drop-zone"]');
+      if (dz && (forceRetry || !hasWorkdayUploadedFileNear(dz))) {
+        const dtDrop = new DataTransfer();
+        dtDrop.items.add(cachedResumeFile);
+        ['dragenter', 'dragover', 'drop'].forEach((evName) => {
+          try {
+            dz.dispatchEvent(new DragEvent(evName, { bubbles: true, cancelable: true, dataTransfer: dtDrop }));
+          } catch {}
+        });
+        await sleep(700);
+        if (hasWorkdayUploadedFileNear(dz)) {
+          highlightField(dz, '#10b981');
+          attachedRes = true;
+        }
+      }
+    }
+
     return { attachedRes, attachedCl };
   }
 
@@ -124,19 +297,6 @@
     const arr = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
     return new File([arr], filename, { type: 'application/pdf' });
-  }
-
-  function attachFileToInput(inputEl, file) {
-    try {
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      inputEl.files = dt.files;
-      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   function setVal(el, val) {
@@ -1198,6 +1358,11 @@
               }
               <button id="toby-ai-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#fef08a;color:#713f12;font-weight:800;font-size:11.5px;cursor:pointer;">🧠 ${wdStep ? 'Fill This Step' : 'AI Fill Screen'}</button>
               ${
+                document.querySelector('input[type="file"], [data-automation-id="file-upload-drop-zone"]')
+                  ? `<button id="toby-upload-pdf-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#38bdf8;color:#0f172a;font-weight:800;font-size:11.5px;cursor:pointer;">📄 Upload Resume</button>`
+                  : ''
+              }
+              ${
                 isWorkdaySite()
                   ? `<button id="toby-wd-auto-btn" title="Auto-fill each Workday step after you click Save & Continue" style="border:1px solid rgba(255,255,255,0.35);border-radius:8px;padding:5px 9px;background:${workdayAutoContinue ? 'rgba(56,189,248,0.28)' : 'rgba(255,255,255,0.08)'};color:#e0f2fe;font-weight:800;font-size:11px;cursor:pointer;">⚡ Auto-Step: ${workdayAutoContinue ? 'ON' : 'OFF'}</button>`
                   : ''
@@ -1219,6 +1384,21 @@
       showBanner(text, job, ready, missingCount);
     });
     bar.querySelector('#toby-ai-btn')?.addEventListener('click', () => runAiScreenFill(job, true));
+    bar.querySelector('#toby-upload-pdf-btn')?.addEventListener('click', async () => {
+      if (runInFlight) return;
+      runInFlight = true;
+      try {
+        showBanner('📄 Fetching & uploading your tailored Resume PDF...', currentJob, false);
+        await ensureJobAndPdfsLoaded(true);
+        const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(true);
+        const msg = attachedRes
+          ? `✅ Uploaded ${cachedResumeFile?.name || 'tailored Resume PDF'}${attachedCl ? ' + Cover Letter' : ''}!`
+          : '⚠️ Could not find a matching tailored PDF for this job yet — click ✨ Tailor This Page first!';
+        showBanner(msg, currentJob, true, findMissingRequiredNodes().length);
+      } finally {
+        runInFlight = false;
+      }
+    });
     bar.querySelector('#toby-tailor-btn')?.addEventListener('click', async () => {
       if (runInFlight) return;
       runInFlight = true;
@@ -1243,7 +1423,7 @@
         if (resp.resume_b64) cachedResumeFile = base64ToPdfFile(resp.resume_b64, resp.resume_name || 'Nitin_Vedanand_Resume.pdf');
         if (resp.cover_letter_b64) cachedClFile = base64ToPdfFile(resp.cover_letter_b64, resp.cover_letter_name || 'Nitin_Vedanand_CoverLetter.pdf');
         document.querySelectorAll('input[type="file"]').forEach((fi) => delete fi.dataset.tobyPdfAttached);
-        const { attachedRes, attachedCl } = attachCachedPdfsToVisibleFileInputs();
+        const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(true);
         if (attachedRes) await sleep(800);
         showBanner(`✅ Added Row ${resp.job.row} (ATS ${resp.job.ats_match_pct}%)! Filling form with tailored PDFs...`, currentJob, false);
         runInFlight = false;
@@ -1335,10 +1515,12 @@
     runInFlight = true;
     try {
       showBanner('🧠 Toby AI is reading the screen layout & filling fields...', job, false);
+      const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(false);
+      if (attachedRes) await sleep(800);
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
-      let res = await runAiPassOnce(job);
-      let total = wdEduFilled + wdSelfIdFilled + (res.count || 0);
+      let res = await runAiPassOnce(currentJob || job);
+      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + wdEduFilled + wdSelfIdFilled + (res.count || 0);
 
       if (!res.ok) {
         // Cloud AI unavailable (e.g. cold start) -> use local deterministic fallback cleanly!
@@ -1396,42 +1578,8 @@
         } catch {}
       }
 
-      const resp = await new Promise((resolve) => {
-        chrome.runtime.sendMessage({ type: 'TOBY_GET_JOB_AND_PDFS', pageUrl: window.location.href }, resolve);
-      });
-
-      const job = resp?.job || null;
-      currentJob = job;
-      const cleanComp = String(job?.company || 'Application')
-        .split('/')[0]
-        .replace(/\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|careers|usa|foundation)\b/gi, ' ')
-        .replace(/[^A-Za-z0-9]+/g, '')
-        .slice(0, 18) || 'Application';
-      const t = String(job?.title || '');
-      const shortRole = /\b(associate\s+product\s+manager|apm)\b/i.test(t)
-        ? 'APM'
-        : /\bproduct\s+operations\b/i.test(t)
-          ? 'ProductOps'
-          : /\bproduct\s+manager\b/i.test(t)
-            ? 'PM'
-            : /\bbusiness\s+operations\b|\bbizops\b/i.test(t)
-              ? 'BizOps'
-              : /\bstrategy\s*(&|and)\s*operations\b/i.test(t)
-                ? 'StratOps'
-                : /\bproject\s+manager\b/i.test(t)
-                  ? 'ProjMgr'
-                  : /\bprogram\s+manager\b/i.test(t)
-                    ? 'ProgMgr'
-                    : /\boperations\s+manager\b/i.test(t)
-                      ? 'OpsMgr'
-                      : (t.replace(/\([^)]*\)/g, ' ').replace(/[^A-Za-z0-9]+/g, '').slice(0, 14) || 'Role');
-      const roleStem = `${cleanComp}_${shortRole}`;
-      const resumeFileName = resp?.resumeName || `Nitin_Vedanand_${roleStem}_Resume.pdf`;
-      const clFileName = resp?.coverLetterName || `Nitin_Vedanand_${roleStem}_CoverLetter.pdf`;
-      const resumeFile = resp?.resumeB64 ? base64ToPdfFile(resp.resumeB64, resumeFileName) : null;
-      const clFile = resp?.coverLetterB64 ? base64ToPdfFile(resp.coverLetterB64, clFileName) : null;
-      if (resumeFile) cachedResumeFile = resumeFile;
-      if (clFile) cachedClFile = clFile;
+      const loaded = await ensureJobAndPdfsLoaded(true);
+      const job = loaded.job || null;
 
       const initStep = detectWorkdayStep();
       if (initStep) {
@@ -1443,11 +1591,11 @@
         }
       }
 
-      // 1. Attach Resume PDF & Cover Letter PDF
-      const { attachedRes, attachedCl } = attachCachedPdfsToVisibleFileInputs();
+      // 1. Attach Resume PDF & Cover Letter PDF (with Workday React setter + Dropzone fallback)
+      const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(false);
 
-      // Let Greenhouse / Ashby auto-parse resume if it wants to before AI inspects remaining fields
-      if (attachedRes) await sleep(850);
+      // Let Workday / Greenhouse / Ashby auto-parse resume before AI inspects remaining fields
+      if (attachedRes) await sleep(initStep?.isAutofillResume ? 1100 : 850);
 
       // 2. Workday Education + Voluntary Self-ID Pass + AI-First Visual + Layout Pass
       showBanner('🧠 Toby AI is reading the screen layout & filling every field...', job, false);
@@ -1513,14 +1661,26 @@
       }
 
       const unfilled = collectUnfilledFields();
-      const fileInputs = document.querySelectorAll('input[type="file"]');
+      const fileInputs = document.querySelectorAll('input[type="file"], [data-automation-id="file-upload-drop-zone"]');
       if (unfilled.length === 0 && fileInputs.length === 0) return;
 
       filledWorkdaySteps.add(step.key);
       (async () => {
-        showBanner(`⚡ Detected ${step.label} — Toby AI is auto-filling this step...`, currentJob, false);
-        const { attachedRes } = attachCachedPdfsToVisibleFileInputs();
-        if (attachedRes) await sleep(800);
+        showBanner(`⚡ Detected ${step.label} — loading PDFs & auto-filling this step...`, currentJob, false);
+        await ensureJobAndPdfsLoaded(false);
+        const { attachedRes } = await attachCachedPdfsToVisibleFileInputs(false);
+        if (step.isAutofillResume) {
+          showBanner(
+            attachedRes
+              ? `✅ Uploaded ${cachedResumeFile?.name || 'tailored Resume PDF'}! Click Continue once Workday finishes parsing.`
+              : '⚠️ Ready to upload Resume — click 📄 Upload Resume (or ✨ Tailor This Page if new).',
+            currentJob,
+            true,
+            0,
+          );
+          return;
+        }
+        if (attachedRes) await sleep(900);
         await runAiScreenFill(currentJob, false);
       })();
     };

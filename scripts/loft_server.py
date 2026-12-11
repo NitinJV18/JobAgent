@@ -1474,6 +1474,34 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                         if ju and _gh_job_id(ju) == t_gh_id:
                             matched = j
                             break
+            # SmartRecruiters OneClick UUID <-> listing URL cross-matcher (by company slug + title tokens)
+            if not matched and target_url and "smartrecruiters.com" in target_url.lower():
+                t_parsed = urllib.parse.urlsplit(target_url)
+                sr_m = re.search(r"/oneclick-ui/company/([^/?#]+)", t_parsed.path or "", re.I) or re.match(
+                    r"^/([^/?#]+)/", t_parsed.path or "", re.I
+                )
+                sr_co = (sr_m.group(1) if sr_m else "").lower()
+                sr_co_clean = re.sub(r"[^a-z0-9]", "", sr_co)
+                sr_same = []
+                for j in candidates:
+                    ju = (j.get("url") or "").strip().lower()
+                    jc = re.sub(r"[^a-z0-9]", "", (j.get("company") or "").lower())
+                    if "smartrecruiters.com" in ju and (
+                        (sr_co and f"/{sr_co}/" in ju)
+                        or (sr_co and f"company/{sr_co}" in ju)
+                        or (sr_co_clean and jc and (sr_co_clean in jc or jc in sr_co_clean))
+                    ):
+                        sr_same.append(j)
+                if len(sr_same) == 1:
+                    matched = sr_same[0]
+                elif sr_same and target_title:
+                    best_ov = 0
+                    for j in sr_same:
+                        toks = [w for w in re.findall(r"[a-z0-9]+", (j.get("title") or "").lower()) if len(w) >= 3]
+                        ov = sum(1 for w in toks if w in target_title)
+                        if ov > best_ov:
+                            best_ov = ov
+                            matched = j
             # Workday SPA / locale-stripped / /apply/autofillWithResume fallback matcher
             if not matched and target_url and "myworkday" in target_url.lower():
                 t_parsed = urllib.parse.urlsplit(target_url)

@@ -95,6 +95,7 @@ function scrapeActiveJobPage() {
       '.jobs-unified-top-card__job-title',
       '[data-hook="jobs-card-detail-title"]',
       '[data-automation-id="jobPostingHeader"]',
+      'p[data-test="topbar-job-title"]',
       '.posting-headline h2',
       '.app-title',
       'h1',
@@ -108,6 +109,10 @@ function scrapeActiveJobPage() {
       '.company-name',
     ]);
     if (!company) {
+      const srLogoAlt = document.querySelector('img[data-test="topbar-logo"]')?.getAttribute('alt') || '';
+      if (srLogoAlt) company = srLogoAlt.replace(/\s*logo\s*$/i, '').trim();
+    }
+    if (!company) {
       const ogSite = document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || '';
       if (ogSite && !/linkedin|handshake|greenhouse|workday|lever|ashby/i.test(ogSite)) {
         company = ogSite.trim();
@@ -118,6 +123,7 @@ function scrapeActiveJobPage() {
     location = pickText([
       '.job-details-jobs-unified-top-card__primary-description-container',
       '[data-automation-id="locations"]',
+      'p[data-test="topbar-location"]',
       '.location',
       '.posting-categories .location',
     ]).slice(0, 100);

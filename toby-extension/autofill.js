@@ -74,6 +74,11 @@
     );
   }
 
+  function isSmartRecruitersSite() {
+    if (/smartrecruiters\.com$/i.test(window.location.hostname)) return true;
+    return Boolean(document.querySelector('oc-app-root, spl-dropzone, [data-test="personal-information"]'));
+  }
+
   function isWorkdaySite() {
     if (/\.myworkdayjobs\.com$|\.myworkday\.com$/i.test(window.location.hostname)) return true;
     return Boolean(
@@ -254,7 +259,36 @@
     if (!cachedResumeFile && !cachedClFile) return { attachedRes, attachedCl };
 
     const wdMode = isWorkdaySite();
+    const srMode = isSmartRecruitersSite();
     const wdStep = detectWorkdayStep();
+
+    // SmartRecruiters OneClick UI has TWO Resume dropzones (Easy Apply parser at top + Resume section at bottom)
+    // and NO separate Cover Letter file input (Cover Letter goes into "Message to the Hiring Team" textarea!).
+    if (srMode && cachedResumeFile) {
+      const easyInp = document.querySelector('spl-dropzone[data-test="apply-with-resume-container"] input[type="file"]');
+      const mainResZone = document.querySelector('spl-dropzone[data-test="resume-upload"]');
+      const mainResInp = mainResZone?.querySelector('input[type="file"]');
+      const hasMainUploaded = () => Boolean(mainResZone?.querySelector('ul.c-spl-file-list li, [data-test*="file-item"]'));
+
+      if (easyInp && (forceRetry || easyInp.dataset.tobyPdfAttached !== '1') && !hasMainUploaded()) {
+        if (await attachFileToInput(easyInp, cachedResumeFile)) {
+          easyInp.dataset.tobyPdfAttached = '1';
+          attachedRes = true;
+          highlightField(easyInp.closest('spl-dropzone') || easyInp, '#10b981');
+          await sleep(1400); // Let SmartRecruiters Easy Apply parse Resume into Experience/Education & copy file
+        }
+      }
+      if (mainResInp && (forceRetry || (!hasMainUploaded() && mainResInp.dataset.tobyPdfAttached !== '1'))) {
+        if (await attachFileToInput(mainResInp, cachedResumeFile)) {
+          mainResInp.dataset.tobyPdfAttached = '1';
+          attachedRes = true;
+          highlightField(mainResZone || mainResInp, '#10b981');
+        }
+      } else if (hasMainUploaded()) {
+        attachedRes = true;
+      }
+      return { attachedRes, attachedCl: false };
+    }
 
     for (let idx = 0; idx < rawInputs.length; idx++) {
       const fi = rawInputs[idx];
@@ -400,7 +434,13 @@
   }
 
   function getComboboxContainer(cb) {
-    return cb?.closest('.select__container, .select-shell, .select__control, .select, [class*="select__container"]') || cb?.parentElement || null;
+    return (
+      cb?.closest(
+        'spl-autocomplete, spl-select, spl-dropdown, .select__container, .select-shell, .select__control, .select, [class*="select__container"]',
+      ) ||
+      cb?.parentElement ||
+      null
+    );
   }
 
   function isComboboxVisible(cb) {
@@ -416,6 +456,12 @@
     const existingVal = container.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"]');
     if (existingVal && (existingVal.innerText || '').trim()) return true;
     if (container.querySelector('button[aria-label^="Remove "]')) return true;
+    // SmartRecruiters `spl-autocomplete` commits selection directly into `input.value` + mounts a "Clear <Field> value" button!
+    if (cb.closest('spl-autocomplete')) {
+      const v = (cb.value || '').trim();
+      const hasClearBtn = Boolean(container.querySelector('button[aria-label^="Clear "]'));
+      if (v && (hasClearBtn || cb.getAttribute('aria-expanded') === 'false')) return true;
+    }
     return false;
   }
 
@@ -454,16 +500,23 @@
     const filterOpt = (o) => {
       if (!o || o.closest('.iti__country-list') || o.closest('#toby-ext-banner') || !isVisible(o)) return false;
       const t = (o.innerText || '').trim().toLowerCase();
-      return Boolean(t) && !/^loading\.{0,3}$|^no\s+options|^no\s+results|^type\s+to\s+search/.test(t);
+      return (
+        Boolean(t) &&
+        !/^loading\.{0,3}$|^no\s+options|^no\s+results|^type\s+to\s+search|cannot\s+find\s+your\s+city|fill\s+in\s+manually/.test(t)
+      );
     };
     const lb = getComboboxListbox(cb);
     if (lb) {
-      const scoped = Array.from(lb.querySelectorAll('[role="option"], .select__option, [class*="select__option"]')).filter(filterOpt);
+      const scoped = Array.from(
+        lb.querySelectorAll('[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item'),
+      ).filter(filterOpt);
       if (scoped.length > 0) return scoped;
       // Listbox is explicitly mounted for THIS combobox but empty (e.g. still loading or no match) — do NOT bleed another menu's options!
       return [];
     }
-    return Array.from(document.querySelectorAll('.select__option, [class*="select__option"], [role="option"]')).filter((o) => {
+    return Array.from(
+      document.querySelectorAll('.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], [role="option"]'),
+    ).filter((o) => {
       if (!filterOpt(o)) return false;
       if (cb?.id) {
         const otherLb = o.closest('[id^="react-select-"][id$="-listbox"]');
@@ -578,6 +631,21 @@
     }
     const wl = el.closest('label');
     if (wl) parts.push((wl.innerText || '').trim());
+    // SmartRecruiters OneClick UI Web Components (`spl-*` / `oc-*`): read host `label`, `data-test`, `formcontrolname`, checkbox span
+    const splHost = el.closest(
+      'spl-input, spl-textarea, spl-autocomplete, spl-select, spl-phone-field, spl-date-field, spl-checkbox, oc-input, oc-textarea, oc-datepicker, oc-checkbox',
+    );
+    if (splHost) {
+      const hostLbl = splHost.getAttribute('label');
+      if (hostLbl) parts.push(hostLbl.trim());
+      const chkSpan = splHost.querySelector('span[data-test="checkbox-label"]');
+      if (chkSpan && (chkSpan.innerText || '').trim()) parts.push((chkSpan.innerText || '').trim());
+      const ocHost = splHost.closest('oc-input, oc-textarea, oc-datepicker, oc-checkbox') || splHost;
+      ['data-test', 'formcontrolname'].forEach((attr) => {
+        const v = ocHost.getAttribute(attr);
+        if (v) parts.push(v);
+      });
+    }
     // Only pull container wrapper label if direct label wasn't found (prevents fieldset.phone-input leaking "Country*" into #phone!)
     if (parts.length === 0) {
       const wrap = el.closest(
@@ -638,7 +706,8 @@
   }
 
   function hasCountryCodeDropdown() {
-    return Array.from(document.querySelectorAll('input[role="combobox"], select')).some((el) => {
+    if (document.querySelector('spl-phone-field, button[aria-label="Country code"]')) return true;
+    return Array.from(document.querySelectorAll('input[role="combobox"], select, button[aria-haspopup="listbox"]')).some((el) => {
       const vis = (el.getAttribute('role') || '').toLowerCase() === 'combobox' ? isComboboxVisible(el) : isVisible(el);
       if (!vis) return false;
       return /\bcountry\b/i.test(getRichLabel(el));
@@ -704,9 +773,10 @@
       });
     });
 
-    // 3. React-Select / ARIA comboboxes
+    // 3. React-Select / ARIA / SmartRecruiters spl-autocomplete comboboxes
     document.querySelectorAll('input[role="combobox"]').forEach((cb) => {
       if (cb.disabled || !isComboboxVisible(cb) || (cb.id || '').includes('iti-')) return;
+      if (cb.classList.contains('c-spl-dropdown-search__input')) return;
       if (hasComboboxValue(cb)) return;
       const label = getRichLabel(cb);
       const id = `tf_${seq++}`;
@@ -716,19 +786,22 @@
         kind: 'combobox',
         section: getSectionHeading(cb),
         label,
+        hint: getFieldHint(cb),
         required: isFieldRequired(cb, label),
       });
     });
 
-    // 3b. Workday & ARIA listbox dropdown buttons (e.g. Degree* "Select One ▼")
+    // 3b. Workday, SmartRecruiters `spl-select` & ARIA listbox dropdown buttons (e.g. Degree* "Select One ▼" / "Select...")
     document
-      .querySelectorAll('button[aria-haspopup="listbox"], button[data-automation-id="degree"], button[data-automation-id*="dropdown"]')
+      .querySelectorAll(
+        'button[aria-haspopup="listbox"], button.c-spl-select-field, button[data-automation-id="degree"], button[data-automation-id*="dropdown"]',
+      )
       .forEach((btn) => {
         if (btn.disabled || !isVisible(btn) || btn.closest('#toby-ext-banner')) return;
         const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
-        if (txt && !/^select(\s+one)?$|^choose(\s+one)?$|^--+$|^please\s+select/i.test(txt)) return;
+        if (txt && !/^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one)?$|^--+$|^please\s+select/i.test(txt)) return;
         const label = getRichLabel(btn);
-        if (!label || /captcha|search jobs|filter|sign in|menu|language/i.test(label)) return;
+        if (!label || /captcha|search jobs|filter|sign in|menu|language|country\s+code/i.test(label)) return;
         const id = `tf_${seq++}`;
         btn.setAttribute('data-toby-id', id);
         fields.push({
@@ -736,6 +809,7 @@
           kind: 'listbox_button',
           section: getSectionHeading(btn),
           label,
+          hint: getFieldHint(btn),
           required: isFieldRequired(btn, label),
         });
       });
@@ -845,15 +919,42 @@
     }
   }
 
+  async function peekListboxButtonOptions(btn) {
+    if (!btn || !btn.classList.contains('c-spl-select-field')) return [];
+    const lbl = getRichLabel(btn).toLowerCase();
+    if (/country\s+code/.test(lbl)) return [];
+    try {
+      btn.click();
+      let opts = [];
+      for (let i = 0; i < 4; i++) {
+        await sleep(75);
+        const ctrlId = btn.getAttribute('aria-controls');
+        const lb = (ctrlId && document.getElementById(ctrlId)) || btn.closest('spl-select, spl-dropdown');
+        if (lb) {
+          opts = Array.from(lb.querySelectorAll('[role="option"], .c-spl-dropdown-item')).filter((o) => isVisible(o));
+          if (opts.length > 0) break;
+        }
+      }
+      const texts = opts.map((o) => (o.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 45);
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      btn.blur();
+      await sleep(70);
+      return texts;
+    } catch {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+      return [];
+    }
+  }
+
   async function collectUnfilledFieldsWithOptions() {
     const fields = collectUnfilledFields();
     let peeked = 0;
     for (const f of fields) {
-      if (f.kind !== 'combobox' || (f.options && f.options.length > 0)) continue;
+      if ((f.kind !== 'combobox' && f.kind !== 'listbox_button') || (f.options && f.options.length > 0)) continue;
       if (peeked >= 22) break;
-      const cb = document.querySelector(`[data-toby-id="${CSS.escape(f.id)}"]`);
-      if (!cb) continue;
-      const opts = await peekComboboxOptions(cb);
+      const el = document.querySelector(`[data-toby-id="${CSS.escape(f.id)}"]`);
+      if (!el) continue;
+      const opts = f.kind === 'listbox_button' ? await peekListboxButtonOptions(el) : await peekComboboxOptions(el);
       if (opts.length > 0) {
         f.options = opts;
         peeked += 1;
@@ -1021,20 +1122,29 @@
       btn.scrollIntoView({ behavior: 'instant', block: 'center' });
     } catch {}
     btn.focus();
-    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-    btn.click();
+    const isSplSelect = btn.classList?.contains('c-spl-select-field');
+    if (isSplSelect) {
+      btn.click();
+    } else {
+      btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      btn.click();
+    }
 
-    const readListboxOpts = () =>
-      Array.from(
-        document.querySelectorAll(
-          'ul[role="listbox"] li, [role="listbox"] [role="option"], [data-automation-id="promptOption"], [role="option"]',
+    const readListboxOpts = () => {
+      const ctrlId = btn.getAttribute('aria-controls');
+      const scopedLb = ctrlId ? document.getElementById(ctrlId) : null;
+      const scope = scopedLb && isVisible(scopedLb) ? scopedLb : document;
+      return Array.from(
+        scope.querySelectorAll(
+          'ul[role="listbox"] li, [role="listbox"] [role="option"], .c-spl-dropdown-item[role="option"], [data-automation-id="promptOption"], [role="option"]',
         ),
       ).filter((o) => {
         if (!isVisible(o) || o.closest('#toby-ext-banner')) return false;
         const t = (o.innerText || '').trim().toLowerCase();
-        return t && !/^select(\s+one)?$|^no\s+items|^loading/.test(t);
+        return t && !/^select(?:\.{3}|\s+one)?$|^no\s+items|^loading/.test(t);
       });
+    };
 
     let opts = [];
     for (let i = 0; i < 6; i++) {
@@ -1654,6 +1764,63 @@
     return filled;
   }
 
+  /**
+   * Dedicated SmartRecruiters OneClick UI Step 1 Filler (`jobs.smartrecruiters.com/oneclick-ui/...`):
+   * - Personal info: First Name, Last Name, Email, Confirm your email, City ("Raleigh, NC, US"), Phone ("984-382-9995")
+   * - Your Profiles: LinkedIn, Website (skips Facebook & X)
+   * - Message to the Hiring Team (`#hiring-manager-message-input`): fills with Lauren's tailored Cover Letter body!
+   */
+  async function fillSmartRecruitersStep1() {
+    if (!isSmartRecruitersSite()) return 0;
+    let filled = 0;
+
+    const fillSrText = (selectors, val) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) continue;
+        setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el, '#10b981');
+        filled += 1;
+        return true;
+      }
+      return false;
+    };
+
+    fillSrText(['[data-test="personal-info-first-name-input"] input', 'input#first-name-input'], P.first);
+    fillSrText(['[data-test="personal-info-last-name-input"] input', 'input#last-name-input'], P.last);
+    fillSrText(['[data-test="personal-info-email-input"] input', 'input#email-input'], P.email);
+    fillSrText(['[data-test="personal-info-email-confirm-input"] input', 'input#confirm-email-input'], P.email);
+    fillSrText(['spl-phone-field input[type="tel"]', 'input[aria-label="Phone number"]'], P.phoneLocal);
+
+    // City autocomplete (`spl-autocomplete[data-test="location-autocomplete"]`) -> "Raleigh, NC, US"
+    const cityCb = document.querySelector(
+      '[data-test="personal-information"] spl-autocomplete[data-test="location-autocomplete"] input[role="combobox"]',
+    );
+    if (cityCb && !cityCb.disabled && isComboboxVisible(cityCb) && !hasComboboxValue(cityCb)) {
+      if (
+        await selectComboboxOption(
+          cityCb,
+          ['Raleigh, NC, US', 'Raleigh, NC', 'Raleigh, North Carolina, United States'],
+          { search: ['Raleigh', 'Raleigh, NC'], isAsync: true, openFirst: false },
+        )
+      ) {
+        filled += 1;
+      }
+    }
+
+    // Your Profiles (LinkedIn + Website only)
+    fillSrText(['[data-test="web-profiles-linkedin"] input', 'input#linkedin-input'], P.linkedin);
+    fillSrText(['[data-test="web-profiles-website"] input', 'input#website-input'], P.portfolio);
+
+    // Message to the Hiring Team -> Lauren's tailored Cover Letter body paragraphs!
+    if (cachedClText) {
+      fillSrText(['[data-test="hiring-manager-message-text"] textarea', 'textarea#hiring-manager-message-input'], cachedClText);
+    }
+
+    return filled;
+  }
+
   async function selectComboboxOption(cb, targetCandidates, optsOrSearch = {}) {
     let candidates = (Array.isArray(targetCandidates) ? targetCandidates : [targetCandidates])
       .map((s) => String(s || '').trim())
@@ -1667,21 +1834,29 @@
         ? [optsCfg.search]
         : [];
 
-    // Location comboboxes (Greenhouse Geocode API returns 0 options for "Raleigh, NC"!):
-    // Always normalize Raleigh queries to "Raleigh, North Carolina" + "Raleigh".
+    const isSplLocation = Boolean(cb.closest('spl-autocomplete[data-test="location-autocomplete"]'));
+    // Location comboboxes:
+    // - SmartRecruiters returns "Raleigh, NC, US" when searching "Raleigh"
+    // - Greenhouse Geocode API returns 0 options for "Raleigh, NC", but returns "Raleigh, North Carolina, United States" for "Raleigh, North Carolina"
     const cbLabelLow = getRichLabel(cb).toLowerCase();
     const isLocationCb =
+      isSplLocation ||
       (cb.id || '').toLowerCase() === 'candidate-location' ||
       (/location\s*\(city\)|candidate[-_ ]?location|^location\s*\*?(?:\s*\||$)/.test(cbLabelLow) && !/relocat/.test(cbLabelLow));
     if (isLocationCb && candidates.some((c) => /raleigh/i.test(c))) {
-      candidates = Array.from(new Set(['Raleigh, North Carolina, United States', 'Raleigh, North Carolina', ...candidates]));
-      searchListRaw = Array.from(
-        new Set([
-          'Raleigh, North Carolina',
-          'Raleigh',
-          ...searchListRaw.filter((q) => !/^raleigh,?\s*nc$/i.test(String(q || '').trim())),
-        ]),
-      );
+      if (isSplLocation) {
+        candidates = Array.from(new Set(['Raleigh, NC, US', 'Raleigh, NC', 'Raleigh, North Carolina, United States', ...candidates]));
+        searchListRaw = Array.from(new Set(['Raleigh', 'Raleigh, NC', ...searchListRaw]));
+      } else {
+        candidates = Array.from(new Set(['Raleigh, North Carolina, United States', 'Raleigh, North Carolina', ...candidates]));
+        searchListRaw = Array.from(
+          new Set([
+            'Raleigh, North Carolina',
+            'Raleigh',
+            ...searchListRaw.filter((q) => !/^raleigh,?\s*nc$/i.test(String(q || '').trim())),
+          ]),
+        );
+      }
     }
 
     const toggleBtn = getComboboxToggleBtn(cb);
@@ -1949,41 +2124,63 @@
         }
       });
 
-    // Also fill standard screening React-Select comboboxes locally when cloud AI is asleep!
+    const _offlineScreeningCandidates = (h) => {
+      if (/how\s+did\s+you\s+(?:learn|hear|find)|referral\s+source/.test(h)) {
+        return ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
+      }
+      if (/previously\s+worked.*contractor|worked.*as\s+a\s+contractor/.test(h)) {
+        return ['Never been a contractor or an employee', 'Never', 'No'];
+      }
+      if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at|non-?compete|non-?solicitation/.test(h)) {
+        return ['No', 'Never been a contractor or an employee'];
+      }
+      if (/highest\s+level\s+of\s+education\s+completed/.test(h)) {
+        return ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's"];
+      }
+      if (/authorized\s+to\s+work|legally\s+authorized|eligible\s+to\s+work|stem\s*opt/.test(h)) {
+        return ['Yes'];
+      }
+      if (/visa\s+sponsorship|require\s+sponsorship|sponsorship\s+now\s+or/.test(h)) {
+        return ['Yes'];
+      }
+      if (/willing\s+to\s+relocate|relocation|willing\s+to\s+travel|working\s+in-?person|in-?office|open\s+to\s+working|hybrid|onsite|on-?site|driver'?s?\s+license|background\s+check|drug\s+screen|at\s+least\s+18/.test(h)) {
+        return ['Yes'];
+      }
+      if (/ai\s+policy|confirm\s+your\s+understanding|selecting\s+["“']?yes["”']?|acknowledge|agree\s+to/.test(h)) {
+        return ['Yes'];
+      }
+      if (/sms|whatsapp|text\s+message/.test(h)) {
+        return ['Yes'];
+      }
+      if (/citizenship/.test(h)) {
+        return ['India'];
+      }
+      if (/pronoun/.test(h)) {
+        return ['He/Him', 'He / Him', 'He/Him/His'];
+      }
+      return null;
+    };
+
+    // Also fill standard screening React-Select comboboxes & SmartRecruiters `spl-select` buttons locally when cloud AI is asleep!
     const cbs = Array.from(document.querySelectorAll('input[role="combobox"]')).filter(
-      (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb) && !(cb.id || '').includes('iti-'),
+      (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb) && !(cb.id || '').includes('iti-') && !cb.classList.contains('c-spl-dropdown-search__input'),
     );
     for (const cb of cbs) {
-      const h = `${getRichLabel(cb)} ${getFieldHint(cb)}`.toLowerCase();
-      let cands = null;
-      if (/how\s+did\s+you\s+(?:learn|hear|find)|referral\s+source/.test(h)) {
-        cands = ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
-      } else if (/previously\s+worked.*contractor|worked.*as\s+a\s+contractor/.test(h)) {
-        cands = ['Never been a contractor or an employee', 'Never', 'No'];
-      } else if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at|non-?compete|non-?solicitation/.test(h)) {
-        cands = ['No', 'Never been a contractor or an employee'];
-      } else if (/highest\s+level\s+of\s+education\s+completed/.test(h)) {
-        cands = ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's"];
-      } else if (/authorized\s+to\s+work|legally\s+authorized|eligible\s+to\s+work|stem\s*opt/.test(h)) {
-        cands = ['Yes'];
-      } else if (/visa\s+sponsorship|require\s+sponsorship|sponsorship\s+now\s+or/.test(h)) {
-        cands = ['Yes'];
-      } else if (
-        /willing\s+to\s+relocate|relocation|willing\s+to\s+travel|working\s+in-?person|in-?office|open\s+to\s+working|hybrid|onsite|on-?site|driver'?s?\s+license|background\s+check|drug\s+screen|at\s+least\s+18/.test(
-          h,
-        )
-      ) {
-        cands = ['Yes'];
-      } else if (/ai\s+policy|confirm\s+your\s+understanding|selecting\s+["“']?yes["”']?|acknowledge|agree\s+to/.test(h)) {
-        cands = ['Yes'];
-      } else if (/sms|whatsapp|text\s+message/.test(h)) {
-        cands = ['Yes'];
-      } else if (/citizenship/.test(h)) {
-        cands = ['India'];
-      } else if (/pronoun/.test(h)) {
-        cands = ['He/Him', 'He / Him', 'He/Him/His'];
-      }
+      const cands = _offlineScreeningCandidates(`${getRichLabel(cb)} ${getFieldHint(cb)}`.toLowerCase());
       if (cands && (await selectComboboxOption(cb, cands, { openFirst: true }))) {
+        count += 1;
+      }
+    }
+    const lbBtns = Array.from(document.querySelectorAll('button.c-spl-select-field, button[aria-haspopup="listbox"]')).filter((btn) => {
+      if (btn.disabled || !isVisible(btn) || btn.closest('#toby-ext-banner')) return false;
+      const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
+      return !txt || /^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one)?$|^--+$|^please\s+select/i.test(txt);
+    });
+    for (const btn of lbBtns) {
+      const lbl = `${getRichLabel(btn)} ${getFieldHint(btn)}`.toLowerCase();
+      if (/country\s+code/.test(lbl)) continue;
+      const cands = _offlineScreeningCandidates(lbl);
+      if (cands && (await selectListboxButtonOption(btn, cands))) {
         count += 1;
       }
     }
@@ -2082,8 +2279,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.8.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.8.1 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.9 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.9 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -2268,11 +2465,12 @@
       const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(false);
       if (attachedRes) await sleep(800);
       const ghFilled = await fillGreenhouseStandardAndEducation();
+      const srFilled = await fillSmartRecruitersStep1();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
       const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let res = await runAiPassOnce(currentJob || job);
-      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + wdEduFilled + wdSelfIdFilled + (res.count || 0);
+      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + (res.count || 0);
 
       if (!res.ok) {
         // Cloud AI unavailable (e.g. HTTP 402 credits depleted or cold start) -> use local deterministic + Cover Letter fallback cleanly!
@@ -2319,7 +2517,7 @@
 
   async function runTobyFill(force = false) {
     const hasFormInputs =
-      document.querySelectorAll('input[type="file"], input[id="first_name"], input[role="combobox"], form').length > 0;
+      document.querySelectorAll('input[type="file"], input[id="first_name"], input[role="combobox"], spl-input, spl-dropzone, form').length > 0;
     if (!hasFormInputs && !force) return;
     if (runInFlight) return;
     runInFlight = true;
@@ -2357,14 +2555,15 @@
       // Let Workday / Greenhouse / Ashby auto-parse resume before AI inspects remaining fields
       if (attachedRes) await sleep(initStep?.isAutofillResume ? 1100 : 850);
 
-      // 2. Greenhouse Standard/Education + Workday Education + Voluntary Self-ID + AI-First Visual + Layout Pass
+      // 2. Greenhouse + SmartRecruiters + Workday Education + Voluntary Self-ID + AI-First Visual + Layout Pass
       showBanner('🧠 Toby AI is reading the screen layout & filling every field...', job, false);
       const ghFilled = await fillGreenhouseStandardAndEducation();
+      const srFilled = await fillSmartRecruitersStep1();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
       const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let aiRes = await runAiPassOnce(job);
-      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + wdEduFilled + wdSelfIdFilled + (aiRes.count || 0);
+      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + (aiRes.count || 0);
 
       if (!aiRes.ok) {
         const fallbackFilled = await runOfflineFallbackFill();
@@ -2474,9 +2673,53 @@
     );
   }
 
+  // Multi-Step SmartRecruiters OneClick Watcher: once you click "Next" (and pass any bot check),
+  // Step 2 (Screening Questions, Voluntary EEO, Privacy Checkboxes) mounts in the SPA -> auto-fill Step 2!
+  let srWatcherStarted = false;
+  let srStep2Filled = false;
+  function startSmartRecruitersStepWatcher() {
+    if (srWatcherStarted || !isSmartRecruitersSite()) return;
+    srWatcherStarted = true;
+    let srTimer = null;
+
+    const checkStep2 = () => {
+      if (srStep2Filled || runInFlight) return;
+      // Still on Step 1 if Personal Information section is mounted and visible
+      const step1El = document.querySelector('[data-test="personal-information"]');
+      if (step1El && isVisible(step1El)) return;
+      const unfilled = collectUnfilledFields();
+      if (unfilled.length === 0) return;
+      srStep2Filled = true;
+      showBanner('⚡ SmartRecruiters Step 2 detected — filling screening & EEO questions...', currentJob, false);
+      runAiScreenFill(currentJob, false);
+    };
+
+    const obs = new MutationObserver(() => {
+      clearTimeout(srTimer);
+      srTimer = setTimeout(checkStep2, 1000);
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+    document.addEventListener(
+      'click',
+      (ev) => {
+        const nextHost = ev.target?.closest?.('oc-button[data-test="footer-next"], button');
+        if (!nextHost) return;
+        const txt = (nextHost.innerText || '').trim();
+        if (/^next$|^continue$/i.test(txt)) {
+          clearTimeout(srTimer);
+          srTimer = setTimeout(checkStep2, 1500);
+        }
+      },
+      true,
+    );
+  }
+
   // Auto-run smoothly ~1.2s after ATS form renders
   setTimeout(() => {
     runTobyFill(false);
     startWorkdayStepWatcher();
+    startSmartRecruitersStepWatcher();
   }, 1200);
 })();

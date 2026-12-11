@@ -83,6 +83,23 @@ function isGreenhouseEmbedUrl(rawUrl) {
   return /greenhouse\.io\/embed\/job_app/i.test(String(rawUrl || ''));
 }
 
+function sameSmartRecruitersCompany(urlA, urlB) {
+  try {
+    const a = new URL(urlA);
+    const b = new URL(urlB);
+    if (!/smartrecruiters\.com$/i.test(a.hostname) || !/smartrecruiters\.com$/i.test(b.hostname)) return false;
+    const getCo = (u) => {
+      const m = u.pathname.match(/\/oneclick-ui\/company\/([^/]+)/i) || u.pathname.match(/^\/([^/]+)\//i);
+      return (m ? m[1] : '').toLowerCase();
+    };
+    const ca = getCo(a);
+    const cb = getCo(b);
+    return Boolean(ca && cb && ca === cb);
+  } catch {
+    return false;
+  }
+}
+
 function sameWorkdayJobOrHost(urlA, urlB) {
   try {
     const a = new URL(urlA);
@@ -164,6 +181,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           job.url.includes(pageUrl.split('?')[0]) ||
           sameGreenhouseJob(pageUrl, job.url) ||
           sameGreenhouseJob(frameUrl, job.url) ||
+          sameSmartRecruitersCompany(pageUrl, job.url) ||
           sameWorkdayJobOrHost(pageUrl, job.url));
 
       if (!urlMatches && !isJustTailored) {

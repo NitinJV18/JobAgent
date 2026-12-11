@@ -43,6 +43,19 @@ candidate_autofill:
   linkedin_url: "https://www.linkedin.com/in/nitinjv/"
   portfolio_url: "https://nitinjv.me/"
   github_url: "https://github.com/NitinJV18"
+  pronouns: "He/Him"
+  citizenship_country: "India"
+  us_drivers_license: "Yes"
+  reliable_transportation: "Yes"
+  languages:
+    - language: "English"
+      proficiency: "Fluent / Native"
+    - language: "Tamil"
+      proficiency: "Fluent"
+    - language: "Kannada"
+      proficiency: "Fluent / Conversational"
+    - language: "Chinese"
+      proficiency: "Average / Conversational"
 
 education:
   - school: "North Carolina State University"
@@ -71,18 +84,59 @@ education:
 
 work_authorization:
   authorized_to_work_in_us: "Yes"
+  current_visa_status: "F-1"
+  stem_opt_eligible: "Yes (36 months STEM-OPT via NC State MEM)"
   require_sponsorship_now_or_future: "Yes"
-  visa_note: "F-1 international student eligible for CPT/OPT (STEM) and future H-1B sponsorship."
-  willing_to_relocate: "Yes"
-  earliest_start_date: "May 2027 (full-time) / Immediate for internship or co-op"
+  visa_note: "F-1 international student eligible for CPT and 36-month STEM OPT (NC State MEM is STEM-designated) and future H-1B sponsorship."
+  citizenship_country: "India"
+  willing_to_relocate: "Yes (Open to all US locations)"
+  work_mode_preference: "Open to all (Onsite, Hybrid, Remote)"
+  willing_to_travel: "Yes (Open to all travel requirements)"
+  graduation_date_strict: "May 2027 (strictly graduating May 2027 — not extending graduation)"
+  earliest_start_date: "May 11, 2027"
+  earliest_start_date_iso: "2027-05-11"
+
+compensation_and_compliance:
+  expected_salary_min: 90000
+  expected_salary_max: 120000
+  expected_salary_note: "$90,000 to $120,000 depending on role level (e.g. $95,000-$105,000 for New Grad / APM / Associate; $105,000-$120,000 for Mid-Level PM / BizOps / EM; ~$35-$45/hr if internship hourly rate is requested)."
+  at_least_18_years_old: "Yes"
+  background_check_and_drug_screen: "Yes"
+  active_non_compete_or_non_solicitation: "No"
+  sms_whatsapp_recruiting_opt_in: "Yes"
 
 voluntary_self_id_defaults:
   gender: "Male"
+  pronouns: "He/Him"
+  sexual_orientation: "Heterosexual"
+  transgender: "I don't wish to answer"
   hispanic_latino: "No"
   race_ethnicity: "Asian"
+  race_ethnicity_specific: "South Asian"
   veteran_status: "I am not a veteran"
   veteran_status_fallback: "I am not a protected veteran"
   disability_status: "No, I do not have a disability"
+
+christian_faith_and_ministry:
+  home_church: "CityMovement Church (Raleigh, NC) & Ignite Campus Ministry (2025–Present)"
+  prior_ministry: "Worship Team & Pastoral Care, Zealous Community (2024–2025)"
+  calling_verse: "Genesis 12:1"
+  faith_statement_raw: >
+    I went through a big identity crisis at 16, and that's when I truly met the Lord who loved me
+    exactly as I was. For the first time in my life I felt like I didn't have to earn anyone's love
+    or acceptance, and that was my starting point. Later life hit hard with multiple deaths and
+    heartbreak all at once, and at 21 I was at the point where I almost took my life. God met me
+    right there on that roof and filled me with peace, and I chose to live. Afterward He brought
+    people into my life who poured into me, helped me heal, and never let me go. I was baptized at
+    22 and have been all in ever since. I served in Worship and Pastoral Care before God called me
+    to move to the US (Genesis 12:1). Now I'm here wanting to use my skills for a purpose, not just
+    a paycheck.
+  usage_guidance: >
+    ONLY share personal testimony details when a Christian/faith-based organization explicitly asks
+    for a Faith Statement, Personal Testimony, or Spiritual Journey. For shorter mission-alignment
+    questions at Christian orgs, naturally reference serving in Worship & Pastoral Care, CityMovement
+    Church / Ignite Campus Ministry, and wanting to use technical and leadership skills for purpose
+    rather than just a paycheck. Never insert faith testimony into unrelated secular corporate fields.
 
 google_workspace:
   tracker_sheet_id: "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg"

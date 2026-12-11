@@ -44,6 +44,12 @@
     major: 'Engineering Management',
     gpa: '3.9',
     grad: 'May 2027',
+    startDate: 'May 11, 2027',
+    startDateIso: '2027-05-11',
+    pronouns: 'He/Him',
+    citizenship: 'India',
+    salaryRange: '$90,000 - $120,000',
+    salaryNum: '100000',
     company: 'North Carolina State University',
   };
 
@@ -1342,7 +1348,11 @@
             filled += 1;
           }
         } else if (/sexual\s*orientation/.test(lbl)) {
-          if (await selectComboboxOption(cb, ["I don't wish to answer", 'Decline To Self Identify', 'Prefer not to answer'], { openFirst: true })) {
+          if (await selectComboboxOption(cb, ['Heterosexual', 'Straight', 'Heterosexual or straight'], { openFirst: true })) {
+            filled += 1;
+          }
+        } else if (/pronoun/.test(lbl)) {
+          if (await selectComboboxOption(cb, ['He/Him', 'He / Him', 'He/Him/His'], { openFirst: true })) {
             filled += 1;
           }
         } else if (idLow === 'gender' || (/\bgender\b/.test(lbl) && !/transgender/.test(lbl))) {
@@ -1715,6 +1725,10 @@
         else if (/postal|zip/.test(h)) val = P.zip;
         else if (/\bcity\b/.test(h)) val = P.city;
         else if (/\bstate\b|province/.test(h)) val = P.state;
+        else if (/pronoun/.test(h)) val = P.pronouns;
+        else if (/citizenship|country\s+of\s+citizenship/.test(h)) val = P.citizenship;
+        else if (/start\s*date|available\s+to\s+start|earliest\s+start/.test(h)) val = el.type === 'date' ? P.startDateIso : P.startDate;
+        else if (/salary|compensation|desired\s+pay/.test(h)) val = el.type === 'number' ? P.salaryNum : P.salaryRange;
         if (val) {
           setVal(el, val);
           el.dispatchEvent(new Event('blur', { bubbles: true }));
@@ -1734,18 +1748,22 @@
         cands = ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
       } else if (/previously\s+worked.*contractor|worked.*as\s+a\s+contractor/.test(h)) {
         cands = ['Never been a contractor or an employee', 'Never', 'No'];
-      } else if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at/.test(h)) {
+      } else if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at|non-?compete|non-?solicitation/.test(h)) {
         cands = ['No', 'Never been a contractor or an employee'];
       } else if (/highest\s+level\s+of\s+education\s+completed/.test(h)) {
         cands = ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's"];
-      } else if (/authorized\s+to\s+work|legally\s+authorized|eligible\s+to\s+work/.test(h)) {
+      } else if (/authorized\s+to\s+work|legally\s+authorized|eligible\s+to\s+work|stem\s*opt/.test(h)) {
         cands = ['Yes'];
       } else if (/visa\s+sponsorship|require\s+sponsorship|sponsorship\s+now\s+or/.test(h)) {
         cands = ['Yes'];
-      } else if (/willing\s+to\s+relocate|relocation|at\s+least\s+18/.test(h)) {
+      } else if (/willing\s+to\s+relocate|relocation|willing\s+to\s+travel|driver'?s?\s+license|background\s+check|drug\s+screen|at\s+least\s+18/.test(h)) {
         cands = ['Yes'];
       } else if (/sms|whatsapp|text\s+message/.test(h)) {
-        cands = ['No'];
+        cands = ['Yes'];
+      } else if (/citizenship/.test(h)) {
+        cands = ['India'];
+      } else if (/pronoun/.test(h)) {
+        cands = ['He/Him', 'He / Him', 'He/Him/His'];
       }
       if (cands && (await selectComboboxOption(cb, cands, { openFirst: true }))) {
         count += 1;

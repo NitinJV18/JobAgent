@@ -46,16 +46,26 @@ candidate_autofill:
 
 education:
   - school: "North Carolina State University"
-    degree: "Master of Engineering Management (MEM)"
+    degree: "Master's"
+    degree_full: "Master of Engineering Management (MEM)"
     field_of_study: "Engineering Management"
+    field_of_study_fallbacks:
+      - "Business Administration"
+      - "Business Management"
+      - "Management"
     gpa: "3.9"
     start_date: "2025-08"
     end_date: "2027-05"
     expected_graduation: "May 2027"
     current_student: true
   - school: "Vellore Institute of Technology (VIT)"
-    degree: "Bachelor of Technology (B.Tech)"
-    field_of_study: "Computer Science and Business Systems"
+    degree: "Bachelor's"
+    degree_full: "Bachelor of Technology (B.Tech)"
+    field_of_study: "Computer Engineering"
+    field_of_study_fallbacks:
+      - "Computer Science and Engineering"
+      - "Computer Science"
+    gpa: "3.4"
     start_date: "2019-08"
     end_date: "2023-08"
 

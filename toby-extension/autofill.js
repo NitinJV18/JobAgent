@@ -165,15 +165,36 @@
   }
 
   function getSectionHeading(el) {
+    let heading = '';
+    let schoolCtx = '';
     let cur = el.parentElement;
-    for (let depth = 0; cur && depth < 8; depth++) {
-      const h = cur.querySelector(':scope > h1, :scope > h2, :scope > h3, :scope > legend, :scope > .section-header');
-      if (h && (h.innerText || '').trim()) {
-        return (h.innerText || '').trim().slice(0, 80);
+    for (let depth = 0; cur && depth < 10; depth++) {
+      if (!heading) {
+        const h = cur.querySelector(
+          ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > legend, :scope > .section-header, :scope > [data-automation-id="educationSectionHeader"]',
+        );
+        if (h && (h.innerText || '').trim()) {
+          heading = (h.innerText || '').trim().slice(0, 70);
+        }
       }
+      if (!schoolCtx) {
+        const schoolInp = Array.from(cur.querySelectorAll('input[type="text"], input:not([type])')).find((inp) => {
+          if (inp === el || !isVisible(inp)) return false;
+          const v = (inp.value || '').trim();
+          if (!v) return false;
+          const lbl = getRichLabel(inp).toLowerCase();
+          return /school|university|institution/.test(lbl);
+        });
+        if (schoolInp) {
+          schoolCtx = (schoolInp.value || '').trim().slice(0, 60);
+        }
+      }
+      if (heading && schoolCtx) break;
       cur = cur.parentElement;
     }
-    return '';
+    if (heading && schoolCtx) return `${heading} | School: ${schoolCtx}`;
+    if (schoolCtx) return `Education | School: ${schoolCtx}`;
+    return heading;
   }
 
   function getRichLabel(el) {
@@ -224,7 +245,7 @@
     const fields = [];
     let seq = 0;
 
-    // 1. Text inputs & textareas
+    // 1. Text inputs, textareas & Workday prompt searchboxes
     document
       .querySelectorAll(
         'input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password]), textarea',
@@ -233,14 +254,21 @@
         if (el.disabled || el.readOnly || !isVisible(el)) return;
         if ((el.id || '').includes('iti-')) return;
         if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return;
-        if ((el.value || '').trim().length > 0) return;
+        const promptContainer = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]');
+        const isWorkdayPrompt = el.getAttribute('data-automation-id') === 'searchBox' || Boolean(promptContainer);
+        if (isWorkdayPrompt) {
+          const alreadySelected = promptContainer?.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li');
+          if (alreadySelected) return;
+        } else if ((el.value || '').trim().length > 0) {
+          return;
+        }
         const label = getRichLabel(el);
         if (/captcha|security code|search jobs|filter/i.test(label)) return;
         const id = `tf_${seq++}`;
         el.setAttribute('data-toby-id', id);
         fields.push({
           id,
-          kind: el.tagName === 'TEXTAREA' ? 'textarea' : el.type || 'text',
+          kind: isWorkdayPrompt ? 'workday_prompt' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type || 'text',
           section: getSectionHeading(el),
           label,
           placeholder: el.getAttribute('placeholder') || '',
@@ -287,6 +315,26 @@
         required: isFieldRequired(cb, label),
       });
     });
+
+    // 3b. Workday & ARIA listbox dropdown buttons (e.g. Degree* "Select One ▼")
+    document
+      .querySelectorAll('button[aria-haspopup="listbox"], button[data-automation-id="degree"], button[data-automation-id*="dropdown"]')
+      .forEach((btn) => {
+        if (btn.disabled || !isVisible(btn) || btn.closest('#toby-ext-banner')) return;
+        const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
+        if (txt && !/^select(\s+one)?$|^choose(\s+one)?$|^--+$|^please\s+select/i.test(txt)) return;
+        const label = getRichLabel(btn);
+        if (!label || /captcha|search jobs|filter|sign in|menu|language/i.test(label)) return;
+        const id = `tf_${seq++}`;
+        btn.setAttribute('data-toby-id', id);
+        fields.push({
+          id,
+          kind: 'listbox_button',
+          section: getSectionHeading(btn),
+          label,
+          required: isFieldRequired(btn, label),
+        });
+      });
 
     // 4. Unchecked radio groups
     const seenRadios = new Set();
@@ -363,6 +411,325 @@
     });
 
     return fields;
+  }
+
+  function _matchOptionElement(opts, candidates) {
+    const list = Array.isArray(candidates) ? candidates : [candidates];
+    for (const rawTarget of list) {
+      const targetLower = String(rawTarget || '').toLowerCase().trim();
+      if (!targetLower) continue;
+      const isUS = /\bunited states\b/.test(targetLower);
+      if (isUS) {
+        const usMatch = opts.find((o) => {
+          const t = (o.innerText || '').trim().toLowerCase();
+          return /\bunited states\b/.test(t) && !t.includes('minor') && !t.includes('virgin') && !t.includes('outlying');
+        });
+        if (usMatch) return usMatch;
+      }
+      // 1. Exact match
+      let m = opts.find((o) => (o.innerText || '').trim().toLowerCase() === targetLower);
+      if (m) return m;
+      // 2. Starts-with match
+      m = opts.find((o) => (o.innerText || '').trim().toLowerCase().startsWith(targetLower));
+      if (m) return m;
+      // 3. Contains match (protecting male/female and bachelor/master confusion)
+      m = opts.find((o) => {
+        const t = (o.innerText || '').trim().toLowerCase();
+        if (targetLower === 'male' && t.includes('female')) return false;
+        if (targetLower.includes('master') && t.includes('bachelor')) return false;
+        if (targetLower.includes('bachelor') && t.includes('master')) return false;
+        return t.includes(targetLower);
+      });
+      if (m) return m;
+      // 4. Token overlap for multi-word terms like "Business Administration" / "Computer Engineering"
+      const tokens = targetLower.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+      if (tokens.length >= 2) {
+        m = opts.find((o) => {
+          const t = (o.innerText || '').trim().toLowerCase();
+          return tokens.every((w) => t.includes(w));
+        });
+        if (m) return m;
+      }
+    }
+    return null;
+  }
+
+  async function selectListboxButtonOption(btn, candidates) {
+    try {
+      btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {}
+    btn.focus();
+    btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    btn.click();
+
+    const readListboxOpts = () =>
+      Array.from(
+        document.querySelectorAll(
+          'ul[role="listbox"] li, [role="listbox"] [role="option"], [data-automation-id="promptOption"], [role="option"]',
+        ),
+      ).filter((o) => {
+        if (!isVisible(o) || o.closest('#toby-ext-banner')) return false;
+        const t = (o.innerText || '').trim().toLowerCase();
+        return t && !/^select(\s+one)?$|^no\s+items|^loading/.test(t);
+      });
+
+    let opts = [];
+    for (let i = 0; i < 6; i++) {
+      await sleep(160);
+      opts = readListboxOpts();
+      if (opts.length > 0) break;
+    }
+
+    const chosen = _matchOptionElement(opts, candidates);
+    if (chosen) {
+      chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      chosen.click();
+      highlightField(btn, '#10b981');
+      await sleep(200);
+      return true;
+    }
+
+    // Close menu cleanly if nothing matched
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    await sleep(120);
+    return false;
+  }
+
+  async function selectWorkdayPromptOption(inputEl, candidateQueries) {
+    const queries = (Array.isArray(candidateQueries) ? candidateQueries : [candidateQueries]).filter(Boolean);
+    if (!queries.length) return false;
+    const container = inputEl.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]') || inputEl.parentElement;
+
+    const readPromptOpts = () =>
+      Array.from(
+        document.querySelectorAll(
+          '[data-automation-id="promptOption"], [data-automation-id="promptLeafNode"], [role="option"], [data-automation-id="menuItem"]',
+        ),
+      ).filter((o) => {
+        if (!isVisible(o) || o.closest('#toby-ext-banner') || o.closest('.iti__country-list')) return false;
+        const t = (o.innerText || '').trim().toLowerCase();
+        return t && !/^no\s+items|^no\s+results|^loading|^search\b|^clear\b/.test(t);
+      });
+
+    const hasNoItemsMsg = () =>
+      Array.from(document.querySelectorAll('[data-automation-id="promptSearchNoResults"], [role="status"], div, span')).some(
+        (n) => isVisible(n) && /^no\s+items\.?$|^no\s+results/i.test((n.innerText || '').trim()),
+      );
+
+    try {
+      inputEl.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {}
+
+    for (const q of queries) {
+      if (container) {
+        container.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        container.click();
+      }
+      inputEl.focus();
+      setVal(inputEl, q);
+      // Workday prompt widgets fetch search results when Enter is pressed!
+      ['keydown', 'keypress', 'keyup'].forEach((evType) => {
+        inputEl.dispatchEvent(
+          new KeyboardEvent(evType, {
+            key: 'Enter',
+            code: 'Enter',
+            keyCode: 13,
+            which: 13,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+
+      let opts = [];
+      for (let waitStep = 0; waitStep < 9; waitStep++) {
+        await sleep(170);
+        opts = readPromptOpts();
+        if (opts.length > 0) break;
+        if (waitStep >= 3 && hasNoItemsMsg()) break;
+      }
+
+      if (opts.length > 0) {
+        const chosen = _matchOptionElement(opts, [q]) || opts[0];
+        const clickTarget =
+          chosen.querySelector('[data-automation-id="checkboxPanel"], [data-automation-id="radioBtn"], input[type="checkbox"], input[type="radio"]') ||
+          chosen;
+        clickTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        clickTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        clickTarget.click();
+        await sleep(260);
+        const pickedChip = container?.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li');
+        if (pickedChip || (inputEl.value || '').trim().toLowerCase() !== q.toLowerCase()) {
+          highlightField(container || inputEl, '#10b981');
+          // Close popup smoothly so next field isn't occluded
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          await sleep(140);
+          return true;
+        }
+        // Even if Workday selected it inline without chip, click chosen row itself once more if still open
+        if (isVisible(chosen)) {
+          chosen.click();
+          await sleep(220);
+        }
+        if (container?.querySelector('[data-automation-id="selectedItem"]')) {
+          highlightField(container, '#10b981');
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+          await sleep(140);
+          return true;
+        }
+      }
+
+      // Clear before trying next fallback query
+      setVal(inputEl, '');
+      await sleep(140);
+    }
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+    inputEl.blur();
+    await sleep(100);
+    return false;
+  }
+
+  /**
+   * Dedicated Workday Education Block Filler:
+   * - NCSU -> Degree: Master's, Field of Study: Engineering Management (fallback: Business Administration / Management), GPA: 3.9, From: 2025, To: 2027 (fixes Workday parser bug where To=2025!)
+   * - VIT  -> Degree: Bachelor's, Field of Study: Computer Engineering (fallback: Computer Science), GPA: 3.4, From: 2019, To: 2023
+   */
+  async function fillWorkdayEducationBlocks() {
+    let filled = 0;
+    const schoolInputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])')).filter((inp) => {
+      if (!isVisible(inp) || inp.disabled) return false;
+      const lbl = getRichLabel(inp).toLowerCase();
+      return /school|university/.test(lbl) && (inp.value || '').trim().length > 0;
+    });
+
+    for (const schoolInp of schoolInputs) {
+      const schoolVal = (schoolInp.value || '').trim().toLowerCase();
+      const isNcsu = /north\s*carolina\s*state|ncsu|nc\s*state/.test(schoolVal);
+      const isVit = /vellore|\bvit\b/.test(schoolVal);
+      if (!isNcsu && !isVit) continue;
+
+      // Walk up to the tightest container holding THIS school's Degree + Field of Study (and NOT a second school!)
+      let block = schoolInp.parentElement;
+      for (let d = 0; block && d < 9; d++) {
+        const innerSchools = Array.from(block.querySelectorAll('input[type="text"], input:not([type])')).filter(
+          (x) => isVisible(x) && /school|university/i.test(getRichLabel(x)),
+        );
+        if (innerSchools.length > 1) {
+          block = block.firstElementChild ? schoolInp.parentElement : block;
+          break;
+        }
+        const hasDeg = block.querySelector(
+          'button[aria-haspopup="listbox"], select, [data-automation-id*="degree"], [data-automation-id*="field-of-study"], [data-automation-id*="fieldOfStudy"], [data-automation-id="searchBox"]',
+        );
+        if (hasDeg && innerSchools.length === 1) {
+          // Climb one more if sibling dates/GPA are at parent level and still only 1 school
+          const parent = block.parentElement;
+          if (parent) {
+            const parentSchools = Array.from(parent.querySelectorAll('input[type="text"], input:not([type])')).filter(
+              (x) => isVisible(x) && /school|university/i.test(getRichLabel(x)),
+            );
+            if (parentSchools.length === 1) block = parent;
+          }
+          break;
+        }
+        block = block.parentElement;
+      }
+      if (!block) continue;
+
+      const degreeCandidates = isNcsu
+        ? ["Master's", "Master's Degree", 'Master of Engineering', 'Master of Science', 'Master', 'Graduate']
+        : ["Bachelor's", "Bachelor's Degree", 'Bachelor of Technology', 'Bachelor of Engineering', 'Bachelor of Science', 'Bachelor', 'Undergraduate'];
+
+      const fieldCandidates = isNcsu
+        ? ['Engineering Management', 'Business Administration', 'Business Management', 'Business Admin', 'Management']
+        : ['Computer Engineering', 'Computer Science and Engineering', 'Computer Science'];
+
+      // 1. Degree* dropdown (Workday listbox button OR native select)
+      const degBtn = Array.from(
+        block.querySelectorAll('button[aria-haspopup="listbox"], button[data-automation-id="degree"], button[data-automation-id*="dropdown"]'),
+      ).find((b) => {
+        if (!isVisible(b) || b.disabled) return false;
+        const lbl = getRichLabel(b).toLowerCase();
+        const txt = (b.innerText || '').trim();
+        return /degree/.test(lbl) && (!txt || /^select(\s+one)?$|^choose/i.test(txt));
+      });
+      if (degBtn) {
+        if (await selectListboxButtonOption(degBtn, degreeCandidates)) filled += 1;
+      } else {
+        const degSel = Array.from(block.querySelectorAll('select')).find((s) => isVisible(s) && /degree/i.test(getRichLabel(s)));
+        if (degSel) {
+          const chosen = _matchOptionElement(Array.from(degSel.options || []), degreeCandidates);
+          if (chosen && degSel.value !== chosen.value) {
+            degSel.value = chosen.value;
+            degSel.dispatchEvent(new Event('change', { bubbles: true }));
+            highlightField(degSel, '#10b981');
+            filled += 1;
+          }
+        }
+      }
+
+      // 2. Field of Study (Workday prompt searchBox OR combobox OR plain text)
+      const fosInputs = Array.from(block.querySelectorAll('input')).filter((inp) => {
+        if (!isVisible(inp) || inp.disabled || inp.type === 'hidden') return false;
+        const lbl = getRichLabel(inp).toLowerCase();
+        return /field\s*of\s*study|major|discipline/.test(lbl) || inp.getAttribute('data-automation-id') === 'searchBox';
+      });
+      for (const fosInp of fosInputs) {
+        const pCont = fosInp.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]');
+        if (pCont && pCont.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li')) {
+          continue;
+        }
+        if (pCont || fosInp.getAttribute('data-automation-id') === 'searchBox') {
+          if (await selectWorkdayPromptOption(fosInp, fieldCandidates)) filled += 1;
+        } else if ((fosInp.getAttribute('role') || '').toLowerCase() === 'combobox') {
+          for (const q of fieldCandidates) {
+            if (await selectComboboxOption(fosInp, q, q)) {
+              filled += 1;
+              break;
+            }
+          }
+        } else if (!(fosInp.value || '').trim()) {
+          setVal(fosInp, fieldCandidates[0]);
+          fosInp.dispatchEvent(new Event('blur', { bubbles: true }));
+          highlightField(fosInp, '#10b981');
+          filled += 1;
+        }
+      }
+
+      // 3. Fix NCSU "To (Actual or Expected)" if Workday mis-parsed 2025 instead of 2027 (or left blank)!
+      const yearInputs = Array.from(block.querySelectorAll('input')).filter(
+        (inp) => isVisible(inp) && !inp.disabled && inp.type !== 'hidden',
+      );
+      for (const yi of yearInputs) {
+        const lbl = getRichLabel(yi).toLowerCase();
+        const cur = (yi.value || '').trim();
+        if (isNcsu && /\bto\b|expected|end\s*date|graduation/.test(lbl) && (!cur || cur === '2025')) {
+          setVal(yi, '2027');
+          yi.dispatchEvent(new Event('blur', { bubbles: true }));
+          highlightField(yi, '#10b981');
+          filled += 1;
+        } else if (isNcsu && /\bgpa\b|overall\s*result/.test(lbl) && !cur) {
+          setVal(yi, '3.9');
+          yi.dispatchEvent(new Event('blur', { bubbles: true }));
+          highlightField(yi, '#10b981');
+          filled += 1;
+        } else if (isVit && /\bto\b|expected|end\s*date|graduation/.test(lbl) && !cur) {
+          setVal(yi, '2023');
+          yi.dispatchEvent(new Event('blur', { bubbles: true }));
+          highlightField(yi, '#10b981');
+          filled += 1;
+        } else if (isVit && /\bgpa\b|overall\s*result/.test(lbl) && !cur) {
+          setVal(yi, '3.4');
+          yi.dispatchEvent(new Event('blur', { bubbles: true }));
+          highlightField(yi, '#10b981');
+          filled += 1;
+        }
+      }
+    }
+    return filled;
   }
 
   async function selectComboboxOption(cb, targetVal, searchHint = '') {
@@ -459,32 +826,41 @@
 
       try {
         if (act.action === 'type' && val) {
-          if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          const isWdPrompt =
+            el.getAttribute('data-automation-id') === 'searchBox' ||
+            Boolean(el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]'));
+          if (isWdPrompt) {
+            const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
+            if (await selectWorkdayPromptOption(el, cands)) count += 1;
+          } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
             setVal(el, val);
             el.dispatchEvent(new Event('blur', { bubbles: true }));
             highlightField(el, '#10b981');
             count += 1;
           }
         } else if (act.action === 'select' && val) {
-          const targetLower = val.toLowerCase();
+          const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
           if (el.tagName === 'SELECT') {
-            const opts = Array.from(el.options || []);
-            const chosen =
-              opts.find((o) => (o.text || '').trim().toLowerCase() === targetLower) ||
-              opts.find((o) => (o.text || '').trim().toLowerCase().startsWith(targetLower)) ||
-              opts.find((o) => {
-                const t = (o.text || '').trim().toLowerCase();
-                if (targetLower === 'male' && t.includes('female')) return false;
-                return t.includes(targetLower);
-              });
+            const chosen = _matchOptionElement(Array.from(el.options || []), cands);
             if (chosen) {
               el.value = chosen.value;
               el.dispatchEvent(new Event('change', { bubbles: true }));
               highlightField(el, '#10b981');
               count += 1;
             }
+          } else if (el.tagName === 'BUTTON' || el.getAttribute('aria-haspopup') === 'listbox') {
+            if (await selectListboxButtonOption(el, cands)) count += 1;
+          } else if (
+            el.getAttribute('data-automation-id') === 'searchBox' ||
+            Boolean(el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]'))
+          ) {
+            if (await selectWorkdayPromptOption(el, cands)) count += 1;
           } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
-            const ok = await selectComboboxOption(el, val, act.search || '');
+            let ok = false;
+            for (const cand of cands) {
+              ok = await selectComboboxOption(el, cand, act.search || cand);
+              if (ok) break;
+            }
             if (ok) count += 1;
           }
         } else if (act.action === 'click' && val) {
@@ -641,8 +1017,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.4 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.5 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.5 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -799,8 +1175,9 @@
     runInFlight = true;
     try {
       showBanner('🧠 Toby AI is reading the screen layout & filling fields...', job, false);
+      const wdEduFilled = await fillWorkdayEducationBlocks();
       let res = await runAiPassOnce(job);
-      let total = res.count || 0;
+      let total = wdEduFilled + (res.count || 0);
 
       if (!res.ok) {
         // Cloud AI unavailable (e.g. cold start) -> use local deterministic fallback cleanly!
@@ -911,10 +1288,11 @@
       // Let Greenhouse / Ashby auto-parse resume if it wants to before AI inspects remaining fields
       if (attachedRes) await sleep(850);
 
-      // 2. AI-First Visual + Layout Pass (Gemini looks at screenshot + every visible field!)
+      // 2. Workday Education Pass + AI-First Visual + Layout Pass (Gemini looks at screenshot + every visible field!)
       showBanner('🧠 Toby AI is reading the screen layout & filling every field...', job, false);
+      const wdEduFilled = await fillWorkdayEducationBlocks();
       let aiRes = await runAiPassOnce(job);
-      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + (aiRes.count || 0);
+      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + wdEduFilled + (aiRes.count || 0);
 
       if (!aiRes.ok) {
         const fallbackFilled = await runOfflineFallbackFill();

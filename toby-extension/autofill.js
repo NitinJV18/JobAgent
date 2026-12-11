@@ -315,10 +315,70 @@
   function setVal(el, val) {
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    const prevVal = el.value;
     if (desc && desc.set) desc.set.call(el, val);
     else el.value = val;
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+    try {
+      const tracker = el._valueTracker;
+      if (tracker) tracker.setValue(prevVal === val ? '' : prevVal);
+    } catch {}
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+  }
+
+  /**
+   * Reliable React-Select v5 / AsyncSelect typing helper:
+   * Uses Chrome's native `execCommand('insertText')` on the focused combobox input so Blink fires
+   * authentic `beforeinput` + `InputEvent` + React 18 `onChange` (required by Greenhouse's
+   * Geocode Location `#candidate-location` and remote Schools `#school--0` dropdowns!).
+   */
+  async function typeIntoCombobox(cb, text) {
+    if (!cb) return;
+    const control = cb.closest('.select__control') || getComboboxContainer(cb);
+    if (control) {
+      control.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      control.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    }
+    cb.focus();
+    await sleep(50);
+
+    // Clear existing text first without firing a bogus blur
+    try {
+      cb.select?.();
+      document.execCommand('delete', false);
+    } catch {}
+    if (cb.value) {
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      if (desc?.set) desc.set.call(cb, '');
+      else cb.value = '';
+      try {
+        cb._valueTracker?.setValue('__toby_cleared__');
+      } catch {}
+      cb.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward', data: null }));
+    }
+
+    if (!text) return;
+
+    let inserted = false;
+    try {
+      cb.focus();
+      inserted = document.execCommand('insertText', false, text) && cb.value === text;
+    } catch {
+      inserted = false;
+    }
+
+    if (!inserted) {
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      if (desc?.set) desc.set.call(cb, text);
+      else cb.value = text;
+      try {
+        cb._valueTracker?.setValue('');
+      } catch {}
+      cb.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
+    }
+
+    const lastChar = text.slice(-1);
+    cb.dispatchEvent(new KeyboardEvent('keyup', { key: lastChar, bubbles: true, cancelable: true }));
   }
 
   function highlightField(el, color = '#10b981') {
@@ -425,7 +485,8 @@
       return;
     }
     const toggleBtn = getComboboxToggleBtn(cb);
-    const ctrl = getComboboxContainer(cb);
+    // Target `.select__control` specifically (NOT `.select__container` which wraps `<label>`!)
+    const ctrl = cb.closest('.select__control') || getComboboxContainer(cb);
     if (toggleBtn) {
       // Single click avoids double-toggling Greenhouse custom Toggle flyout buttons (mousedown + click)!
       toggleBtn.click();
@@ -437,6 +498,7 @@
       }
     } else if (ctrl) {
       ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      ctrl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
       ctrl.click();
       await sleep(75);
     }
@@ -1417,13 +1479,21 @@
     const phoneVal = hasCountryCodeDropdown() ? P.phoneLocal : P.phone;
     fillTextIfEmpty('#phone', phoneVal);
 
-    // 2. Async Geocode Location (City)* (`#candidate-location`)
-    const locCb = document.querySelector('input#candidate-location[role="combobox"]');
+    // 2. Async Geocode Location (City)* (`#candidate-location` or any Greenhouse Location combobox)
+    // IMPORTANT: Greenhouse's geocode proxy returns 0 options for "Raleigh, NC",
+    // but returns "Raleigh, North Carolina, United States" for "Raleigh, North Carolina" and "Raleigh"!
+    const locCb =
+      document.querySelector('input#candidate-location[role="combobox"]') ||
+      Array.from(document.querySelectorAll('input[role="combobox"]')).find((cb) => {
+        if (cb.disabled || !isComboboxVisible(cb) || hasComboboxValue(cb)) return false;
+        const lbl = getRichLabel(cb).toLowerCase();
+        return /location\s*\(city\)|candidate[-_ ]?location|^location\s*\*?(?:\s*\||$)/.test(lbl) && !/relocat|office|preferred/.test(lbl);
+      });
     if (locCb && !locCb.disabled && isComboboxVisible(locCb) && !hasComboboxValue(locCb)) {
       if (
         await selectComboboxOption(
           locCb,
-          ['Raleigh, North Carolina, United States', 'Raleigh, North Carolina', 'Raleigh, NC'],
+          ['Raleigh, North Carolina, United States', 'Raleigh, North Carolina'],
           { search: ['Raleigh, North Carolina', 'Raleigh'], isAsync: true, openFirst: false },
         )
       ) {
@@ -1470,7 +1540,7 @@
     };
 
     const edu0 = await fillGhEduIdx(0, {
-      schools: ['North Carolina State University', 'North Carolina State University - Raleigh', 'NC State University'],
+      schools: ['North Carolina State University - Raleigh', 'North Carolina State University', 'NC State University'],
       schoolQueries: ['North Carolina State University', 'NC State'],
       degrees: ["Master's Degree", "Master's", 'Master of Engineering', 'Master of Science', 'Master'],
       disciplines: ['Engineering Management', 'Business Administration', 'Business Management', 'Business', 'Management', 'Engineering'],
@@ -1524,20 +1594,37 @@
   }
 
   async function selectComboboxOption(cb, targetCandidates, optsOrSearch = {}) {
-    const candidates = (Array.isArray(targetCandidates) ? targetCandidates : [targetCandidates])
+    let candidates = (Array.isArray(targetCandidates) ? targetCandidates : [targetCandidates])
       .map((s) => String(s || '').trim())
       .filter(Boolean);
     if (!candidates.length) return false;
 
     const optsCfg = typeof optsOrSearch === 'string' ? { search: optsOrSearch ? [optsOrSearch] : [] } : optsOrSearch || {};
-    const searchListRaw = Array.isArray(optsCfg.search)
+    let searchListRaw = Array.isArray(optsCfg.search)
       ? optsCfg.search
       : optsCfg.search
         ? [optsCfg.search]
         : [];
-    const ctrl = getComboboxContainer(cb);
+
+    // Location comboboxes (Greenhouse Geocode API returns 0 options for "Raleigh, NC"!):
+    // Always normalize Raleigh queries to "Raleigh, North Carolina" + "Raleigh".
+    const cbLabelLow = getRichLabel(cb).toLowerCase();
+    const isLocationCb =
+      (cb.id || '').toLowerCase() === 'candidate-location' ||
+      (/location\s*\(city\)|candidate[-_ ]?location|^location\s*\*?(?:\s*\||$)/.test(cbLabelLow) && !/relocat/.test(cbLabelLow));
+    if (isLocationCb && candidates.some((c) => /raleigh/i.test(c))) {
+      candidates = Array.from(new Set(['Raleigh, North Carolina, United States', 'Raleigh, North Carolina', ...candidates]));
+      searchListRaw = Array.from(
+        new Set([
+          'Raleigh, North Carolina',
+          'Raleigh',
+          ...searchListRaw.filter((q) => !/^raleigh,?\s*nc$/i.test(String(q || '').trim())),
+        ]),
+      );
+    }
+
     const toggleBtn = getComboboxToggleBtn(cb);
-    const isAsyncOnly = Boolean(optsCfg.isAsync) || !toggleBtn;
+    const isAsyncOnly = Boolean(optsCfg.isAsync) || isLocationCb || !toggleBtn;
     const tryOpenFirst = optsCfg.openFirst !== false && !isAsyncOnly;
 
     try {
@@ -1545,14 +1632,31 @@
     } catch {}
 
     const clickOptionCleanly = async (chosen) => {
+      try {
+        chosen.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+      } catch {}
+      try {
+        chosen.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+      } catch {}
       chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
       chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
       chosen.click();
-      highlightField(cb, '#10b981');
-      await sleep(140);
+      await sleep(170);
+
+      // Verify React-Select actually committed the selection! If not (e.g. focused async option), press Enter to commit.
+      if (!hasComboboxValue(cb) && chosen.classList?.contains('select__option--is-focused')) {
+        cb.focus();
+        cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        await sleep(160);
+      }
+
+      const selectedOk = hasComboboxValue(cb);
+      if (selectedOk) {
+        highlightField(cb, '#10b981');
+      }
       // Close menu cleanly (critical for multi-selects with closeMenuOnSelect=false so options never bleed into the next dropdown!)
       await closeComboboxMenu(cb);
-      return true;
+      return selectedOk;
     };
 
     // Pass 1: Open WITHOUT typing first (prevents apostrophe/wording mismatches from filtering options down to "No options"!)
@@ -1566,16 +1670,16 @@
       }
       if (opts.length > 0) {
         const chosen = _matchOptionElement(opts, candidates);
-        if (chosen) return clickOptionCleanly(chosen);
+        if (chosen && (await clickOptionCleanly(chosen))) return true;
       }
     }
 
-    // Pass 2: Type search queries (handles async geocode Location, remote Greenhouse Schools, 244-option Country, etc.)
+    // Pass 2: Type search queries via `typeIntoCombobox` (handles async geocode Location, remote Greenhouse Schools, 244-option Country, etc.)
     const queries = Array.from(
       new Set(
         [
           ...searchListRaw,
-          ...candidates.filter((c) => c.length <= 52),
+          ...candidates.filter((c) => c.length <= 52 && !(isLocationCb && /^raleigh,?\s*nc$/i.test(c))),
         ]
           .map((q) => String(q || '').trim())
           .filter(Boolean),
@@ -1583,32 +1687,30 @@
     );
 
     for (const q of queries) {
-      if (!getComboboxListbox(cb)) await openComboboxMenu(cb);
-      cb.focus();
-      setVal(cb, q);
+      if (!isLocationCb && !getComboboxListbox(cb)) await openComboboxMenu(cb);
+      await typeIntoCombobox(cb, q);
 
-      const maxPolls = isAsyncOnly || /raleigh|north carolina|university|college|school|institute|united states/i.test(q) ? 12 : 5;
+      const maxPolls = isAsyncOnly || /raleigh|north carolina|university|college|school|institute|united states/i.test(q) ? 14 : 6;
       let opts = [];
       for (let p = 0; p < maxPolls; p++) {
-        await sleep(220);
+        await sleep(240);
         opts = readComboboxOptionsFor(cb);
         if (opts.length > 0) {
-          // On async school/location search, wait one quick extra tick if list looks like unfiltered default page 1
           const quickMatch = _matchOptionElement(opts, [...candidates, q]);
-          if (quickMatch) return clickOptionCleanly(quickMatch);
+          if (quickMatch && (await clickOptionCleanly(quickMatch))) return true;
         }
-        if (p >= 4 && hasComboboxNoOptionsMsg(cb)) break;
+        if (p >= 5 && hasComboboxNoOptionsMsg(cb)) break;
       }
 
       if (opts.length > 0) {
         const chosen = _matchOptionElement(opts, [...candidates, q]);
-        if (chosen) return clickOptionCleanly(chosen);
+        if (chosen && (await clickOptionCleanly(chosen))) return true;
       }
-      setVal(cb, '');
-      await sleep(100);
+      await typeIntoCombobox(cb, '');
+      await sleep(110);
     }
 
-    setVal(cb, '');
+    await typeIntoCombobox(cb, '');
     await closeComboboxMenu(cb);
     return false;
   }
@@ -1630,6 +1732,19 @@
           if (isWdPrompt) {
             const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
             if (await selectWorkdayPromptOption(el, cands)) count += 1;
+          } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
+            // NEVER plain-type + blur on a React-Select combobox (e.g. Greenhouse Location (City)*)! Always select from its dropdown!
+            const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
+            const isAsyncCb = /candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el);
+            if (
+              await selectComboboxOption(el, cands, {
+                search: act.search ? [act.search] : [],
+                isAsync: isAsyncCb,
+                openFirst: !isAsyncCb,
+              })
+            ) {
+              count += 1;
+            }
           } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
             setVal(el, val);
             el.dispatchEvent(new Event('blur', { bubbles: true }));
@@ -1864,8 +1979,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7.2 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">

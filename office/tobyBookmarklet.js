@@ -163,7 +163,13 @@ async function tobyBookmarkletPayload() {
       };
     }
     if (/veteran/.test(h)) {
-      return { test: (t) => t.includes('not a protected veteran') || t.includes('not a veteran') || t === 'no' || t.startsWith('no,') };
+      return {
+        prefer: (t) => (t.includes('not a veteran') && !t.includes('identify as a veteran') && !t.includes('just not')),
+        test: (t) =>
+          !t.includes('identify as a veteran') &&
+          !t.includes('just not') &&
+          (t.includes('not a veteran') || t.includes('not a protected veteran') || t === 'no' || t.startsWith('no,')),
+      };
     }
     if (/disab/.test(h)) {
       return { test: (t) => t.includes('no, i do not') || t.includes('do not have a disability') || t === 'no' || t.startsWith('no,') };

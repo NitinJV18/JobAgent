@@ -80,7 +80,8 @@ voluntary_self_id_defaults:
   gender: "Male"
   hispanic_latino: "No"
   race_ethnicity: "Asian"
-  veteran_status: "I am not a protected veteran"
+  veteran_status: "I am not a veteran"
+  veteran_status_fallback: "I am not a protected veteran"
   disability_status: "No, I do not have a disability"
 
 google_workspace:

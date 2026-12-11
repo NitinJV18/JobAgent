@@ -651,7 +651,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "    - Gender = 'Male' / 'Man' (NEVER Female).\n"
         "    - Hispanic or Latino = 'No' / 'Not Hispanic or Latino'.\n"
         "    - Race/Ethnicity = 'Asian' / 'Asian (United States of America)' / 'Asian (Not Hispanic or Latino)' / 'South Asian'. If Race/Ethnicity is a set of CHECKBOXES, set action='check' ONLY on the Asian checkbox and leave every other race checkbox unchecked.\n"
-        "    - Protected Veteran = Nitin is NOT a veteran! Select ONLY 'I am not a protected veteran' / 'I am not a veteran' / 'No'. STRICTLY NEVER pick 'I identify as one or more of the classifications of a protected veteran' or any 'Yes' / affirmative veteran option!\n"
+        "    - Protected Veteran = Nitin is NOT a veteran at all! Prefer 'I am not a veteran' FIRST; only use 'I am not a protected veteran' if 'I am not a veteran' is not an option. STRICTLY NEVER pick 'I identify as a veteran, just not a protected veteran' or 'I identify as one or more of the classifications of protected veterans' or any affirmative veteran option!\n"
         "    - Disability = 'No, I do not have a disability' (if checkboxes/radios, check ONLY 'No, I do not have a disability').\n"
         "7. SCREENING & COMPANY HISTORY: 'Previously worked at <Company>?', 'Former employee?', 'Relatives at <Company>?', 'Government official?' = 'No'. 'At least 18 years old?' = 'Yes'. 'How did you hear about us?' = 'Company Website' / 'Careers Page' / 'Job Board' / 'LinkedIn'.\n"
         "8. EDUCATION, EXPERIENCE & ADDRESS FACTS:\n"

@@ -460,10 +460,14 @@
 
   function _isAffirmativeVeteranOption(txt) {
     const t = String(txt || '').toLowerCase();
-    if (/\b(?:not\s+a\s+(?:protected\s+)?veteran|no,?\s+i\s+am\s+not|non-?veteran|do\s+not\s+identify|not\s+applicable)\b/.test(t)) {
+    // HARD BLOCK: "I identify as a veteran, just not a protected veteran" STILL claims veteran status!
+    if (/\b(?:identify\s+as\s+a\s+veteran|just\s+not\s+a\s+protected\s+veteran|identify\s+as\s+one\s+or\s+more|i\s+am\s+a\s+(?:protected\s+)?veteran|disabled\s+veteran|recently\s+separated|active\s+duty|armed\s+forces|medal\s+veteran)\b/.test(t)) {
+      return true;
+    }
+    if (/\b(?:i\s+am\s+not\s+a\s+(?:protected\s+)?veteran|no,?\s+i\s+am\s+not|non-?veteran|do\s+not\s+identify|not\s+applicable)\b/.test(t)) {
       return false;
     }
-    return /\b(?:identify\s+as\s+one\s+or\s+more|i\s+am\s+a\s+protected\s+veteran|protected\s+veteran|disabled\s+veteran|recently\s+separated|active\s+duty|armed\s+forces|medal\s+veteran|yes\b)\b/.test(t);
+    return /\b(?:protected\s+veteran|yes\b)\b/.test(t);
   }
 
   function _isSafeMatch(targetLower, optText) {
@@ -504,13 +508,19 @@
         });
         if (usMatch) return usMatch;
       }
-      // Special high-precision Veteran negative matcher
+      // Special high-precision Veteran negative matcher (prefers "I am not a veteran" over "not a protected veteran"!)
       if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
+        const notVetExact = safeOpts.find((o) => {
+          const t = (o.innerText || o.text || '').trim().toLowerCase();
+          return /\b(?:i\s+am\s+not\s+a\s+veteran|not\s+a\s+veteran|non-?veteran)\b/.test(t) && !t.includes('protected');
+        });
+        if (notVetExact) return notVetExact;
         const vetNo = safeOpts.find((o) => {
           const t = (o.innerText || o.text || '').trim().toLowerCase();
           return (
-            /\b(?:not\s+a\s+(?:protected\s+)?veteran|i\s+am\s+not\s+a\s+veteran|no,?\s+i\s+am\s+not|non-?veteran)\b/.test(t) &&
+            /\b(?:i\s+am\s+not\s+a\s+protected\s+veteran|not\s+a\s+protected\s+veteran|no,?\s+i\s+am\s+not)\b/.test(t) &&
             !t.includes('wish to answer') &&
+            !t.includes('wish to self') &&
             !t.includes('decline')
           );
         });
@@ -878,14 +888,14 @@
       const isUnselected = !txt || /^select(\s+one)?$|^choose(\s+one)?$|^--+$|^please\s+select/i.test(txt);
 
       if (/veteran/.test(lbl)) {
-        // Fix if unselected OR if mistakenly set to an affirmative veteran option!
+        // Fix if unselected OR if mistakenly set to an affirmative veteran option (including "I identify as a veteran, just not a protected veteran"!)
         if (isUnselected || _isAffirmativeVeteranOption(txt)) {
           const ok = await selectListboxButtonOption(btn, [
-            'I am not a protected veteran',
             'I am not a veteran',
+            'Not a veteran',
+            'I am not a protected veteran',
             'No, I am not a protected veteran',
             'Not a protected veteran',
-            'Not a veteran',
             'No',
           ]);
           if (ok) filled += 1;

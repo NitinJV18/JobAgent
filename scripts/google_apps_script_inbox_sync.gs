@@ -1,25 +1,33 @@
 /**
- * JobAgent Automatic Gmail -> Google Sheet Status Sync (v2.0)
+ * JobAgent Automatic Gmail -> Google Sheet Status Sync (v2.2)
  * ---------------------------------------------------------------------------------------------------
  * 100% FREE, runs automatically every hour on Google's cloud servers (even when your PC is off),
  * needs ZERO App Passwords or extra servers, and updates your `Applications` tab automatically.
  *
- * Handles: Greenhouse, SmartRecruiters, Workday, Ashby, Lever, Amazon Jobs, LinkedIn Easy Apply,
- *          iCIMS, Yello, Taleo, BambooHR, direct company emails, HTML-only emails, and multi-message
- *          Gmail threads (including duplicate role submissions like multiple Flexport/Toast apps).
+ * What it does on every hourly run:
+ *   - "Thank you for applying" confirmations: verifies the job is marked `Applied` on your Sheet
+ *     (auto-updates `To Apply` -> `Applied` if you forgot!), labels `JobAgent-Synced`, and ARCHIVES it.
+ *   - Rejections: marks the row `Rejected` (red in Sheet & Loft), labels `JobAgent-Synced`, and ARCHIVES it.
+ *   - Assessments / Interviews / Offers: updates Sheet status, STARS the message, applies a dedicated
+ *     label (`JobAgent-Assessment` / `JobAgent-Interview` / `JobAgent-Offer`), and KEEPS it in your Inbox!
  *
  * ONE-TIME SETUP / UPDATE (~20 seconds):
  *   1. Open your JobAgent Google Sheet -> Extensions -> Apps Script.
  *   2. Open `InboxSync.gs` (or click "+" -> Script -> name it `InboxSync`).
  *   3. Select all, paste this entire file, and press Ctrl+S to save.
  *   4. In the top toolbar dropdown, select `installInboxAutoSync` and click Run once.
- *   5. Check Execution Log -> you'll immediately see every matched Rejection/Interview updated!
+ *   5. Check Execution Log -> you'll see every verified/updated, archived, and starred email!
  */
 
 const SHEET_TAB_NAME = "Applications";
 const SYNCED_GMAIL_LABEL = "JobAgent-Synced";
-const PROCESSED_IDS_KEY = "JOBAGENT_PROCESSED_MSG_IDS_V2";
-const MAX_PROCESSED_IDS = 450;
+const ASSESSMENT_GMAIL_LABEL = "JobAgent-Assessment";
+const INTERVIEW_GMAIL_LABEL = "JobAgent-Interview";
+const OFFER_GMAIL_LABEL = "JobAgent-Offer";
+const ARCHIVE_SYNCED_APPLIED_AND_REJECTED = true; // Archives matched Applied & Rejected threads out of Inbox
+const TRASH_INSTEAD_OF_ARCHIVE = false;           // Keep false to Archive safely (never lose emails); set true to Move to Trash
+const PROCESSED_IDS_KEY = "JOBAGENT_PROCESSED_MSG_IDS_V3";
+const MAX_PROCESSED_IDS = 500;
 const RENDER_REFRESH_URL = "https://jobagent-inj9.onrender.com/api/loft/sync?refresh=1";
 const COZY_LOFT_URL = "https://nitinjv18.github.io/JobAgent/";
 const FAITH_ORG_RE = /life\.?church|youversion|come\s+and\s+see|pushpay|resi\b|subsplash|planning\s+center|logos|faithlife|gloo\b|hallow\b|bibleproject|compassion\s+international|world\s+vision|samaritan'?s?\s+purse|thrivent|ramsey\s+solutions|rightnow\s+media|international\s+justice\s+mission|habitat\s+for\s+humanity|adventhealth|chick-?fil-?a|cru\b|church|ministries|ministry|christian|gospel|bible|baptist|fellowship|faith/i;
@@ -72,7 +80,7 @@ function installInboxAutoSync() {
     .atHour(18)
     .create();
 
-  Logger.log("Installed hourly Gmail -> Sheet auto-sync + Sunday 6 PM ET Weekly Recap trigger (v2.1)!");
+  Logger.log("Installed hourly Gmail -> Sheet auto-sync + Sunday 6 PM ET Weekly Recap trigger (v2.2)!");
   syncJobEmailsToSheet(14, false);
 }
 
@@ -143,7 +151,10 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
   }
 
   const processed = dryRun ? { map: {}, list: [] } : _loadProcessedIds();
-  const label = dryRun ? null : _getOrCreateLabel(SYNCED_GMAIL_LABEL);
+  const syncedLabel = dryRun ? null : _getOrCreateLabel(SYNCED_GMAIL_LABEL);
+  const assessmentLabel = dryRun ? null : _getOrCreateLabel(ASSESSMENT_GMAIL_LABEL);
+  const interviewLabel = dryRun ? null : _getOrCreateLabel(INTERVIEW_GMAIL_LABEL);
+  const offerLabel = dryRun ? null : _getOrCreateLabel(OFFER_GMAIL_LABEL);
 
   // Two-pass search: (1) targeted ATS/application query across ALL categories (even Updates/Promotions),
   // plus (2) general recent inbox safety net for short recruiter replies.
@@ -151,7 +162,7 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
   // multiple applications/updates from the same ATS into one thread! Per-message IDs prevent duplicates.
   const q1 =
     "newer_than:" + days + "d -from:me -in:trash -in:spam " +
-    "(application OR candidate OR applicants OR interview OR assessment OR offer OR position OR role OR applying OR interest OR recruiting OR careers OR greenhouse OR smartrecruiters OR workday OR lever OR ashby OR icims OR linkedin)";
+    "(application OR candidate OR applicants OR interview OR assessment OR offer OR position OR role OR applying OR applied OR submitted OR confirmation OR interest OR recruiting OR careers OR greenhouse OR smartrecruiters OR workday OR lever OR ashby OR icims OR linkedin)";
   const q2 =
     "newer_than:" + Math.min(days, 3) + "d -from:me -in:trash -in:spam -category:promotions -category:social";
 
@@ -178,6 +189,8 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
   Logger.log("Scanning " + threads.length + " Gmail threads (lookback=" + days + "d, dryRun=" + !!dryRun + ")...");
 
   let updatedCount = 0;
+  let archivedCount = 0;
+  let starredCount = 0;
   let inspectedMsgs = 0;
   let processedDirty = false;
 
@@ -186,10 +199,13 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
     const messages = thread.getMessages();
     if (!messages.length) continue;
 
-    let threadTouched = false;
+    let threadSynced = false;
+    let threadShouldArchive = false;
+    let threadHasActionable = false; // Assessment / Interview / Offer -> STAR + dedicated label + KEEP in Inbox!
+    const threadActionLabels = {};
 
     // Inspect EVERY message in chronological order (handles grouped threads like 3 Flexport emails
-    // OR an "Applied" confirmation followed days later by a "Rejected" email in the same thread!)
+    // OR an "Applied" confirmation followed days later by a "Rejected" or "Interview" email in the same thread!)
     for (let m = 0; m < messages.length; m++) {
       const msg = messages[m];
       const msgId = msg.getId();
@@ -219,25 +235,57 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
         continue;
       }
 
-      // Skip if protected or downgrade
+      const isActionable = detectedStatus === "Assessment" || detectedStatus === "Interview" || detectedStatus === "Offer";
+
+      // Helper to mark Gmail actions (Star + distinct label for Assessment/Interview/Offer; Archive for synced Applied/Rejected)
+      const recordGmailAction = function () {
+        threadSynced = true;
+        if (isActionable) {
+          threadHasActionable = true;
+          threadActionLabels[detectedStatus] = true;
+          if (!dryRun) {
+            try { msg.star(); } catch (e) {}
+          }
+          starredCount++;
+        } else {
+          threadShouldArchive = true;
+        }
+      };
+
+      // Skip overwriting protected statuses (Offer / Withdrawn), but still handle Gmail organization safely
       if (PROTECTED_STATUSES[match.status]) {
         if (!dryRun) { _markProcessed(processed, msgId); processedDirty = true; }
+        recordGmailAction();
         continue;
       }
+
+      // "Thank you for applying" confirmation when Sheet is ALREADY Applied / Assessment / Interview / Rejected:
+      // Verified on Sheet -> archive the confirmation mail cleanly without downgrading Sheet status!
       if (detectedStatus === "Applied" && match.status !== "To Apply") {
-        if (!dryRun) { _markProcessed(processed, msgId); processedDirty = true; }
+        Logger.log(
+          (dryRun ? "[DRY RUN VERIFIED] " : "[VERIFIED ON SHEET -> ARCHIVE] ") +
+            "Row " + match.rowNum + " | " + match.company + " — " + match.role +
+            " (Sheet already " + match.status + ") | Email: " + cleanSubj
+        );
+        if (!dryRun) {
+          _markProcessed(processed, msgId);
+          processedDirty = true;
+        }
+        recordGmailAction();
         continue;
       }
+
+      // Same status already set on Sheet (e.g. already Rejected / Assessment / Interview)
       if (match.status === detectedStatus) {
         Logger.log(
-          "[ALREADY " + detectedStatus + "] Row " + match.rowNum + " | " + match.company +
+          (dryRun ? "[DRY RUN ALREADY " : "[ALREADY ") + detectedStatus + "] Row " + match.rowNum + " | " + match.company +
           " — " + match.role + " | Email: " + cleanSubj
         );
         if (!dryRun) {
           _markProcessed(processed, msgId);
           processedDirty = true;
-          threadTouched = true;
         }
+        recordGmailAction();
         continue;
       }
 
@@ -245,7 +293,9 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
       Logger.log(
         (dryRun ? "[DRY RUN] " : "[UPDATED] ") +
           "Row " + match.rowNum + " | " + match.company + " — " + match.role +
-          " | " + match.status + " -> " + detectedStatus + " | Email: " + cleanSubj
+          " | " + match.status + " -> " + detectedStatus +
+          (isActionable ? " [STAR + KEEP IN INBOX]" : " [ARCHIVE]") +
+          " | Email: " + cleanSubj
       );
 
       if (!dryRun) {
@@ -253,8 +303,8 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
         sheet.getRange(match.rowNum, 15).setValue(note);
         _markProcessed(processed, msgId);
         processedDirty = true;
-        threadTouched = true;
       }
+      recordGmailAction();
       // Update in-memory row state in BOTH live and dryRun modes so grouped duplicate emails
       // (e.g. 3 Flexport rejections) accurately cascade across Rows 19, 20, 21!
       match.status = detectedStatus;
@@ -262,8 +312,37 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
       updatedCount++;
     }
 
-    if (!dryRun && threadTouched && label) {
-      try { thread.addLabel(label); } catch (e) {}
+    // Apply Gmail labels & Archive / Keep-in-Inbox cleanly at thread level
+    if (threadSynced) {
+      if (!dryRun) {
+        if (syncedLabel) {
+          try { thread.addLabel(syncedLabel); } catch (e) {}
+        }
+        if (threadActionLabels["Assessment"] && assessmentLabel) {
+          try { thread.addLabel(assessmentLabel); } catch (e) {}
+        }
+        if (threadActionLabels["Interview"] && interviewLabel) {
+          try { thread.addLabel(interviewLabel); } catch (e) {}
+        }
+        if (threadActionLabels["Offer"] && offerLabel) {
+          try { thread.addLabel(offerLabel); } catch (e) {}
+        }
+      }
+
+      // NEVER archive a thread that contains an Assessment, Interview, or Offer!
+      // Only archive synced "Thank you for applying" & Rejection threads!
+      if (!threadHasActionable && threadShouldArchive && ARCHIVE_SYNCED_APPLIED_AND_REJECTED) {
+        if (!dryRun) {
+          try {
+            if (TRASH_INSTEAD_OF_ARCHIVE) {
+              thread.moveToTrash();
+            } else if (typeof thread.isInInbox !== "function" || thread.isInInbox()) {
+              thread.moveToArchive();
+            }
+          } catch (e) {}
+        }
+        archivedCount++;
+      }
     }
   }
 
@@ -271,7 +350,12 @@ function syncJobEmailsToSheet(lookbackDays, dryRun) {
     _saveProcessedIds(processed);
   }
 
-  Logger.log("Finished Gmail sync. Messages scanned: " + inspectedMsgs + " | Rows updated: " + updatedCount);
+  Logger.log(
+    "Finished Gmail sync. Messages scanned: " + inspectedMsgs +
+    " | Rows updated: " + updatedCount +
+    " | Threads archived: " + archivedCount +
+    " | Actionable starred: " + starredCount
+  );
 
   // Bust Render's 5s cache immediately so Toby & the Loft reflect the new statuses right away
   if (!dryRun && updatedCount > 0) {
@@ -414,8 +498,12 @@ function _classifyEmailStatus(subject, cleanBody, rawSignal) {
     return "Assessment";
   }
 
-  // 5. APPLIED CONFIRMATION (only used to flip `To Apply` -> `Applied`)
-  if (/\b(thank\s+you\s+for\s+applying|thanks\s+for\s+applying|we\s+(?:have\s+)?received\s+your\s+application|application\s+(?:has\s+been\s+)?received)\b/i.test(text)) {
+  // 5. APPLIED CONFIRMATION ("Thank you for applying" / "Application received/submitted" — flips `To Apply` -> `Applied` & archives once verified!)
+  if (
+    /\b(thank\s+you\s+for\s+(?:applying|your\s+application|submitting\s+your\s+application|your\s+interest\s+in\s+(?:joining|working|the\s+|a\s+career))|thanks\s+for\s+(?:applying|your\s+application|submitting)|we\s+(?:have\s+)?received\s+your\s+application|your\s+application\s+(?:has\s+been\s+|was\s+)?(?:received|submitted|sent\s+to)|application\s+(?:confirmation|received|submitted)|successfully\s+applied)\b/i.test(
+      text
+    )
+  ) {
     return "Applied";
   }
 
@@ -528,8 +616,8 @@ function _findBestSheetRow(rows, from, subject, cleanBody, detectedStatus) {
       stateBonus = 2.5;
     }
 
-    // For generic "Applied" confirmations, require role overlap if the row isn't uniquely identified
-    if (detectedStatus === "Applied" && roleScore === 0 && compScore < 10) continue;
+    // For generic "Applied" confirmations, require either role token overlap OR strong From/Subject company match (>=8)
+    if (detectedStatus === "Applied" && roleScore === 0 && compScore < 8) continue;
 
     const total = compScore + roleScore + stateBonus;
     if (total > bestScore) {

@@ -554,6 +554,27 @@ def _restore_sheet_row(row_num: int) -> bool:
     return _update_sheet_range(f"Applications!A{row_num}:B{row_num}", [[False, "To Apply"]])
 
 
+_VALID_SHEET_STATUSES = {
+    "to apply": ("To Apply", False),
+    "applied": ("Applied", True),
+    "assessment": ("Assessment", True),
+    "interview": ("Interview", True),
+    "offer": ("Offer", True),
+    "rejected": ("Rejected", True),
+    "withdrawn": ("Withdrawn", True),
+    "skipped": ("Skipped", False),
+}
+
+
+def _set_sheet_row_status(row_num: int, raw_status: str) -> tuple[bool, str]:
+    entry = _VALID_SHEET_STATUSES.get(str(raw_status or "").strip().lower())
+    if not entry:
+        return (False, "")
+    canonical, applied_flag = entry
+    ok = _update_sheet_range(f"Applications!A{row_num}:B{row_num}", [[applied_flag, canonical]])
+    return (ok, canonical)
+
+
 # ---------------------------------------------------------------------------
 # Toby AI-First Multimodal Smart Fill (Direct Interactions REST — 0 MB SDK RAM)
 # ---------------------------------------------------------------------------
@@ -1390,6 +1411,29 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             snap = _get_live_sheet_snapshot(force=True)
             resp_out = dict(snap.get("toby") or {})
             resp_out.update({"ok": ok, "message": f"Skipped {company} in Live Sheet!" if ok else "Sheet update failed", "snapshot": snap})
+            self._send_json(200 if ok else 502, resp_out)
+            return
+
+        if self.path.startswith("/api/toby/set-status"):
+            body = self._read_json_body() or {}
+            row_num = int(body.get("row") or 0)
+            company = str(body.get("company") or "").strip()
+            raw_status = str(body.get("status") or "").strip()
+            if not row_num or not raw_status:
+                self._send_json(400, {"ok": False, "error": "Missing row number or status"})
+                return
+            ok, canonical = _set_sheet_row_status(row_num, raw_status)
+            if not canonical:
+                self._send_json(400, {"ok": False, "error": f"Invalid status: {raw_status}"})
+                return
+            snap = _get_live_sheet_snapshot(force=True)
+            resp_out = dict(snap.get("toby") or {})
+            resp_out.update({
+                "ok": ok,
+                "status": canonical,
+                "message": f"Updated {company} to {canonical}!" if ok else "Sheet update failed",
+                "snapshot": snap,
+            })
             self._send_json(200 if ok else 502, resp_out)
             return
 

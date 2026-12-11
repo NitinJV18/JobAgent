@@ -1902,6 +1902,30 @@ export function createCozyOfficeScene({
   hoverRing.rotation.x = -Math.PI / 2;
   hoverRing.position.y = 0.05;
   loft.add(hoverRing);
+
+  // Live 3D Desk Status Halos (soft glowing rings under Lauren, Toby & Celebration Desk #3)
+  function makeDeskHalo(x, z, innerR, outerR, colorHex) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.12,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(new THREE.RingGeometry(innerR, outerR, 48), mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, 0.044, z);
+    loft.add(mesh);
+    return { mesh, mat };
+  }
+  const laurenHalo = makeDeskHalo(-2.1, -2.4, 1.28, 1.48, '#ec4899');
+  const tobyHalo = makeDeskHalo(-2.5, 1.9, 1.28, 1.48, '#10b981');
+  const celebHalo = makeDeskHalo(0.95, -2.55, 1.22, 1.42, '#fbbf24');
+  celebHalo.mat.opacity = 0;
+
+  let currentTobyQueueCount = initialTobyQueueCount || 0;
+  let celebrationGlowActive = false;
+
   let hoveredId = null;
   const HOVER_TARGETS = {
     lauren: { obj: () => lauren.root, r: 0.55 },
@@ -2184,8 +2208,13 @@ export function createCozyOfficeScene({
   }
 
   function updateTobyQueueCount(count) {
+    currentTobyQueueCount = Number(count) || 0;
     tobyScreenMat.map = makeMonitorTexture('toby', count);
     tobyScreenMat.needsUpdate = true;
+  }
+
+  function setCelebrationGlow(active) {
+    celebrationGlowActive = Boolean(active);
   }
 
   function setMood(moodKey) {
@@ -2851,6 +2880,29 @@ export function createCozyOfficeScene({
       hoverRingMat.opacity += (0 - hoverRingMat.opacity) * 0.2;
     }
 
+    // Live 3D Desk Status Halos
+    const nightBoost = currentMoodKey === 'night' ? 1.35 : 1.0;
+    const laurenActive = currentLaurenState !== 'idle';
+    const laurenTargetColor = currentLaurenState === 'celebrating' || celebrationGlowActive ? '#fbbf24' : '#ec4899';
+    laurenHalo.mat.color.set(laurenTargetColor);
+    const laurenTargetOp = (laurenActive ? 0.34 + Math.sin(t * 3.8) * 0.14 : 0.09 + Math.sin(t * 1.4) * 0.03) * nightBoost;
+    laurenHalo.mat.opacity += (Math.min(0.65, laurenTargetOp) - laurenHalo.mat.opacity) * 0.12;
+    const lScale = laurenActive ? 1 + Math.sin(t * 3.8) * 0.035 : 1;
+    laurenHalo.mesh.scale.set(lScale, lScale, 1);
+
+    const tobyHasWork = currentTobyQueueCount > 0 || currentTobyState !== 'idle';
+    const tobyTargetColor = celebrationGlowActive ? '#fbbf24' : currentTobyState === 'waiting_user' ? '#f59e0b' : '#10b981';
+    tobyHalo.mat.color.set(tobyTargetColor);
+    const tobyTargetOp = (tobyHasWork ? 0.24 + Math.sin(t * 2.6 + 1.1) * 0.10 : 0.06) * nightBoost;
+    tobyHalo.mat.opacity += (Math.min(0.58, tobyTargetOp) - tobyHalo.mat.opacity) * 0.12;
+    const tScale = tobyHasWork ? 1 + Math.sin(t * 2.6 + 1.1) * 0.025 : 1;
+    tobyHalo.mesh.scale.set(tScale, tScale, 1);
+
+    const celebTargetOp = celebrationGlowActive ? (0.35 + Math.sin(t * 4.2) * 0.16) * nightBoost : 0;
+    celebHalo.mat.opacity += (Math.min(0.68, celebTargetOp) - celebHalo.mat.opacity) * 0.1;
+    const cScale = celebrationGlowActive ? 1 + Math.sin(t * 4.2) * 0.04 : 1;
+    celebHalo.mesh.scale.set(cScale, cScale, 1);
+
     // Smooth camera preset glide
     if (desiredCamPos && desiredCamTarget) {
       camera.position.lerp(desiredCamPos, 0.07);
@@ -2892,6 +2944,7 @@ export function createCozyOfficeScene({
     setTobyState,
     updateJobsCount,
     updateTobyQueueCount,
+    setCelebrationGlow,
     triggerPetMochi,
     toggleVinyl,
     setVinylPlaying,

@@ -13,7 +13,7 @@
       href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="./styles.css?v=20261209b" />
+    <link rel="stylesheet" href="./styles.css?v=20261211b" />
     <script type="importmap">
       {
         "imports": {
@@ -54,7 +54,7 @@
       <div id="mochi-toast" class="mochi-toast" style="display: none"></div>
       <canvas id="confetti-canvas" class="confetti-canvas"></canvas>
 
-      <!-- Top HUD -->
+      <!-- Clean Top Work HUD -->
       <header class="hud-top">
         <div class="brand-card">
           <div class="brand-badge">🎄</div>
@@ -63,46 +63,67 @@
             <div class="brand-sub">
               <button id="hud-sheet-pill" class="hud-sheet-pill" title="Click to open Toby's live Sheet queue">⏳ Syncing Sheet...</button>
               <span id="raleigh-clock-el" class="hud-raleigh-clock" title="Live Raleigh, NC time (auto-syncs loft lighting)">🌤️ Raleigh --:--</span>
-              <span id="countdown-el">⏱ 9 AM run: --</span>
+              <span id="countdown-el" class="hud-countdown">⏱ 9 AM run: --</span>
             </div>
           </div>
         </div>
 
-        <div class="controls-dock">
-          <div class="ctrl-group" title="Loft Lighting (Auto-synced to Raleigh, NC)">
-            <button class="ctrl-btn active" data-mood="auto" title="Auto-sync to real Raleigh, NC time">🕒<span>Auto</span></button>
-            <button class="ctrl-btn" data-mood="morning" title="Morning">☀️<span>Day</span></button>
-            <button class="ctrl-btn" data-mood="sunset" title="Golden Sunset">🌅<span>Sunset</span></button>
-            <button class="ctrl-btn" data-mood="night" title="Cozy Night">🌙<span>Night</span></button>
-          </div>
-
-          <div class="ctrl-group" title="Camera Focus">
-            <button class="ctrl-btn active" data-cam="overview" title="Loft Overview">🏠<span>Loft</span></button>
-            <button class="ctrl-btn" data-cam="lauren" title="Focus Lauren">👩‍💻<span>Lauren</span></button>
-            <button class="ctrl-btn" data-cam="toby" title="Focus Toby (Desk #2)">👨‍💻<span>Toby</span></button>
-            <button class="ctrl-btn" data-cam="lounge" title="Focus Lounge">☕<span>Lounge</span></button>
-          </div>
-
-          <button id="pet-mochi-btn" class="ctrl-btn" title="Pet Mochi the Office Cat">🐱<span>Mochi</span></button>
-          <button id="lofi-btn" class="ctrl-btn" title="Toggle Cozy Winter Lo-Fi Music">🎵<span>Lo-Fi</span></button>
-          <button id="ambient-btn" class="ctrl-btn" title="Cycle Cozy Ambient Sound (Rain / Fireplace / Mix)">🌧️<span>Cozy</span></button>
-          <button id="sound-btn" class="ctrl-btn icon-only" title="Toggle Click Chimes">🔊</button>
-          <button id="funnel-btn" class="ctrl-btn funnel-cta" title="Live Funnel Analytics & 14d+ Follow-Up Radar">📊<span>Funnel</span></button>
+        <div class="controls-dock work-dock">
+          <button id="funnel-btn" class="ctrl-btn funnel-cta" title="Live Funnel Analytics & 14d+ Follow-Up Radar (F)">📊<span>Funnel</span></button>
           <button id="run-lauren-btn" class="ctrl-btn run-now" title="Run Lauren now & email digest">▶ Run Lauren</button>
-          <button id="inspect-btn" class="ctrl-btn cta" title="Open Lauren's Jobs Panel">✨ Lauren</button>
-          <button id="inspect-toby-btn" class="ctrl-btn toby-cta" title="Open Toby's Apply Queue">👨‍💻 Toby</button>
+          <button id="inspect-btn" class="ctrl-btn cta" title="Open Lauren's Jobs Panel (L)">✨ Lauren</button>
+          <button id="inspect-toby-btn" class="ctrl-btn toby-cta" title="Open Toby's Apply Queue (T)">👨‍💻 Toby</button>
         </div>
       </header>
 
-      <div class="hint-corner">❄️ Drag to orbit • Scroll to zoom • Click Lauren, Toby, Mochi, Tree, or Vinyl Player</div>
+      <!-- Floating Bottom Cozy Room & Vibe Dock -->
+      <nav class="cozy-dock" aria-label="Room ambiance and camera controls">
+        <div class="ctrl-group" title="Loft Lighting (Auto-synced to Raleigh, NC)">
+          <button class="ctrl-btn active" data-mood="auto" title="Auto-sync to real Raleigh, NC time">🕒<span>Auto</span></button>
+          <button class="ctrl-btn" data-mood="morning" title="Morning">☀️<span>Day</span></button>
+          <button class="ctrl-btn" data-mood="sunset" title="Golden Sunset">🌅<span>Sunset</span></button>
+          <button class="ctrl-btn" data-mood="night" title="Cozy Night">🌙<span>Night</span></button>
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <div class="ctrl-group" title="Camera Focus">
+          <button class="ctrl-btn active" data-cam="overview" title="Loft Overview">🏠<span>Loft</span></button>
+          <button class="ctrl-btn" data-cam="lauren" title="Focus Lauren">👩‍💻<span>Lauren</span></button>
+          <button class="ctrl-btn" data-cam="toby" title="Focus Toby (Desk #2)">👨‍💻<span>Toby</span></button>
+          <button class="ctrl-btn" data-cam="lounge" title="Focus Lounge">☕<span>Lounge</span></button>
+        </div>
+
+        <div class="dock-sep"></div>
+
+        <button id="pet-mochi-btn" class="ctrl-btn" title="Pet Mochi the Office Cat (M)">🐱<span>Mochi</span></button>
+        <button id="lofi-btn" class="ctrl-btn" title="Toggle Cozy Winter Lo-Fi Music">🎵<span>Lo-Fi</span></button>
+        <button id="ambient-btn" class="ctrl-btn" title="Cycle Cozy Ambient Sound (Rain / Fireplace / Mix)">🌧️<span>Cozy</span></button>
+        <button id="sound-btn" class="ctrl-btn icon-only" title="Toggle Click Chimes">🔊</button>
+        <button id="shortcuts-btn" class="ctrl-btn icon-only" title="Keyboard Shortcuts (?)">⌨️</button>
+      </nav>
+
+      <!-- Mobile Bottom Navigation Bar (shown on <=768px screens) -->
+      <nav class="mobile-nav" aria-label="Mobile quick actions">
+        <button id="mob-lauren-btn" class="mobile-nav-btn">✨<span>Lauren</span></button>
+        <button id="mob-toby-btn" class="mobile-nav-btn">👨‍💻<span>Toby</span></button>
+        <button id="mob-funnel-btn" class="mobile-nav-btn">📊<span>Funnel</span></button>
+        <button id="mob-run-btn" class="mobile-nav-btn run">▶<span>Run</span></button>
+      </nav>
+
+      <!-- Subtle backdrop veil when Wide Drawer or Mobile Drawer is open -->
+      <div id="drawer-veil" class="drawer-veil" style="display: none"></div>
 
       <!-- Slide-Over Drawer (Lauren / Toby / Desk #3) -->
       <aside id="drawer" class="drawer" style="display: none"></aside>
 
       <!-- Live Funnel & Ghosted Follow-Up Modal -->
       <div id="funnel-modal-backdrop" class="funnel-modal-backdrop" style="display: none"></div>
+
+      <!-- Inline Tailored PDF Preview Modal -->
+      <div id="pdf-modal-backdrop" class="funnel-modal-backdrop pdf-modal-backdrop" style="display: none"></div>
     </div>
 
-    <script type="module" src="./app.js?v=20261211a"></script>
+    <script type="module" src="./app.js?v=20261211b"></script>
   </body>
 </html>

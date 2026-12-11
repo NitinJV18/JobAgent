@@ -77,6 +77,8 @@ let ambientCrackleTimer = null;
 let moodMode = 'auto'; // 'auto' | 'morning' | 'sunset' | 'night'
 let loftAnalytics = null;
 let funnelModalOpen = false;
+let pdfPreviewState = null; // { job, tab: 'resume' | 'cl' }
+let drawerWide = false;
 let confettiRunning = false;
 let toastTimer = null;
 let localBridgeAvailable = false;
@@ -127,11 +129,25 @@ function updateCountdown() {
   if (el) el.textContent = `⏱ Next 9 AM run: ${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
 }
 
-function showToast(msg, durationMs = 3200) {
+function showToast(msg, durationMs = 3200, action = null) {
   const toast = document.getElementById('mochi-toast');
   if (!toast) return;
-  toast.textContent = msg;
-  toast.style.display = 'block';
+  toast.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  toast.appendChild(span);
+  if (action && action.label && typeof action.onClick === 'function') {
+    const btn = document.createElement('button');
+    btn.className = 'toast-undo-btn';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      clearTimeout(toastTimer);
+      toast.style.display = 'none';
+      action.onClick();
+    });
+    toast.appendChild(btn);
+  }
+  toast.style.display = 'inline-flex';
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     toast.style.display = 'none';
@@ -1018,6 +1034,10 @@ function applyUnifiedLoftSnapshot(snap) {
   if (snap.analytics) {
     loftAnalytics = snap.analytics;
     handleLivePipelineReactions(snap.analytics);
+    const hasActiveCeleb = (snap.analytics.celebration_events || []).length > 0;
+    if (typeof sceneCtrl?.setCelebrationGlow === 'function') {
+      sceneCtrl.setCelebrationGlow(hasActiveCeleb);
+    }
   }
 
   updateHudLiveBadges();
@@ -1125,7 +1145,7 @@ function triggerAskToby(jobObj = null) {
   playSoftChime(659.25);
 }
 
-async function mutateTobyRow(endpoint, bodyObj, successMsg, optimisticBucket) {
+async function mutateTobyRow(endpoint, bodyObj, successMsg, optimisticBucket, undoAction = null) {
   const rowInt = Number(bodyObj.row);
   // Optimistic instant move between buckets
   const snapBackup = {
@@ -1143,7 +1163,9 @@ async function mutateTobyRow(endpoint, bodyObj, successMsg, optimisticBucket) {
     toby.queue_preview = snapBackup.q.filter((j) => Number(j.row) !== rowInt);
     toby.applied_jobs = snapBackup.a.filter((j) => Number(j.row) !== rowInt);
     toby.skipped_jobs = snapBackup.s.filter((j) => Number(j.row) !== rowInt);
-    const updated = { ...targetJob, bucket: optimisticBucket, status: optimisticBucket === 'applied' ? 'Applied' : optimisticBucket === 'skipped' ? 'Skipped' : 'To Apply' };
+    const nextStatus =
+      bodyObj.status || (optimisticBucket === 'applied' ? 'Applied' : optimisticBucket === 'skipped' ? 'Skipped' : 'To Apply');
+    const updated = { ...targetJob, bucket: optimisticBucket, status: nextStatus };
     if (optimisticBucket === 'to_apply') toby.queue_preview.unshift(updated);
     if (optimisticBucket === 'applied') toby.applied_jobs.unshift(updated);
     if (optimisticBucket === 'skipped') toby.skipped_jobs.unshift(updated);
@@ -1169,7 +1191,7 @@ async function mutateTobyRow(endpoint, bodyObj, successMsg, optimisticBucket) {
       if (data.ok) {
         if (data.snapshot) applyUnifiedLoftSnapshot(data.snapshot);
         else syncLoftFromSheet(true, false);
-        showToast(successMsg, 3600);
+        showToast(successMsg, undoAction ? 6500 : 3600, undoAction);
         playSoftChime(optimisticBucket === 'applied' ? 783.99 : 587.33);
         return true;
       }
@@ -1194,7 +1216,13 @@ function markTobyApplied(rowNum, company, title, jobUrl) {
   tobyLocalStateHoldUntil = Date.now() + 7000;
   toby.thought_bubble = `Checked off ${company} in your Live Sheet!`;
   syncTobyThoughtBubble();
-  mutateTobyRow('/api/toby/mark-applied', { row: Number(rowNum), company, title, url: jobUrl }, `✅ Marked ${company} as Applied in your Live Sheet!`, 'applied');
+  mutateTobyRow(
+    '/api/toby/mark-applied',
+    { row: Number(rowNum), company, title, url: jobUrl },
+    `✅ Marked ${company} as Applied in your Live Sheet!`,
+    'applied',
+    { label: '↩ Undo', onClick: () => restoreTobyJob(rowNum, company) },
+  );
   setTimeout(() => {
     toby.state = 'idle';
     tobyLocalStateHoldUntil = 0;
@@ -1203,11 +1231,167 @@ function markTobyApplied(rowNum, company, title, jobUrl) {
 }
 
 function skipTobyJob(rowNum, company) {
-  mutateTobyRow('/api/toby/skip', { row: Number(rowNum), company }, `⏭️ Skipped ${company} in your Live Sheet!`, 'skipped');
+  mutateTobyRow(
+    '/api/toby/skip',
+    { row: Number(rowNum), company },
+    `⏭️ Skipped ${company} in your Live Sheet!`,
+    'skipped',
+    { label: '↩ Undo', onClick: () => restoreTobyJob(rowNum, company) },
+  );
 }
 
 function restoreTobyJob(rowNum, company) {
   mutateTobyRow('/api/toby/restore', { row: Number(rowNum), company }, `↩️ Restored ${company} to your To Apply queue!`, 'to_apply');
+}
+
+function setTobyRowStatus(rowNum, company, newStatus) {
+  const low = String(newStatus || '').toLowerCase();
+  const bucket = low === 'skipped' ? 'skipped' : low === 'to apply' ? 'to_apply' : 'applied';
+  if (low === 'interview' || low === 'offer') {
+    triggerConfettiCelebration(`🎉 ${newStatus.toUpperCase()} at ${company}!!`);
+  }
+  mutateTobyRow(
+    '/api/toby/set-status',
+    { row: Number(rowNum), company, status: newStatus },
+    `✅ Updated ${company} status to ${newStatus}!`,
+    bucket,
+  );
+}
+
+function getInlinePdfUrl(rawUrl) {
+  if (!rawUrl) return '';
+  const base = bridgeBaseUrl || (IS_GITHUB_PAGES ? 'https://jobagent-inj9.onrender.com' : '');
+  return `${base}/api/toby/pdf?url=${encodeURIComponent(rawUrl)}`;
+}
+
+async function retailorExistingJob(job, triggerBtn = null) {
+  if (!job?.url) {
+    showToast('⚠️ Missing job URL for re-tailoring.', 3200);
+    return;
+  }
+  const origTxt = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '⏳ ~15s...';
+  }
+  showToast(`✨ Lauren is re-tailoring ${job.company} with plain-English CL + 100% ATS resume...`, 8000);
+  let resp = null;
+  for (const base of getCloudApiBases()) {
+    try {
+      const r = await fetchWithTimeout(
+        `${base}/api/lauren/tailor-single`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: job.url,
+            company: job.company || '',
+            title: job.title || '',
+            location: job.location || '',
+            compact: true,
+          }),
+        },
+        115000,
+      );
+      resp = await r.json();
+      if (r.ok && resp?.ok) break;
+    } catch {}
+  }
+  if (triggerBtn) {
+    triggerBtn.disabled = false;
+    triggerBtn.textContent = origTxt;
+  }
+  if (resp?.ok && resp.job) {
+    showToast(`✅ Re-tailored ${resp.job.company} (ATS ${resp.job.ats_match_pct}%)!`, 5500);
+    playSoftChime(783.99);
+    await syncLoftFromSheet(true, false);
+    if (pdfPreviewState && Number(pdfPreviewState.job?.row) === Number(resp.job.row)) {
+      pdfPreviewState.job = { ...pdfPreviewState.job, ...resp.job };
+      renderPdfPreviewModal();
+    }
+  } else {
+    showToast(`⚠️ ${resp?.error || 'Could not re-tailor that URL right now — open the job page and click ✨ Tailor This Page in Chrome!'}`, 6000);
+  }
+}
+
+function renderPdfPreviewModal() {
+  const backdrop = document.getElementById('pdf-modal-backdrop');
+  if (!backdrop) return;
+  if (!pdfPreviewState || !pdfPreviewState.job) {
+    backdrop.style.display = 'none';
+    backdrop.innerHTML = '';
+    return;
+  }
+  const { job, tab } = pdfPreviewState;
+  const resUrl = job.resume_url || job.resume_drive_url || '';
+  const clUrl = job.cover_letter_url || job.cover_letter_drive_url || '';
+  const activeTab = tab === 'cl' && clUrl ? 'cl' : resUrl ? 'resume' : 'cl';
+  const activeRaw = activeTab === 'cl' ? clUrl : resUrl;
+  const frameUrl = activeRaw ? getInlinePdfUrl(activeRaw) : '';
+
+  backdrop.style.display = 'flex';
+  backdrop.innerHTML = `
+    <div class="pdf-modal" role="dialog" aria-label="PDF Preview">
+      <div class="pdf-modal-head">
+        <div style="min-width:0;">
+          <div style="font-family:'Fredoka',sans-serif;font-size:16px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            ${job.is_christian_org ? '✝️ ' : ''}${esc(job.company)} — ${esc(job.title)}
+          </div>
+          <div style="font-size:11px;font-weight:700;color:var(--muted);">
+            Fit ${esc(job.match_score)}/10 • ${esc(formatAtsBadge(job.ats_match_pct, job.tier))}${job.h1b_note ? ` • ${esc(job.h1b_note.slice(0, 70))}` : ''}
+          </div>
+        </div>
+        <div class="pdf-modal-tabs">
+          ${resUrl ? `<button id="pdf-tab-res" class="mini-link ${activeTab === 'resume' ? 'primary' : ''}">📄 Resume</button>` : ''}
+          ${clUrl ? `<button id="pdf-tab-cl" class="mini-link ${activeTab === 'cl' ? 'primary' : ''}">✉️ Cover Letter</button>` : ''}
+          ${activeRaw ? `<button id="pdf-dl-active" class="mini-link pdf">⬇ Download</button>` : ''}
+          ${job.url ? `<button id="pdf-retailor-btn" class="mini-link lauren-primary" title="Regenerate with new human CL + 100% ATS resume">🔄 Re-Tailor</button>` : ''}
+          ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open Job ↗</a>` : ''}
+          <button id="pdf-close-btn" class="close-btn" aria-label="Close">✕</button>
+        </div>
+      </div>
+      <div class="pdf-modal-frame-wrap">
+        ${frameUrl ? `<iframe class="pdf-modal-frame" src="${esc(frameUrl)}" title="PDF Document Preview"></iframe>` : '<div style="padding:32px;color:#fff;text-align:center;">No PDF attached to this row yet. Click 🔄 Re-Tailor above!</div>'}
+      </div>
+    </div>
+  `;
+
+  document.getElementById('pdf-close-btn')?.addEventListener('click', () => {
+    pdfPreviewState = null;
+    renderPdfPreviewModal();
+  });
+  document.getElementById('pdf-tab-res')?.addEventListener('click', () => {
+    pdfPreviewState.tab = 'resume';
+    renderPdfPreviewModal();
+  });
+  document.getElementById('pdf-tab-cl')?.addEventListener('click', () => {
+    pdfPreviewState.tab = 'cl';
+    renderPdfPreviewModal();
+  });
+  document.getElementById('pdf-dl-active')?.addEventListener('click', (e) => {
+    downloadTobyPdf(activeRaw, '', e.currentTarget);
+  });
+  document.getElementById('pdf-retailor-btn')?.addEventListener('click', (e) => {
+    retailorExistingJob(job, e.currentTarget);
+  });
+}
+
+function formatDateGroupLabel(isoDate) {
+  if (!isoDate) return 'Earlier';
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+    const todayIso = fmt.format(new Date());
+    const yestIso = fmt.format(new Date(Date.now() - 86400000));
+    const parts = String(isoDate).slice(0, 10).split('-');
+    const pretty = parts.length === 3
+      ? new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : isoDate;
+    if (isoDate === todayIso) return `Today • ${pretty}`;
+    if (isoDate === yestIso) return `Yesterday • ${pretty}`;
+    return pretty;
+  } catch {
+    return isoDate;
+  }
 }
 
 function formatAtsBadge(raw, tier) {
@@ -1289,11 +1473,14 @@ function renderDrawer(opts = {}) {
   if (!selectedDrawer) {
     drawer.style.display = 'none';
     drawer.className = 'drawer';
+    const veil = document.getElementById('drawer-veil');
+    if (veil) veil.style.display = 'none';
     lastDrawerRenderSig = 'closed';
     return;
   }
 
-  const nextSig = _computeDrawerRenderSig();
+  const nextSig = `${_computeDrawerRenderSig()}|wide=${drawerWide}`;
+  const veil = document.getElementById('drawer-veil');
   if (!force && nextSig === lastDrawerRenderSig && drawer.style.display === 'flex') {
     // Nothing in the drawer list changed — only refresh the sync timestamp pill in-place without touching scroll!
     const syncEl = drawer.querySelector('.sync-pill');
@@ -1311,7 +1498,8 @@ function renderDrawer(opts = {}) {
 
   lastDrawerRenderSig = nextSig;
   drawer.style.display = 'flex';
-  drawer.className = `drawer ${selectedDrawer === 'toby' ? 'theme-toby' : selectedDrawer === 'lauren' ? 'theme-lauren' : ''}`;
+  drawer.className = `drawer ${selectedDrawer === 'toby' ? 'theme-toby' : selectedDrawer === 'lauren' ? 'theme-lauren' : ''}${drawerWide ? ' wide' : ''}`;
+  if (veil) veil.style.display = drawerWide || window.innerWidth <= 768 ? 'block' : 'none';
 
   const shortDocStem = (company, title) => {
     const cleanComp = String(company || 'Company')
@@ -1377,6 +1565,7 @@ function renderDrawer(opts = {}) {
         )
       : sourceList;
 
+    let lastLaurenDate = '';
     const jobsHtml = !loftLiveSynced
       ? '<div class="future-box">⏳ Pulling your latest jobs directly from Google Sheets...</div>'
       : filtered
@@ -1401,7 +1590,14 @@ function renderDrawer(opts = {}) {
                     : bucket === 'skipped'
                       ? '⏭ Skipped'
                       : 'To Apply';
-            return `
+            const dateKey = String(job.date_found || '').slice(0, 10);
+            let dividerHtml = '';
+            if (laurenTab === 'all' && dateKey && dateKey !== lastLaurenDate) {
+              lastLaurenDate = dateKey;
+              dividerHtml = `<div class="date-divider"><span class="date-divider-pill">📅 ${esc(formatDateGroupLabel(dateKey))}</span></div>`;
+            }
+            const hasPdfs = Boolean(job.resume_drive_url || job.cover_letter_drive_url);
+            return `${dividerHtml}
               <div class="job-item${isRejected ? ' is-rejected' : ''}">
                 <div class="job-top">
                   <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
@@ -1416,8 +1612,9 @@ function renderDrawer(opts = {}) {
                 <div class="job-actions">
                   <button class="mini-link primary lauren-toby-btn" data-row="${esc(job.row || 0)}">🧠 Fill with Toby</button>
                   <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>
+                  ${hasPdfs ? `<button class="mini-link pdf toby-preview-btn" data-row="${esc(job.row || 0)}">👁 Preview</button>` : ''}
                   ${job.resume_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_drive_url)}" data-pdf-name="${esc(fb.res)}">⬇ Resume</button>` : ''}
-                  ${job.cover_letter_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_drive_url)}" data-pdf-name="${esc(fb.cl)}">⬇ Cover Letter</button>` : ''}
+                  ${job.cover_letter_drive_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_drive_url)}" data-pdf-name="${esc(fb.cl)}">⬇ CL</button>` : ''}
                 </div>
               </div>
             `;
@@ -1435,6 +1632,7 @@ function renderDrawer(opts = {}) {
           </div>
         </div>
         <div class="drawer-header-actions">
+          <button id="drawer-wide-btn" class="close-btn" title="${drawerWide ? 'Compact view (W)' : 'Wide 2-column view (W)'}">${drawerWide ? '⤡' : '⤢'}</button>
           <button id="drawer-sync-btn" class="close-btn" title="Force refresh from Google Sheet">🔄</button>
           <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
         </div>
@@ -1557,6 +1755,7 @@ function renderDrawer(opts = {}) {
     }
     emptyStateHtml += '</div>';
 
+    let lastTobyDate = '';
     const queueHtml = !loftLiveSynced
       ? '<div class="future-box">⏳ Syncing your live Google Sheet queue...</div>'
       : list
@@ -1564,21 +1763,34 @@ function renderDrawer(opts = {}) {
             const stretchCls = String(job.tier || '').includes('Stretch') ? 'stretch' : '';
             const fb = pdfFallbacks(job);
             const isToApply = tobyTab === 'to_apply';
-            const rawStatus = String(job.status || '').trim();
-            const isRejected = rawStatus.toLowerCase() === 'rejected';
-            const isInterview = rawStatus.toLowerCase() === 'interview';
-            const isOffer = rawStatus.toLowerCase() === 'offer';
-            const chipCls = isRejected ? 'rejected' : isInterview ? 'interview' : isOffer ? 'offer' : tobyTab;
-            const chipLabel = isRejected
-              ? '✕ Rejected'
-              : isInterview
-                ? '🎯 Interview'
-                : isOffer
-                  ? '🎉 Offer'
-                  : tobyTab === 'applied'
-                    ? '✓ Applied'
-                    : '⏭ Skipped';
-            return `
+            const isAppliedTab = tobyTab === 'applied';
+            const rawStatus = String(job.status || 'Applied').trim();
+            const stLow = rawStatus.toLowerCase();
+            const isRejected = stLow === 'rejected';
+            const statusSelectCls = isRejected
+              ? 'st-rejected'
+              : stLow === 'interview'
+                ? 'st-interview'
+                : stLow === 'assessment'
+                  ? 'st-assessment'
+                  : stLow === 'offer'
+                    ? 'st-offer'
+                    : stLow === 'withdrawn'
+                      ? 'st-withdrawn'
+                      : '';
+            const dateKey = String(job.date_found || '').slice(0, 10);
+            let dividerHtml = '';
+            if (tobySort === 'newest' && dateKey && dateKey !== lastTobyDate) {
+              lastTobyDate = dateKey;
+              dividerHtml = `<div class="date-divider"><span class="date-divider-pill">📅 ${esc(formatDateGroupLabel(dateKey))}</span></div>`;
+            }
+            const hasPdfs = Boolean(job.resume_url || job.cover_letter_url);
+            const ncsuLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} North Carolina State University`)}`;
+            const recLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} Recruiter OR Hiring Manager`)}`;
+            const statusOpts = ['Applied', 'Assessment', 'Interview', 'Offer', 'Rejected', 'Withdrawn', 'To Apply']
+              .map((s) => `<option value="${s}" ${rawStatus.toLowerCase() === s.toLowerCase() ? 'selected' : ''}>${s}</option>`)
+              .join('');
+            return `${dividerHtml}
               <div class="job-item${isRejected ? ' is-rejected' : ''}">
                 <div class="job-top">
                   <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
@@ -1589,18 +1801,32 @@ function renderDrawer(opts = {}) {
                   ${job.date_found ? `<span>📅 ${esc(job.date_found)}</span>` : ''}
                   ${job.location ? `<span>• ${esc(String(job.location).slice(0, 42))}</span>` : ''}
                 </div>
+                ${
+                  job.h1b_note || job.last_email
+                    ? `<div class="job-extra-details">
+                         ${job.h1b_note ? `<div>🛂 ${esc(String(job.h1b_note).slice(0, 95))}</div>` : ''}
+                         ${isAppliedTab && job.last_email ? `<div>📬 ${esc(String(job.last_email).slice(0, 95))}</div>` : ''}
+                       </div>`
+                    : ''
+                }
                 <div class="job-actions">
                   ${
                     isToApply
                       ? `<button class="mini-link primary toby-prep-btn" data-row="${esc(job.row || 0)}">🧠 Fill with Toby</button>
                          <button class="mini-link done toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}">✓ Applied</button>
                          <button class="mini-link skip toby-skip-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">✕ Skip</button>`
-                      : `<span class="status-chip ${esc(chipCls)}">${esc(chipLabel)}</span>
-                         <button class="mini-link skip toby-restore-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">↩ Move to Queue</button>
-                         <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>`
+                      : isAppliedTab
+                        ? `<select class="status-select ${statusSelectCls} toby-status-select" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" title="Update status in Live Google Sheet">${statusOpts}</select>
+                           <a class="mini-link pdf" href="${esc(ncsuLi)}" target="_blank" rel="noreferrer" title="Find NC State Alumni at ${esc(job.company)}">🎓 Alumni ↗</a>
+                           <a class="mini-link" href="${esc(recLi)}" target="_blank" rel="noreferrer" title="Find Recruiters / Hiring Managers">🤝 Recruiter ↗</a>
+                           <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>`
+                        : `<span class="status-chip skipped">⏭ Skipped</span>
+                           <button class="mini-link skip toby-restore-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">↩ Move to Queue</button>
+                           <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>`
                   }
-                  ${job.resume_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_url)}" data-pdf-name="${esc(fb.res)}">⬇ Resume</button>` : ''}
-                  ${job.cover_letter_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_url)}" data-pdf-name="${esc(fb.cl)}">⬇ Cover Letter</button>` : ''}
+                  ${hasPdfs ? `<button class="mini-link pdf toby-preview-btn" data-row="${esc(job.row || 0)}">👁 Preview</button>` : ''}
+                  ${job.resume_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.resume_url)}" data-pdf-name="${esc(fb.res)}">⬇ Res</button>` : ''}
+                  ${job.cover_letter_url ? `<button class="mini-link pdf toby-dl-btn" data-pdf-url="${esc(job.cover_letter_url)}" data-pdf-name="${esc(fb.cl)}">⬇ CL</button>` : ''}
                 </div>
               </div>
             `;
@@ -1620,6 +1846,7 @@ function renderDrawer(opts = {}) {
           </div>
         </div>
         <div class="drawer-header-actions">
+          <button id="drawer-wide-btn" class="close-btn" title="${drawerWide ? 'Compact view (W)' : 'Wide 2-column view (W)'}">${drawerWide ? '⤡' : '⤢'}</button>
           <button id="drawer-sync-btn" class="close-btn" title="Force refresh from Google Sheet">🔄</button>
           <button id="drawer-close" class="close-btn" aria-label="Close">✕</button>
         </div>
@@ -1722,6 +1949,11 @@ function renderDrawer(opts = {}) {
   }
 
   // Bind Drawer Events
+  document.getElementById('drawer-wide-btn')?.addEventListener('click', () => {
+    drawerWide = !drawerWide;
+    renderDrawer({ force: true });
+    playSoftChime(drawerWide ? 659.25 : 523.25);
+  });
   document.getElementById('drawer-close')?.addEventListener('click', () => {
     selectedDrawer = null;
     renderDrawer();
@@ -1909,6 +2141,20 @@ function renderDrawer(opts = {}) {
   drawer.querySelectorAll('.toby-dl-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       downloadTobyPdf(btn.dataset.pdfUrl || '', btn.dataset.pdfName || '', btn);
+    });
+  });
+  drawer.querySelectorAll('.toby-preview-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const job = findJobByRow(btn.dataset.row || 0);
+      if (!job) return;
+      pdfPreviewState = { job, tab: 'resume' };
+      renderPdfPreviewModal();
+      playSoftChime(659.25);
+    });
+  });
+  drawer.querySelectorAll('.toby-status-select').forEach((sel) => {
+    sel.addEventListener('change', (e) => {
+      setTobyRowStatus(sel.dataset.row || 0, sel.dataset.company || '', e.target.value);
     });
   });
 
@@ -2124,6 +2370,116 @@ document.getElementById('inspect-toby-btn')?.addEventListener('click', () => {
 
 document.getElementById('run-lauren-btn').addEventListener('click', () => {
   triggerRunLaurenNow();
+});
+
+document.getElementById('drawer-veil')?.addEventListener('click', () => {
+  selectedDrawer = null;
+  renderDrawer();
+});
+
+document.getElementById('pdf-modal-backdrop')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) {
+    pdfPreviewState = null;
+    renderPdfPreviewModal();
+  }
+});
+
+document.getElementById('shortcuts-btn')?.addEventListener('click', () => {
+  showToast('⌨️ Shortcuts: T Toby • L Lauren • F Funnel • W Wide Mode • / Search • M Mochi • Esc Close', 6000);
+  playSoftChime(587.33);
+});
+
+// Mobile Bottom Tab Bar
+document.getElementById('mob-lauren-btn')?.addEventListener('click', () => {
+  funnelModalOpen = false;
+  renderFunnelModal();
+  selectedDrawer = selectedDrawer === 'lauren' ? null : 'lauren';
+  if (selectedDrawer === 'lauren') {
+    setActiveCam('lauren');
+    syncLoftFromSheet(false, false);
+  }
+  renderDrawer({ resetScroll: true });
+});
+document.getElementById('mob-toby-btn')?.addEventListener('click', () => {
+  funnelModalOpen = false;
+  renderFunnelModal();
+  selectedDrawer = selectedDrawer === 'toby' ? null : 'toby';
+  if (selectedDrawer === 'toby') {
+    setActiveCam('toby');
+    syncLoftFromSheet(false, false);
+  }
+  renderDrawer({ resetScroll: true });
+});
+document.getElementById('mob-funnel-btn')?.addEventListener('click', () => {
+  selectedDrawer = null;
+  renderDrawer();
+  funnelModalOpen = !funnelModalOpen;
+  renderFunnelModal();
+});
+document.getElementById('mob-run-btn')?.addEventListener('click', () => {
+  triggerRunLaurenNow();
+});
+
+// Power-User Keyboard Shortcuts (ignored while typing inside inputs/textareas/selects)
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable;
+
+  if (e.key === 'Escape') {
+    if (pdfPreviewState) {
+      pdfPreviewState = null;
+      renderPdfPreviewModal();
+    } else if (funnelModalOpen) {
+      funnelModalOpen = false;
+      renderFunnelModal();
+    } else if (selectedDrawer) {
+      selectedDrawer = null;
+      renderDrawer();
+    }
+    return;
+  }
+  if (typing) return;
+
+  const k = e.key.toLowerCase();
+  if (k === 't') {
+    selectedDrawer = selectedDrawer === 'toby' ? null : 'toby';
+    if (selectedDrawer === 'toby') {
+      setActiveCam('toby');
+      syncLoftFromSheet(false, false);
+    }
+    renderDrawer({ resetScroll: true });
+    playSoftChime(622.25);
+  } else if (k === 'l') {
+    selectedDrawer = selectedDrawer === 'lauren' ? null : 'lauren';
+    if (selectedDrawer === 'lauren') {
+      setActiveCam('lauren');
+      syncLoftFromSheet(false, false);
+    }
+    renderDrawer({ resetScroll: true });
+    playSoftChime(587.33);
+  } else if (k === 'f') {
+    funnelModalOpen = !funnelModalOpen;
+    renderFunnelModal();
+    playSoftChime(659.25);
+  } else if (k === 'w' && selectedDrawer) {
+    drawerWide = !drawerWide;
+    renderDrawer({ force: true });
+    playSoftChime(drawerWide ? 659.25 : 523.25);
+  } else if (k === 'm') {
+    sceneCtrl.triggerPetMochi();
+    setActiveCam('lounge');
+    showMochiToast();
+    playSoftChime(740);
+  } else if (e.key === '/') {
+    const inp = document.getElementById(selectedDrawer === 'lauren' ? 'lauren-search-input' : 'toby-search-input');
+    if (inp) {
+      e.preventDefault();
+      inp.focus();
+    }
+  } else if (e.key === '?') {
+    showToast('⌨️ Shortcuts: T Toby • L Lauren • F Funnel • W Wide Mode • / Search • M Mochi • Esc Close', 6000);
+  }
 });
 
 async function checkLocalBridge() {

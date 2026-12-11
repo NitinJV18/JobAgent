@@ -18,6 +18,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import functools
 import gc
@@ -550,6 +551,314 @@ def _mark_sheet_row_applied(row_num: int) -> bool:
 
 def _skip_sheet_row(row_num: int) -> bool:
     return _update_sheet_range(f"Applications!A{row_num}:B{row_num}", [[False, "Skipped"]])
+
+
+def _skip_sheet_rows_batch(row_nums: list[int], note: str = "") -> int:
+    """Batch-mark multiple closed/dead rows as Skipped in ONE Google Sheets REST call (0 MB extra RAM)."""
+    clean_rows = sorted({int(r) for r in (row_nums or []) if int(r) >= 2})[:80]
+    if not clean_rows:
+        return 0
+    sheet_id = os.environ.get("TRACKER_SHEET_ID", DEFAULT_SHEET_ID)
+    url = (
+        f"https://sheets.googleapis.com/v4/spreadsheets/{urllib.parse.quote(sheet_id)}"
+        "/values:batchUpdate"
+    )
+    data_entries: list[dict[str, Any]] = []
+    clean_note = str(note or "").strip()[:120]
+    for r in clean_rows:
+        data_entries.append({"range": f"Applications!A{r}:B{r}", "values": [[False, "Skipped"]]})
+        if clean_note:
+            data_entries.append({"range": f"Applications!O{r}", "values": [[clean_note]]})
+    try:
+        res = _google_rest_json(
+            url,
+            method="POST",
+            body={"valueInputOption": "USER_ENTERED", "data": data_entries},
+            timeout=20,
+        )
+        _invalidate_sheet_cache()
+        return len(clean_rows) if res is not None else 0
+    except Exception:
+        return 0
+
+
+# ---------------------------------------------------------------------------
+# Dead-Link / Closed-Posting Checker (ATS-Native Public APIs + Safe HTML Probe)
+# ---------------------------------------------------------------------------
+_LINK_HEALTH_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_LINK_HEALTH_LOCK = threading.Lock()
+_LINK_HEALTH_TTL_SEC = 1800.0  # 30 minutes
+_LINK_HEALTH_MAX = 320
+
+_CLOSED_BODY_RE = re.compile(
+    r"no\s+longer\s+accepting\s+applications|"
+    r"this\s+job(?:\s+posting)?\s+is\s+no\s+longer\s+(?:available|open|active)|"
+    r"this\s+(?:position|role|opening)\s+(?:has\s+been\s+filled|is\s+no\s+longer\s+(?:available|open))|"
+    r"job\s+posting\s+(?:has\s+expired|not\s+found|is\s+closed)|"
+    r"posting\s+is\s+(?:closed|no\s+longer\s+available)|"
+    r"sorry,?\s+(?:but\s+)?we\s+couldn'?t\s+find\s+that\s+(?:page|job)|"
+    r"the\s+page\s+you\s+are\s+looking\s+for\s+doesn'?t\s+exist",
+    re.I,
+)
+_LINK_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+
+def _http_probe(url: str, timeout: float = 8.0, accept: str = "*/*", max_bytes: int = 65536) -> tuple[int, str]:
+    """Lightweight built-in urllib probe returning (status_code, body_snippet). Status 0 on network/timeout error."""
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _LINK_UA,
+            "Accept": accept,
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = int(getattr(resp, "status", 200) or 200)
+            body = resp.read(max_bytes).decode("utf-8", errors="ignore")
+            return (code, body)
+    except urllib.error.HTTPError as he:
+        try:
+            body = he.read(min(max_bytes, 16384)).decode("utf-8", errors="ignore")
+        except Exception:
+            body = ""
+        return (int(he.code or 0), body)
+    except Exception:
+        return (0, "")
+
+
+def _check_single_job_link(
+    raw_url: str,
+    ashby_boards_cache: dict[str, set[str] | None],
+    ashby_lock: threading.Lock,
+) -> dict[str, Any]:
+    """
+    Conservative closed-posting detector:
+      - Returns status: 'open' | 'closed' | 'unknown'
+      - Uses official public JSON APIs for Greenhouse, Lever, Ashby, SmartRecruiters, Workday CXS, and LinkedIn guest API
+      - NEVER falsely marks auth-walled/rate-limited (401/403/429/999/timeout) pages as closed!
+    """
+    checked_at = dt.datetime.now(dt.timezone.utc).isoformat()
+    url = str(raw_url or "").strip()
+    if not url or not re.match(r"^https?://", url, re.I):
+        return {"status": "unknown", "reason": "No URL", "checked_at": checked_at}
+
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except Exception:
+        return {"status": "unknown", "reason": "Invalid URL", "checked_at": checked_at}
+
+    host = (parsed.netloc or "").lower()
+    path = parsed.path or ""
+    qs = urllib.parse.parse_qs(parsed.query)
+
+    # 1. Handshake requires SSO login -> never falsely mark closed
+    if "joinhandshake.com" in host:
+        return {"status": "unknown", "reason": "Handshake requires login", "checked_at": checked_at}
+
+    # 2. Greenhouse (official public boards-api or embed endpoint)
+    gh_board_m = re.match(r"^/([^/]+)/jobs/(\d{6,12})\b", path, re.I)
+    if ("greenhouse.io" in host) and gh_board_m and gh_board_m.group(1).lower() != "embed":
+        slug, jid = gh_board_m.group(1), gh_board_m.group(2)
+        code, body = _http_probe(
+            f"https://boards-api.greenhouse.io/v1/boards/{urllib.parse.quote(slug)}/jobs/{jid}",
+            accept="application/json",
+        )
+        if code in (404, 410):
+            return {"status": "closed", "reason": "Greenhouse posting closed (404)", "checked_at": checked_at}
+        if code == 200 and '"id"' in body:
+            return {"status": "open", "reason": "Active on Greenhouse", "checked_at": checked_at}
+        return {"status": "unknown", "reason": f"Greenhouse status {code or 'timeout'}", "checked_at": checked_at}
+
+    gh_jid = (qs.get("gh_jid") or qs.get("token") or [""])[0].strip()
+    if gh_jid and re.fullmatch(r"\d{6,12}", gh_jid) and ("gh_jid" in qs or "greenhouse.io" in host):
+        code, body = _http_probe(f"https://boards.greenhouse.io/embed/job_app?token={gh_jid}", accept="text/html")
+        if code in (404, 410) or (code == 200 and _CLOSED_BODY_RE.search(body)):
+            return {"status": "closed", "reason": "Greenhouse embed posting closed", "checked_at": checked_at}
+        if code == 200 and ("first_name" in body or "application_form" in body or "job-post" in body):
+            return {"status": "open", "reason": "Active on Greenhouse", "checked_at": checked_at}
+        return {"status": "unknown", "reason": "Greenhouse embed check inconclusive", "checked_at": checked_at}
+
+    # 3. Lever (official public postings JSON API)
+    if "lever.co" in host:
+        lev_m = re.match(r"^/([^/]+)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", path, re.I)
+        if lev_m:
+            co, uid = lev_m.group(1), lev_m.group(2)
+            api_host = "api.eu.lever.co" if ".eu.lever.co" in host else "api.lever.co"
+            code, body = _http_probe(
+                f"https://{api_host}/v0/postings/{urllib.parse.quote(co)}/{uid}",
+                accept="application/json",
+            )
+            if code in (404, 410):
+                return {"status": "closed", "reason": "Lever posting closed (404)", "checked_at": checked_at}
+            if code == 200 and '"id"' in body:
+                return {"status": "open", "reason": "Active on Lever", "checked_at": checked_at}
+            return {"status": "unknown", "reason": f"Lever status {code or 'timeout'}", "checked_at": checked_at}
+
+    # 4. Ashby (official public posting-api board JSON, cached per company per batch!)
+    if "ashbyhq.com" in host:
+        ash_m = re.match(r"^/([^/]+)/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", path, re.I)
+        if ash_m:
+            co, uid = ash_m.group(1), ash_m.group(2).lower()
+            co_key = co.lower()
+            with ashby_lock:
+                board_ids = ashby_boards_cache.get(co_key, "__MISS__")
+            if board_ids == "__MISS__":
+                code, body = _http_probe(
+                    f"https://api.ashbyhq.com/posting-api/job-board/{urllib.parse.quote(co)}",
+                    accept="application/json",
+                    max_bytes=524288,
+                )
+                parsed_ids: set[str] | None = None
+                if code == 200 and body:
+                    try:
+                        data = json.loads(body)
+                        if isinstance(data, dict) and isinstance(data.get("jobs"), list):
+                            parsed_ids = set()
+                            for item in data["jobs"]:
+                                if not isinstance(item, dict):
+                                    continue
+                                for field in ("id", "jobUrl", "applyUrl"):
+                                    val = str(item.get(field) or "")
+                                    for found in re.findall(
+                                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                                        val,
+                                        re.I,
+                                    ):
+                                        parsed_ids.add(found.lower())
+                    except Exception:
+                        parsed_ids = None
+                with ashby_lock:
+                    ashby_boards_cache[co_key] = parsed_ids
+                board_ids = parsed_ids
+            if isinstance(board_ids, set):
+                if uid in board_ids:
+                    return {"status": "open", "reason": "Active on Ashby", "checked_at": checked_at}
+                return {"status": "closed", "reason": "Removed from Ashby job board", "checked_at": checked_at}
+
+    # 5. SmartRecruiters (official public postings API or OneClick page)
+    if "smartrecruiters.com" in host:
+        sr_pub = re.match(r"^/([^/]+)/(\d{10,20}|[0-9a-f-]{20,})\b", path, re.I)
+        if sr_pub and sr_pub.group(1).lower() != "oneclick-ui":
+            co, pid = sr_pub.group(1), sr_pub.group(2)
+            code, body = _http_probe(
+                f"https://api.smartrecruiters.com/v1/companies/{urllib.parse.quote(co)}/postings/{urllib.parse.quote(pid)}",
+                accept="application/json",
+            )
+            if code in (404, 410):
+                return {"status": "closed", "reason": "SmartRecruiters posting closed (404)", "checked_at": checked_at}
+            if code == 200:
+                if re.search(r'"status"\s*:\s*"(?:ARCHIVED|CANCELLED|CLOSED|PRIVATE)"', body, re.I):
+                    return {"status": "closed", "reason": "SmartRecruiters posting archived", "checked_at": checked_at}
+                if '"id"' in body:
+                    return {"status": "open", "reason": "Active on SmartRecruiters", "checked_at": checked_at}
+
+    # 6. Workday (public CXS job JSON endpoint -> conservative on 403/429/timeout)
+    if "myworkdayjobs.com" in host or "myworkday.com" in host:
+        tenant = host.split(".")[0]
+        clean_p = re.sub(r"^/[a-z]{2}-[a-z]{2}/", "/", path, flags=re.I)
+        clean_p = re.sub(r"/apply(?:/.*)?$", "", clean_p, flags=re.I).rstrip("/")
+        wd_m = re.match(r"^/([^/]+)/(?:job|details)/(.+)$", clean_p, re.I)
+        if tenant and wd_m:
+            site_slug, job_rest = wd_m.group(1), wd_m.group(2)
+            cxs_url = f"https://{host}/wday/cxs/{urllib.parse.quote(tenant)}/{urllib.parse.quote(site_slug)}/job/{job_rest}"
+            code, body = _http_probe(cxs_url, accept="application/json")
+            if code in (404, 410):
+                return {"status": "closed", "reason": "Workday posting closed (404)", "checked_at": checked_at}
+            if code == 200 and "jobPostingInfo" in body:
+                if re.search(r'"canApply"\s*:\s*false', body, re.I):
+                    return {"status": "closed", "reason": "Workday no longer accepting applications", "checked_at": checked_at}
+                return {"status": "open", "reason": "Active on Workday", "checked_at": checked_at}
+            return {"status": "unknown", "reason": f"Workday check skipped ({code or 'timeout'})", "checked_at": checked_at}
+
+    # 7. LinkedIn (public guest jobPosting endpoint -> conservative on 429/999)
+    if "linkedin.com" in host:
+        li_m = re.search(r"/jobs/view/(?:[^/?#]*-)?(\d{7,12})\b", path)
+        if not li_m:
+            cur_id = (qs.get("currentJobId") or [""])[0].strip()
+            li_id = cur_id if re.fullmatch(r"\d{7,12}", cur_id) else ""
+        else:
+            li_id = li_m.group(1)
+        if li_id:
+            code, body = _http_probe(
+                f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{li_id}",
+                accept="text/html",
+            )
+            if code in (404, 410):
+                return {"status": "closed", "reason": "LinkedIn posting removed (404)", "checked_at": checked_at}
+            if code == 200:
+                if "no longer accepting applications" in body.lower() or "closed-job" in body.lower():
+                    return {"status": "closed", "reason": "LinkedIn: No longer accepting applications", "checked_at": checked_at}
+                if "top-card-layout" in body or "apply-button" in body or "description__text" in body:
+                    return {"status": "open", "reason": "Active on LinkedIn", "checked_at": checked_at}
+            return {"status": "unknown", "reason": f"LinkedIn check skipped ({code or 'rate-limit'})", "checked_at": checked_at}
+
+    # 8. Generic safe HTTP/HTML probe (ONLY flags explicit 404/410 or unmistakable closed copy)
+    code, body = _http_probe(url, timeout=7.0, accept="text/html,application/xhtml+xml")
+    if code in (404, 410):
+        return {"status": "closed", "reason": f"Posting not found ({code})", "checked_at": checked_at}
+    if code == 200:
+        if _CLOSED_BODY_RE.search(body):
+            return {"status": "closed", "reason": "Posting marked closed on page", "checked_at": checked_at}
+        return {"status": "open", "reason": "Page reachable", "checked_at": checked_at}
+    return {"status": "unknown", "reason": f"Site check inconclusive ({code or 'timeout'})", "checked_at": checked_at}
+
+
+def _check_job_links_batch(items: list[dict[str, Any]], force: bool = False) -> dict[str, Any]:
+    """Check up to 60 queued job links concurrently with a 30-min bounded in-memory cache."""
+    clean_items: list[tuple[str, str]] = []
+    for it in (items or [])[:60]:
+        if not isinstance(it, dict):
+            continue
+        row_key = str(it.get("row") or "").strip()
+        u = str(it.get("url") or "").strip()
+        if row_key and u:
+            clean_items.append((row_key, u))
+
+    now_mono = time.monotonic()
+    results: dict[str, dict[str, Any]] = {}
+    to_fetch: list[tuple[str, str]] = []
+
+    with _LINK_HEALTH_LOCK:
+        for row_key, u in clean_items:
+            cached = _LINK_HEALTH_CACHE.get(u)
+            if not force and cached and (now_mono - cached[0]) < _LINK_HEALTH_TTL_SEC:
+                results[row_key] = dict(cached[1])
+            else:
+                to_fetch.append((row_key, u))
+
+    if to_fetch:
+        ashby_boards_cache: dict[str, set[str] | None] = {}
+        ashby_lock = threading.Lock()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            fut_map = {
+                pool.submit(_check_single_job_link, u, ashby_boards_cache, ashby_lock): (row_key, u)
+                for row_key, u in to_fetch
+            }
+            for fut in concurrent.futures.as_completed(fut_map):
+                row_key, u = fut_map[fut]
+                try:
+                    res = fut.result()
+                except Exception:
+                    res = {
+                        "status": "unknown",
+                        "reason": "Check failed",
+                        "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                    }
+                results[row_key] = res
+                with _LINK_HEALTH_LOCK:
+                    if len(_LINK_HEALTH_CACHE) >= _LINK_HEALTH_MAX:
+                        oldest_key = min(_LINK_HEALTH_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                        _LINK_HEALTH_CACHE.pop(oldest_key, None)
+                    _LINK_HEALTH_CACHE[u] = (time.monotonic(), res)
+
+    summary = {"open": 0, "closed": 0, "unknown": 0}
+    for v in results.values():
+        st = v.get("status", "unknown")
+        summary[st] = summary.get(st, 0) + 1
+    return {"ok": True, "results": results, "summary": summary, "checked_count": len(results)}
 
 
 def _restore_sheet_row(row_num: int) -> bool:
@@ -1497,6 +1806,34 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                         if ju and _gh_job_id(ju) == t_gh_id:
                             matched = j
                             break
+            # Ashby (`jobs.ashbyhq.com/<co>/<uuid>/application` or `?ashby_jid=<uuid>`) & Lever (`jobs.lever.co/<co>/<uuid>/apply`) UUID matchers
+            if not matched and target_url and ("ashbyhq.com" in target_url.lower() or "ashby_jid=" in target_url.lower() or "lever.co" in target_url.lower()):
+                _UUID_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I)
+
+                def _ats_uuid(u: str) -> str:
+                    try:
+                        sp = urllib.parse.urlsplit(u)
+                        q = urllib.parse.parse_qs(sp.query)
+                        for qk in ("ashby_jid", "postingId", "jobId"):
+                            vals = q.get(qk) or []
+                            if vals:
+                                um = _UUID_RE.search(vals[0])
+                                if um:
+                                    return um.group(1).lower()
+                        um = _UUID_RE.search(sp.path or "")
+                        if um:
+                            return um.group(1).lower()
+                    except Exception:
+                        pass
+                    return ""
+
+                t_uid = _ats_uuid(target_url)
+                if t_uid:
+                    for j in candidates:
+                        ju = (j.get("url") or "").strip()
+                        if ju and _ats_uuid(ju) == t_uid:
+                            matched = j
+                            break
             # SmartRecruiters OneClick UUID <-> listing URL cross-matcher (by company slug + title tokens)
             if not matched and target_url and "smartrecruiters.com" in target_url.lower():
                 t_parsed = urllib.parse.urlsplit(target_url)
@@ -1828,6 +2165,34 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 return
             res = _toby_smart_fill_gemini(body)
             self._send_json(200 if res.get("ok") else 502, res)
+            return
+
+        if self.path.startswith("/api/toby/check-links"):
+            try:
+                body = self._read_json_body(max_bytes=200_000) or {}
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                return
+            jobs_in = body.get("jobs") if isinstance(body.get("jobs"), list) else []
+            force = bool(body.get("force"))
+            res = _check_job_links_batch(jobs_in, force=force)
+            self._send_json(200, res)
+            return
+
+        if self.path.startswith("/api/toby/skip-batch"):
+            body = self._read_json_body() or {}
+            rows_in = body.get("rows") if isinstance(body.get("rows"), list) else []
+            reason = str(body.get("reason") or "Closed posting").strip()
+            count = _skip_sheet_rows_batch(rows_in, note=f"Auto-skipped ({reason}) on {dt.date.today().isoformat()}")
+            snap = _get_live_sheet_snapshot(force=True)
+            resp_out = dict(snap.get("toby") or {})
+            resp_out.update({
+                "ok": count > 0,
+                "skipped": count,
+                "message": f"Cleared {count} closed posting{'s' if count != 1 else ''} from your queue!" if count else "No rows updated",
+                "snapshot": snap,
+            })
+            self._send_json(200 if count > 0 else 502, resp_out)
             return
 
         if self.path.startswith("/api/toby/skip"):

@@ -65,12 +65,38 @@
   let lastWorkdayStepKey = '';
   const filledWorkdaySteps = new Set();
 
+  try {
+    chrome.storage?.local?.get(['tobyWorkdayAutoStep'], (res) => {
+      if (typeof res?.tobyWorkdayAutoStep === 'boolean') {
+        workdayAutoContinue = res.tobyWorkdayAutoStep;
+      }
+    });
+  } catch {}
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   function isGreenhouseSite() {
     if (/greenhouse\.io$/i.test(window.location.hostname)) return true;
     return Boolean(
-      document.querySelector('form#application-form, div.education--container, div.eeoc__container, #grnhse_app'),
+      document.querySelector('form#application-form input#first_name, div.education--container, div.eeoc__container, #grnhse_app'),
+    );
+  }
+
+  function isAshbySite() {
+    if (/ashbyhq\.com$/i.test(window.location.hostname)) return true;
+    return Boolean(
+      document.querySelector(
+        '#_systemfield_name, #_systemfield_email, #_systemfield_resume, .ashby-application-form-root, .ashby-application-form-field-entry, [class*="ashby-application-form"]',
+      ),
+    );
+  }
+
+  function isLeverSite() {
+    if (/lever\.co$/i.test(window.location.hostname)) return true;
+    return Boolean(
+      document.querySelector(
+        'form#application-form input[name="resume"][data-qa="input-resume"], .application-form input[name="org"], input[name="urls[LinkedIn]"], select[name="eeo[veteran]"]',
+      ),
     );
   }
 
@@ -86,21 +112,75 @@
     );
   }
 
+  function isWorkdayLoading() {
+    if (!isWorkdaySite()) return false;
+    return Array.from(
+      document.querySelectorAll('[data-automation-id="loadingSpinner"], [data-automation-id="spinner"], [aria-busy="true"]'),
+    ).some((el) => isVisible(el));
+  }
+
   function detectWorkdayStep() {
     if (!isWorkdaySite()) return null;
     const isAutofillResumeUrl = /autofillWithResume/i.test(window.location.pathname + window.location.hash);
     const activeEl =
       document.querySelector('[data-automation-id="progressBarActiveStep"]') ||
+      document.querySelector('[data-automation-id="progressBar"] [aria-current="step"]') ||
+      document.querySelector('[data-automation-id="progressBar"] [aria-current="true"]') ||
       document.querySelector('[aria-current="step"]');
+
+    const cleanStepText = (el) => {
+      if (!el) return '';
+      const raw = (el.innerText || el.getAttribute?.('aria-label') || '').replace(/\s+/g, ' ').trim();
+      // Strip leading step index like "1 of 5 My Information" or "2 My Experience"
+      return raw.replace(/^(?:step\s*)?\d+(?:\s*of\s*\d+)?[\s:.-]*/i, '').trim().slice(0, 60);
+    };
+
     const headingEl =
+      document.querySelector('[data-automation-id="applyFlowPage"] h2[data-automation-id="headerTitle"]') ||
       document.querySelector('[data-automation-id="applyFlowPage"] h2') ||
-      document.querySelector('main h2') ||
-      document.querySelector('h2');
-    let title = ((activeEl?.innerText || headingEl?.innerText || '').replace(/\s+/g, ' ').trim()).slice(0, 60);
-    if (!title && isAutofillResumeUrl) title = 'Autofill with Resume';
-    if (!title && document.querySelector('[data-automation-id="file-upload-drop-zone"]')) {
-      title = 'Upload Resume';
+      document.querySelector('[data-automation-id="pageHeaderTitleText"]') ||
+      document.querySelector('main h2');
+
+    let title = cleanStepText(activeEl) || cleanStepText(headingEl);
+
+    // DOM-fingerprint canonical step detection so generic <h2> titles NEVER collide across Workday steps!
+    let domCanonical = '';
+    const nextBtn = document.querySelector('button[data-automation-id="bottom-navigation-next-button"]');
+    const nextBtnTxt = (nextBtn?.innerText || '').trim();
+    if (document.querySelector('[data-automation-id="reviewPage"]') || /^submit$/i.test(nextBtnTxt)) {
+      domCanonical = 'Review';
+    } else if (document.querySelector('[data-automation-id*="selfIdentifiedDisability"], [data-automation-id*="dateSignedOn"]')) {
+      domCanonical = 'Self Identify';
+    } else if (
+      document.querySelector(
+        '[data-automation-id*="veteranStatus"], [data-automation-id*="hispanicOrLatino"], [data-automation-id="agreementCheckbox"]',
+      )
+    ) {
+      domCanonical = 'Voluntary Disclosures';
+    } else if (document.querySelector('[data-automation-id="primaryQuestionnairePage"], [data-automation-id*="questionnaire"]')) {
+      domCanonical = 'Application Questions';
+    } else if (
+      document.querySelector(
+        '[data-automation-id="workExperienceSection"], [data-automation-id="educationSection"], [data-automation-id="resumeSection"]',
+      )
+    ) {
+      domCanonical = 'My Experience';
+    } else if (
+      document.querySelector(
+        '[data-automation-id="addressSection_addressLine1"], [data-automation-id="legalNameSection_firstName"], [data-automation-id="sourceSection"]',
+      )
+    ) {
+      domCanonical = 'My Information';
+    } else if (isAutofillResumeUrl) {
+      domCanonical = 'Autofill with Resume';
+    } else if (document.querySelector('[data-automation-id="file-upload-drop-zone"]')) {
+      domCanonical = 'Upload Resume';
     }
+
+    if (!title || (domCanonical && !new RegExp(domCanonical.split(' ')[0], 'i').test(title))) {
+      title = domCanonical || title;
+    }
+
     const allSteps = Array.from(
       document.querySelectorAll('[data-automation-id="progressBar"] [role="listitem"], [data-automation-id="progressBar"] li'),
     );
@@ -111,13 +191,15 @@
       if (idx >= 0) stepNum = idx + 1;
     }
     if (!title) return null;
+    const isReview = /\breview\b/i.test(title) || domCanonical === 'Review';
     return {
       title,
+      canonical: domCanonical || title,
       stepNum,
       totalSteps,
-      isReview: /\breview\b/i.test(title),
+      isReview,
       isAutofillResume: isAutofillResumeUrl || /autofill\s+with\s+resume/i.test(title),
-      key: `${title.toLowerCase()}::${window.location.pathname}`,
+      key: `${(domCanonical || title).toLowerCase()}::${stepNum}::${window.location.pathname}`,
       label: stepNum && totalSteps ? `Step ${stepNum}/${totalSteps}: ${title}` : title,
     };
   }
@@ -283,7 +365,80 @@
 
     const wdMode = isWorkdaySite();
     const srMode = isSmartRecruitersSite();
+    const ashbyMode = isAshbySite();
+    const leverMode = isLeverSite();
     const wdStep = detectWorkdayStep();
+
+    // Ashby: prioritize `#_systemfield_resume` directly (never put Cover Letter into Resume or Autofill dropzones!)
+    if (ashbyMode && cachedResumeFile) {
+      const sysRes = document.querySelector('input[type="file"]#_systemfield_resume, input[type="file"][name="_systemfield_resume"]');
+      if (sysRes) {
+        if (forceRetry || sysRes.dataset.tobyPdfAttached !== '1') {
+          if (await attachFileToInput(sysRes, cachedResumeFile)) {
+            sysRes.dataset.tobyPdfAttached = '1';
+            attachedRes = true;
+            highlightField(sysRes.closest('.ashby-application-form-field-entry, [class*="_fieldEntry_"]') || sysRes, '#10b981');
+          }
+        } else {
+          attachedRes = true;
+        }
+        // Check if a separate explicit Cover Letter file input exists on this Ashby form
+        if (cachedClFile) {
+          for (const fi of rawInputs) {
+            if (fi === sysRes || fi.closest('[class*="autofill" i]')) continue;
+            const lbl = `${getSectionHeading(fi)} ${getRichLabel(fi)}`.toLowerCase();
+            if (/cover\s*letter/.test(lbl) && (forceRetry || fi.dataset.tobyPdfAttached !== '1')) {
+              if (await attachFileToInput(fi, cachedClFile)) {
+                fi.dataset.tobyPdfAttached = '1';
+                attachedCl = true;
+                highlightField(fi.closest('.ashby-application-form-field-entry, [class*="_fieldEntry_"]') || fi, '#10b981');
+                break;
+              }
+            }
+          }
+        }
+        return { attachedRes, attachedCl };
+      }
+    }
+
+    // Lever: attach Resume to `input[name="resume"]` and wait cleanly for Lever's async resume parser to finish!
+    if (leverMode && cachedResumeFile) {
+      const levRes = document.querySelector('input[type="file"][name="resume"], input[type="file"]#resume-upload-input, input[data-qa="input-resume"]');
+      if (levRes) {
+        if (forceRetry || levRes.dataset.tobyPdfAttached !== '1') {
+          if (await attachFileToInput(levRes, cachedResumeFile)) {
+            levRes.dataset.tobyPdfAttached = '1';
+            attachedRes = true;
+            highlightField(levRes.closest('.application-field, .resume-upload, label') || levRes, '#10b981');
+            // Wait smoothly up to ~2.2s for Lever's async resume parser so our clean profile fill isn't overwritten!
+            for (let w = 0; w < 10; w++) {
+              await sleep(220);
+              const doneEl = document.querySelector('.resume-upload-success, .resume-upload-complete, [data-qa="resume-upload-success"]');
+              if (doneEl && isVisible(doneEl)) {
+                await sleep(250);
+                break;
+              }
+            }
+          }
+        } else {
+          attachedRes = true;
+        }
+        if (cachedClFile) {
+          for (const fi of rawInputs) {
+            if (fi === levRes) continue;
+            const lbl = `${getSectionHeading(fi)} ${getRichLabel(fi)}`.toLowerCase();
+            if (/cover\s*letter/.test(lbl) && (forceRetry || fi.dataset.tobyPdfAttached !== '1')) {
+              if (await attachFileToInput(fi, cachedClFile)) {
+                fi.dataset.tobyPdfAttached = '1';
+                attachedCl = true;
+                break;
+              }
+            }
+          }
+        }
+        return { attachedRes, attachedCl };
+      }
+    }
 
     // SmartRecruiters OneClick UI has TWO Resume dropzones (Easy Apply parser at top + Resume section at bottom)
     // and NO separate Cover Letter file input (Cover Letter goes into "Message to the Hiring Team" textarea!).
@@ -459,7 +614,7 @@
   function getComboboxContainer(cb) {
     return (
       cb?.closest(
-        'spl-autocomplete, spl-select, spl-dropdown, .select__container, .select-shell, .select__control, .select, [class*="select__container"]',
+        'spl-autocomplete, spl-select, spl-dropdown, .select__container, .select-shell, .select__control, .select, [class*="select__container"], [class*="_combobox_"], [class*="_locationInput_"], [class*="_select_"], .ashby-application-form-field-entry',
       ) ||
       cb?.parentElement ||
       null
@@ -476,13 +631,15 @@
   function hasComboboxValue(cb) {
     const container = getComboboxContainer(cb);
     if (!container) return false;
-    const existingVal = container.querySelector('.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"]');
+    const existingVal = container.querySelector(
+      '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"]',
+    );
     if (existingVal && (existingVal.innerText || '').trim()) return true;
     if (container.querySelector('button[aria-label^="Remove "]')) return true;
-    // SmartRecruiters `spl-autocomplete` commits selection directly into `input.value` + mounts a "Clear <Field> value" button!
-    if (cb.closest('spl-autocomplete')) {
+    // SmartRecruiters `spl-autocomplete` & Ashby comboboxes commit selection directly into `input.value`!
+    if (cb.closest('spl-autocomplete') || isAshbySite()) {
       const v = (cb.value || '').trim();
-      const hasClearBtn = Boolean(container.querySelector('button[aria-label^="Clear "]'));
+      const hasClearBtn = Boolean(container.querySelector('button[aria-label^="Clear "], button[aria-label*="Clear" i]'));
       if (v && (hasClearBtn || cb.getAttribute('aria-expanded') === 'false')) return true;
     }
     return false;
@@ -531,14 +688,16 @@
     const lb = getComboboxListbox(cb);
     if (lb) {
       const scoped = Array.from(
-        lb.querySelectorAll('[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item'),
+        lb.querySelectorAll('[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item, [class*="_option_"]'),
       ).filter(filterOpt);
       if (scoped.length > 0) return scoped;
       // Listbox is explicitly mounted for THIS combobox but empty (e.g. still loading or no match) — do NOT bleed another menu's options!
       return [];
     }
     return Array.from(
-      document.querySelectorAll('.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], [role="option"]'),
+      document.querySelectorAll(
+        '.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], [role="option"], [class*="_listbox_"] [class*="_option_"], [class*="_dropdown_"] [class*="_option_"]',
+      ),
     ).filter((o) => {
       if (!filterOpt(o)) return false;
       if (cb?.id) {
@@ -871,28 +1030,46 @@
       }
     });
 
-    // 5. Ashby / custom Yes-No pill button groups
-    document.querySelectorAll('.ashby-application-form-yesno, [role="radiogroup"]').forEach((grp) => {
-      if (!isVisible(grp) || grp.querySelector('input[type=radio]')) return;
-      const btns = Array.from(grp.querySelectorAll('button')).filter((b) => isVisible(b));
-      if (btns.length < 2 || btns.length > 8) return;
-      if (btns.some((b) => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true')) return;
-      const id = `tf_${seq++}`;
-      grp.setAttribute('data-toby-id', id);
-      const wrap = grp.closest('.ashby-application-form-field-entry,.application-question,fieldset,[class*="field"]');
-      const label = (wrap?.querySelector('label,legend,h3,h4')?.innerText || grp.getAttribute('aria-label') || '')
-        .trim()
-        .replace(/\s+/g, ' ')
-        .slice(0, 280);
-      fields.push({
-        id,
-        kind: 'button_group',
-        section: getSectionHeading(grp),
-        label,
-        options: btns.map((b) => (b.innerText || '').trim()).filter(Boolean),
-        required: isFieldRequired(grp, label),
+    // 5. Ashby / custom Yes-No & multi-choice pill button groups
+    const isButtonChoiceSelected = (b) => {
+      if (!b) return false;
+      if (b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true') return true;
+      if (b.getAttribute('data-selected') === 'true' || b.getAttribute('data-active') === 'true') return true;
+      const cls = typeof b.className === 'string' ? b.className : '';
+      return /(?:^|[\s_-])(?:active|selected|checked)(?:$|[\s_-])/i.test(cls);
+    };
+
+    const seenBtnGrps = new Set();
+    document
+      .querySelectorAll('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], [role="radiogroup"]')
+      .forEach((grp) => {
+        if (seenBtnGrps.has(grp) || !isVisible(grp) || grp.querySelector('input[type=radio]')) return;
+        seenBtnGrps.add(grp);
+        const btns = Array.from(grp.querySelectorAll('button')).filter((b) => isVisible(b));
+        if (btns.length < 2 || btns.length > 8) return;
+        if (btns.some(isButtonChoiceSelected)) return;
+        const id = `tf_${seq++}`;
+        grp.setAttribute('data-toby-id', id);
+        const wrap = grp.closest('.ashby-application-form-field-entry, [class*="_fieldEntry_"], .application-question, fieldset, [class*="field"]');
+        const lblEl = wrap
+          ? Array.from(wrap.querySelectorAll('label, legend, h3, h4, [class*="_label_"], [class*="question-label"]')).find(
+              (n) => !grp.contains(n) && (n.innerText || '').trim().length > 0,
+            )
+          : null;
+        const label = (lblEl?.innerText || grp.getAttribute('aria-label') || '')
+          .trim()
+          .replace(/\s+/g, ' ')
+          .slice(0, 280);
+        fields.push({
+          id,
+          kind: 'button_group',
+          section: getSectionHeading(grp),
+          label,
+          hint: getFieldHint(grp),
+          options: btns.map((b) => (b.innerText || '').trim()).filter(Boolean),
+          required: isFieldRequired(grp, label),
+        });
       });
-    });
 
     // 6. Unchecked checkboxes (privacy / acknowledgment / Race & Ethnicity / Disability self-id)
     // Includes Workday custom checkboxes where native <input> has opacity:0 inside a visible checkboxPanel/label!
@@ -1290,6 +1467,103 @@
     inputEl.blur();
     await sleep(100);
     return false;
+  }
+
+  /**
+   * Dedicated Workday Step 1 (My Information), Step 2 (Websites/LinkedIn) & Disclosures Local Filler ($0!):
+   * Handles Workday `data-automation-id` selectors deterministically so Steps 1, 2, 4, and 5 auto-fill in ~1s with 0 AI calls.
+   */
+  async function fillWorkdayStandardFields() {
+    if (!isWorkdaySite()) return 0;
+    let filled = 0;
+
+    const fillWdText = (selector, val) => {
+      const el = document.querySelector(selector);
+      if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) return false;
+      setVal(el, val);
+      el.dispatchEvent(new Event('blur', { bubbles: true }));
+      highlightField(el, '#10b981');
+      filled += 1;
+      return true;
+    };
+
+    // Step 1: My Information
+    fillWdText('input[data-automation-id="legalNameSection_firstName"]', P.first);
+    fillWdText('input[data-automation-id="legalNameSection_lastName"]', P.last);
+    fillWdText('input[data-automation-id="addressSection_addressLine1"]', P.address1);
+    fillWdText('input[data-automation-id="addressSection_addressLine2"]', P.address2);
+    fillWdText('input[data-automation-id="addressSection_city"]', P.city);
+    fillWdText('input[data-automation-id="addressSection_postalCode"]', P.zip);
+    fillWdText('input[data-automation-id="phone-number"]', P.phoneLocal);
+
+    const stateBtn = document.querySelector('button[data-automation-id="addressSection_countryRegion"]');
+    if (stateBtn && !stateBtn.disabled && isVisible(stateBtn)) {
+      const t = (stateBtn.innerText || '').trim();
+      if (!t || /^select(\s+one)?$/i.test(t)) {
+        if (await selectListboxButtonOption(stateBtn, ['North Carolina', 'NC'])) filled += 1;
+      }
+    }
+
+    const phoneTypeBtn = document.querySelector('button[data-automation-id="phone-device-type"]');
+    if (phoneTypeBtn && !phoneTypeBtn.disabled && isVisible(phoneTypeBtn)) {
+      const t = (phoneTypeBtn.innerText || '').trim();
+      if (!t || /^select(\s+one)?$/i.test(t)) {
+        if (await selectListboxButtonOption(phoneTypeBtn, ['Mobile', 'Cell', 'Personal Mobile'])) filled += 1;
+      }
+    }
+
+    // Previous Worker radio -> No
+    const prevWrap = document.querySelector('[data-automation-id="previousWorker"]');
+    if (prevWrap && isVisible(prevWrap)) {
+      const rads = Array.from(prevWrap.querySelectorAll('input[type="radio"]'));
+      if (rads.length > 0 && !rads.some((r) => r.checked)) {
+        const noRad = rads.find((r) => /^no$/i.test((r.closest('label')?.innerText || r.value || '').trim()));
+        if (noRad) {
+          noRad.click();
+          highlightField(noRad.closest('label') || noRad, '#10b981');
+          filled += 1;
+        }
+      }
+    }
+
+    // How Did You Hear About Us? prompt searchBox or listbox
+    const srcScope = document.querySelector('[data-automation-id="sourceSection"], [data-automation-id="sourceDropdown"]');
+    if (srcScope && isVisible(srcScope)) {
+      const hasPicked = Boolean(srcScope.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li'));
+      if (!hasPicked) {
+        const srcPrompt = srcScope.querySelector('input[data-automation-id="searchBox"]');
+        if (srcPrompt && isVisible(srcPrompt)) {
+          if (await selectWorkdayPromptOption(srcPrompt, ['LinkedIn', 'Careers', 'Company Website', 'Job Board', 'Other'])) {
+            filled += 1;
+          }
+        } else {
+          const srcBtn = srcScope.querySelector('button[aria-haspopup="listbox"]');
+          if (srcBtn && isVisible(srcBtn) && /^$|^select/i.test((srcBtn.innerText || '').trim())) {
+            if (await selectListboxButtonOption(srcBtn, ['LinkedIn', 'Careers Page', 'Company Website', 'Job Board', 'Other'])) {
+              filled += 1;
+            }
+          }
+        }
+      }
+    }
+
+    // Step 2: My Experience — LinkedIn & Portfolio website fields
+    fillWdText('input[data-automation-id="linkedinQuestion"], input[data-automation-id*="linkedin" i]', P.linkedin);
+    const webInp = document.querySelector('[data-automation-id="websiteSection"] input[data-automation-id="website"], input[data-automation-id="website"]');
+    if (webInp && !webInp.disabled && isVisible(webInp) && !(webInp.value || '').trim()) {
+      setVal(webInp, P.portfolio);
+      webInp.dispatchEvent(new Event('blur', { bubbles: true }));
+      highlightField(webInp, '#10b981');
+      filled += 1;
+    }
+
+    // Voluntary Disclosures / Terms Agreement Checkbox
+    const agreeChk = document.querySelector('input[type="checkbox"][data-automation-id="agreementCheckbox"]');
+    if (agreeChk && !agreeChk.disabled && !agreeChk.checked) {
+      if (await clickCheckboxReliable(agreeChk)) filled += 1;
+    }
+
+    return filled;
   }
 
   /**
@@ -1927,6 +2201,184 @@
     return filled;
   }
 
+  /**
+   * Dedicated Ashby Application Filler (`jobs.ashbyhq.com/<company>/<uuid>/application`):
+   * - Single Full Name (`#_systemfield_name`), Email (`#_systemfield_email`), Phone (`#_systemfield_phone`)
+   * - Location combobox (`#_systemfield_location` / `input[placeholder*="Start typing"]`) -> "Raleigh, North Carolina, United States"
+   * - Custom LinkedIn / GitHub / Portfolio / Yes-No button groups handled via local-first pass ($0)!
+   */
+  async function fillAshbyApplication() {
+    if (!isAshbySite()) return 0;
+    let filled = 0;
+
+    const fillAshbyText = (selectors, val, overwriteShortName = false) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el || el.disabled || el.readOnly || !isVisible(el)) continue;
+        const cur = (el.value || '').trim();
+        if (cur && !(overwriteShortName && cur.toLowerCase() === P.first.toLowerCase())) continue;
+        setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el, '#10b981');
+        filled += 1;
+        return true;
+      }
+      return false;
+    };
+
+    fillAshbyText(['input#_systemfield_name', 'input[name="_systemfield_name"]'], P.full, true);
+    fillAshbyText(['input#_systemfield_email', 'input[name="_systemfield_email"]'], P.email);
+    const phoneVal = hasCountryCodeDropdown() ? P.phoneLocal : P.phone;
+    fillAshbyText(['input#_systemfield_phone', 'input[name="_systemfield_phone"]', 'input[type="tel"]'], phoneVal);
+
+    // Ashby Location autocomplete (`#_systemfield_location` or location combobox)
+    const locCb =
+      document.querySelector('input#_systemfield_location, input[name="_systemfield_location"]') ||
+      Array.from(document.querySelectorAll('input[role="combobox"], input[placeholder*="Start typing" i]')).find((el) => {
+        if (el.disabled || !isComboboxVisible(el) || hasComboboxValue(el)) return false;
+        const lbl = getRichLabel(el).toLowerCase();
+        return /\blocation\b|\bcity\b/.test(lbl) && !/relocat|office|preferred/.test(lbl);
+      });
+    if (locCb && !locCb.disabled && isComboboxVisible(locCb) && !hasComboboxValue(locCb) && !(locCb.value || '').trim()) {
+      const ok = await selectComboboxOption(
+        locCb,
+        ['Raleigh, North Carolina, United States', 'Raleigh, NC, USA', 'Raleigh, NC', 'Raleigh, North Carolina'],
+        { search: ['Raleigh, North Carolina', 'Raleigh'], isAsync: true, openFirst: false },
+      );
+      if (ok) {
+        filled += 1;
+      } else if ((locCb.getAttribute('role') || '').toLowerCase() !== 'combobox') {
+        setVal(locCb, P.loc);
+        locCb.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(locCb, '#10b981');
+        filled += 1;
+      }
+    }
+
+    return filled;
+  }
+
+  /**
+   * Dedicated Lever Application Filler (`jobs.lever.co/<company>/<uuid>/apply`):
+   * - Single Full Name (`input[name="name"]`), Email, Phone, Current Company (`input[name="org"]`)
+   * - Lever Location autocomplete (`input[name="location"]` -> `.location-dropdown` / `.dropdown-results`)
+   * - URLs (`urls[LinkedIn]`, `urls[GitHub]`, `urls[Portfolio]` / `urls[Website]` / `urls[Other]`)
+   * - Pronouns checkboxes (`He/him`), EEO native selects (`eeo[gender]`, `eeo[race]`, `eeo[veteran]` strictly non-veteran!)
+   * - Required privacy/data consent checkboxes (never optional marketing spam)
+   */
+  async function fillLeverApplication() {
+    if (!isLeverSite()) return 0;
+    let filled = 0;
+
+    const fillLevText = (selectors, val, forceOverwriteIfTruncated = false) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el || el.disabled || el.readOnly || !isVisible(el)) continue;
+        const cur = (el.value || '').trim();
+        const shouldFix = forceOverwriteIfTruncated && cur && cur.split(/\s+/).length < 2;
+        if (cur && !shouldFix) continue;
+        setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el, '#10b981');
+        filled += 1;
+        return true;
+      }
+      return false;
+    };
+
+    fillLevText(['input[name="name"]'], P.full, true);
+    fillLevText(['input[name="email"]'], P.email);
+    fillLevText(['input[name="phone"]'], hasCountryCodeDropdown() ? P.phoneLocal : P.phone);
+    fillLevText(['input[name="org"]'], P.company);
+    fillLevText(['input[name="urls[LinkedIn]"]', 'input[name*="linkedin" i]'], P.linkedin);
+    fillLevText(['input[name="urls[GitHub]"]', 'input[name*="github" i]'], P.github);
+    fillLevText(
+      ['input[name="urls[Portfolio]"]', 'input[name="urls[Website]"]', 'input[name="urls[Other]"]', 'input[name*="portfolio" i]'],
+      P.portfolio,
+    );
+
+    // Lever Location autocomplete (`input[name="location"]` -> `.location-dropdown` / `.dropdown-results`)
+    const levLoc = document.querySelector('input[name="location"]');
+    if (levLoc && !levLoc.disabled && isVisible(levLoc) && !(levLoc.value || '').trim()) {
+      levLoc.focus();
+      setVal(levLoc, 'Raleigh, North Carolina');
+      let pickedLoc = false;
+      for (let i = 0; i < 6; i++) {
+        await sleep(200);
+        const dropOpts = Array.from(
+          document.querySelectorAll('.location-dropdown li, .dropdown-results li, .location-results li, [role="listbox"] [role="option"]'),
+        ).filter((o) => isVisible(o) && /raleigh/i.test(o.innerText || ''));
+        if (dropOpts.length > 0) {
+          const best =
+            dropOpts.find((o) => /north carolina|\bnc\b/i.test(o.innerText || '')) || dropOpts[0];
+          best.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+          best.click();
+          highlightField(levLoc, '#10b981');
+          pickedLoc = true;
+          filled += 1;
+          await sleep(160);
+          break;
+        }
+      }
+      if (!pickedLoc) {
+        setVal(levLoc, P.loc);
+        levLoc.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(levLoc, '#10b981');
+        filled += 1;
+      }
+    }
+
+    // Lever Pronouns checkboxes (`input[type="checkbox"][name="pronouns"]` -> "He/him")
+    const pronounChks = Array.from(document.querySelectorAll('input[type="checkbox"][name="pronouns"]'));
+    if (pronounChks.length > 0 && !pronounChks.some((c) => c.checked)) {
+      const heChk = pronounChks.find((c) => /\bhe\s*\/\s*him\b/i.test(`${c.value} ${getRichLabel(c)}`));
+      if (heChk && (await clickCheckboxReliable(heChk))) filled += 1;
+    }
+
+    // Lever EEO native <select> elements
+    const setLeverSelect = (selSelector, candidates) => {
+      const sel = document.querySelector(selSelector);
+      if (!sel || sel.disabled || !isVisible(sel)) return false;
+      const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
+      const isVet = /veteran/i.test(selSelector);
+      const needsFix = isVet && _isAffirmativeVeteranOption(curTxt);
+      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt) && !needsFix) return false;
+      const chosen = _matchOptionElement(Array.from(sel.options || []), candidates);
+      if (!chosen) return false;
+      sel.value = chosen.value;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      highlightField(sel, '#10b981');
+      filled += 1;
+      return true;
+    };
+
+    setLeverSelect('select[name="eeo[gender]"]', ['Male', 'Man']);
+    setLeverSelect('select[name="eeo[race]"]', ['Asian (Not Hispanic or Latino)', 'South Asian', 'Asian']);
+    setLeverSelect('select[name="eeo[veteran]"]', [
+      'I am not a veteran',
+      'I am not a protected veteran',
+      'Not a veteran',
+      'No, I am not a veteran',
+    ]);
+
+    // Required Lever consent/privacy checkbox (never optional marketing consent)
+    document.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+      if (chk.disabled || chk.checked) return;
+      const nm = (chk.name || '').toLowerCase();
+      if (/marketing|newsletter|talent\s*community/.test(nm)) return;
+      const lbl = getRichLabel(chk);
+      if (isFieldRequired(chk, lbl) && /consent|privacy|acknowledge|agree|policy|certif/i.test(`${nm} ${lbl}`)) {
+        chk.click();
+        if (chk.checked) {
+          highlightField(chk.closest('label') || chk, '#10b981');
+          filled += 1;
+        }
+      }
+    });
+
+    return filled;
+  }
+
   async function selectComboboxOption(cb, targetCandidates, optsOrSearch = {}) {
     let candidates = (Array.isArray(targetCandidates) ? targetCandidates : [targetCandidates])
       .map((s) => String(s || '').trim())
@@ -2212,7 +2664,12 @@
         let val = null;
         if (/first name|\bfname\b|given name/.test(h)) val = P.first;
         else if (/last name|\blname\b|family name|surname/.test(h)) val = P.last;
-        else if (/full name|legal name/.test(h)) val = P.full;
+        else if (
+          /full name|legal name/.test(h) ||
+          (/^name\b|\bname\s*\*/.test(h) && !/first|last|middle|preferred|company|employer|school|university|referr|user|file|document|account/.test(h))
+        ) {
+          val = P.full;
+        }
         else if (/email/.test(h)) val = P.email;
         else if (/phone|mobile/.test(h)) val = hasCountry ? P.phoneLocal : P.phone;
         else if (/linkedin/.test(h)) val = P.linkedin;
@@ -2269,15 +2726,32 @@
       if (/pronoun/.test(h)) {
         return ['He/Him', 'He / Him', 'He/Him/His'];
       }
+      if (/veteran/.test(h)) {
+        return ['No, I am not a veteran or active member', 'I am not a veteran', 'Not a veteran', 'I am not a protected veteran', 'No'];
+      }
+      if (/hispanic|latino/.test(h) && !/\brace\b/.test(h)) {
+        return ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'];
+      }
+      if (/\brace\b|ethnic/.test(h)) {
+        return ['South Asian', 'Asian (Not Hispanic or Latino)', 'Asian (United States of America)', 'Asian'];
+      }
+      if (/\bgender\b|\bsex\b/.test(h) && !/transgender|orientation/.test(h)) {
+        return ['Male', 'Man'];
+      }
+      if (/disab/.test(h)) {
+        return ['No, I do not have a disability', 'I do not have a disability', 'No'];
+      }
       return null;
     };
 
-    // Native <select> screening dropdowns
+    // Native <select> screening + EEO dropdowns
     document.querySelectorAll('select').forEach((sel) => {
       if (sel.disabled || !isVisible(sel)) return;
       const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
-      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt)) return;
-      const cands = _offlineScreeningCandidates(`${getRichLabel(sel)} ${getFieldHint(sel)}`.toLowerCase());
+      const lbl = `${getRichLabel(sel)} ${getFieldHint(sel)}`.toLowerCase();
+      const needsVetRepair = /veteran/.test(lbl) && _isAffirmativeVeteranOption(curTxt);
+      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt) && !needsVetRepair) return;
+      const cands = _offlineScreeningCandidates(lbl);
       if (!cands) return;
       const chosen = _matchOptionElement(Array.from(sel.options || []), cands);
       if (chosen) {
@@ -2287,6 +2761,72 @@
         count += 1;
       }
     });
+
+    // Ashby / custom Yes-No & multi-choice pill button groups ($0 local pass!)
+    const isBtnActive = (b) =>
+      b.getAttribute('aria-pressed') === 'true' ||
+      b.getAttribute('aria-checked') === 'true' ||
+      b.getAttribute('data-selected') === 'true' ||
+      b.getAttribute('data-active') === 'true' ||
+      /(?:^|[\s_-])(?:active|selected|checked)(?:$|[\s_-])/i.test(typeof b.className === 'string' ? b.className : '');
+    const seenBg = new Set();
+    for (const grp of document.querySelectorAll('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], [role="radiogroup"]')) {
+      if (seenBg.has(grp) || !isVisible(grp) || grp.querySelector('input[type=radio]')) continue;
+      seenBg.add(grp);
+      const btns = Array.from(grp.querySelectorAll('button')).filter((b) => isVisible(b) && !b.disabled);
+      if (btns.length < 2 || btns.length > 8 || btns.some(isBtnActive)) continue;
+      const wrap = grp.closest('.ashby-application-form-field-entry, [class*="_fieldEntry_"], .application-question, fieldset, [class*="field"]');
+      const lblEl = wrap
+        ? Array.from(wrap.querySelectorAll('label, legend, h3, h4, [class*="_label_"], [class*="question-label"]')).find(
+            (n) => !grp.contains(n) && (n.innerText || '').trim().length > 0,
+          )
+        : null;
+      const lbl = `${lblEl?.innerText || grp.getAttribute('aria-label') || ''} ${getFieldHint(grp)}`.toLowerCase();
+      const cands = _offlineScreeningCandidates(lbl);
+      if (!cands) continue;
+      const chosenBtn = _matchOptionElement(btns, cands);
+      if (chosenBtn) {
+        chosenBtn.click();
+        highlightField(chosenBtn, '#10b981');
+        count += 1;
+        await sleep(90);
+      }
+    }
+
+    // Native <input type="radio"> screening & EEO groups ($0 local pass for Lever/Ashby/Workday!)
+    const seenRadNames = new Set();
+    for (const rad of document.querySelectorAll('input[type=radio]')) {
+      if (rad.disabled || !rad.name || seenRadNames.has(rad.name)) continue;
+      seenRadNames.add(rad.name);
+      const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(rad.name)}"]`));
+      if (group.some((r) => r.checked)) continue;
+      if (!group.some((r) => isVisible(r) || isVisible(r.closest('label')))) continue;
+      const wrap = rad.closest('fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="_fieldEntry_"], [class*="question"]');
+      const lblEl = wrap
+        ? Array.from(wrap.querySelectorAll('legend, label, h3, h4, [class*="_label_"]')).find(
+            (n) => !n.querySelector('input[type=radio]') && (n.innerText || '').trim().length > 0,
+          )
+        : null;
+      const lbl = `${lblEl?.innerText || getRichLabel(rad)} ${getFieldHint(rad)}`.toLowerCase();
+      const cands = _offlineScreeningCandidates(lbl);
+      if (!cands) continue;
+      const optWraps = group.map((r) => ({
+        rad: r,
+        innerText: (
+          r.closest('label')?.innerText ||
+          (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText) ||
+          r.value ||
+          ''
+        ).trim(),
+      }));
+      const matchedOpt = _matchOptionElement(optWraps, cands);
+      if (matchedOpt?.rad) {
+        matchedOpt.rad.click();
+        highlightField(matchedOpt.rad.closest('label') || matchedOpt.rad, '#10b981');
+        count += 1;
+        await sleep(80);
+      }
+    }
 
     // React-Select / ARIA comboboxes & SmartRecruiters `spl-select` buttons
     const cbs = Array.from(document.querySelectorAll('input[role="combobox"]')).filter(
@@ -2360,7 +2900,7 @@
   function showBanner(text, job, ready = false, missingCount = 0) {
     if (
       window !== window.top &&
-      !document.querySelector('input[type="file"], input[id="first_name"], input[role="combobox"]')
+      !document.querySelector('input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[role="combobox"]')
     ) {
       return;
     }
@@ -2406,8 +2946,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.10 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.10 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.11 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.11 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -2504,6 +3044,9 @@
     });
     bar.querySelector('#toby-wd-auto-btn')?.addEventListener('click', () => {
       workdayAutoContinue = !workdayAutoContinue;
+      try {
+        chrome.storage?.local?.set({ tobyWorkdayAutoStep: workdayAutoContinue });
+      } catch {}
       showBanner(text, job, ready, missingCount);
     });
     bar.querySelector('#toby-missing-btn')?.addEventListener('click', jumpToNextMissing);
@@ -2615,14 +3158,28 @@
       const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(false);
       if (attachedRes) await sleep(800);
       const ghFilled = await fillGreenhouseStandardAndEducation();
+      const ashbyFilled = await fillAshbyApplication();
+      const leverFilled = await fillLeverApplication();
       const srFilled = await fillSmartRecruitersStep1();
+      const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
       // Local-First Pass: fill all high-confidence text & standard screening dropdowns BEFORE calling Gemini ($0!)
       const localPreFilled = await runOfflineFallbackFill({ includeEssays: false, includeSalary: false });
       const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let res = await runAiPassOnce(currentJob || job);
-      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + localPreFilled + (res.count || 0);
+      let total =
+        (attachedRes ? 1 : 0) +
+        (attachedCl ? 1 : 0) +
+        ghFilled +
+        ashbyFilled +
+        leverFilled +
+        srFilled +
+        wdStdFilled +
+        wdEduFilled +
+        wdSelfIdFilled +
+        localPreFilled +
+        (res.count || 0);
 
       if (!res.ok) {
         // Cloud AI unavailable (e.g. HTTP 402 credits depleted or cold start) -> also fill essays & salary locally!
@@ -2672,7 +3229,9 @@
 
   async function runTobyFill(force = false) {
     const hasFormInputs =
-      document.querySelectorAll('input[type="file"], input[id="first_name"], input[role="combobox"], spl-input, spl-dropzone, form').length > 0;
+      document.querySelectorAll(
+        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[role="combobox"], spl-input, spl-dropzone, .ashby-application-form-root, form',
+      ).length > 0;
     if (!hasFormInputs && !force) return;
     if (runInFlight) return;
     runInFlight = true;
@@ -2682,12 +3241,12 @@
 
       // Click "Application" tab on Ashby if landing on Overview
       const appTab = Array.from(document.querySelectorAll('[role="tab"], button, a')).find((el) =>
-        /^application$|^apply for this job$/i.test((el.innerText || '').trim()),
+        /^application$|^apply for this job$/i.test((el.innerText || '').trim()) || /\/application\/?$/i.test(el.getAttribute?.('href') || ''),
       );
-      if (appTab && !document.querySelector('input[type="file"]')) {
+      if (appTab && !document.querySelector('input[type="file"], input#_systemfield_name')) {
         try {
           appTab.click();
-          await sleep(900);
+          await sleep(950);
         } catch {}
       }
 
@@ -2710,17 +3269,31 @@
       // Let Workday / Greenhouse / Ashby auto-parse resume before AI inspects remaining fields
       if (attachedRes) await sleep(initStep?.isAutofillResume ? 1100 : 850);
 
-      // 2. Local-First Pass (Greenhouse + SmartRecruiters + Workday Education + Voluntary Self-ID + Standard Screening)
+      // 2. Local-First Pass (Greenhouse + Ashby + Lever + SmartRecruiters + Workday Education + Voluntary Self-ID + Standard Screening)
       //    -> Only calls Gemini Flash-Lite if custom/essay/unmatched fields actually remain!
       showBanner('⚡ Toby is filling standard fields locally first...', job, false);
       const ghFilled = await fillGreenhouseStandardAndEducation();
+      const ashbyFilled = await fillAshbyApplication();
+      const leverFilled = await fillLeverApplication();
       const srFilled = await fillSmartRecruitersStep1();
+      const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
       const localPreFilled = await runOfflineFallbackFill({ includeEssays: false, includeSalary: false });
       const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let aiRes = await runAiPassOnce(job);
-      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + localPreFilled + (aiRes.count || 0);
+      let filled =
+        (attachedRes ? 1 : 0) +
+        (attachedCl ? 1 : 0) +
+        ghFilled +
+        ashbyFilled +
+        leverFilled +
+        srFilled +
+        wdStdFilled +
+        wdEduFilled +
+        wdSelfIdFilled +
+        localPreFilled +
+        (aiRes.count || 0);
 
       if (!aiRes.ok) {
         const fallbackFilled = await runOfflineFallbackFill({ includeEssays: true, includeSalary: true });
@@ -2768,20 +3341,38 @@
   });
 
   // Multi-Page Workday Auto-Continue Watcher: detects when you click "Save and Continue"
-  // and automatically attaches PDFs + fills the next step (pausing safely on the final Review page!)
+  // (waiting cleanly past Workday loading spinners!) and automatically attaches PDFs + fills the next step
+  // (pausing safely on the final Review / Submit step — NEVER auto-clicks Submit!)
   function startWorkdayStepWatcher() {
     if (workdayWatcherStarted || !isWorkdaySite()) return;
     workdayWatcherStarted = true;
     let debounceTimer = null;
 
-    const inspectStepChange = () => {
-      if (!workdayAutoContinue || runInFlight) return;
+    const scheduleCheck = (delayMs = 900, retryCount = 0) => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => inspectStepChange(retryCount), delayMs);
+    };
+
+    const inspectStepChange = (retryCount = 0) => {
+      if (!workdayAutoContinue) return;
+      if (runInFlight) {
+        if (retryCount < 8) scheduleCheck(850, retryCount + 1);
+        return;
+      }
+      if (isWorkdayLoading()) {
+        if (retryCount < 10) scheduleCheck(750, retryCount + 1);
+        return;
+      }
+
       const step = detectWorkdayStep();
-      if (!step || step.key === lastWorkdayStepKey) return;
-      lastWorkdayStepKey = step.key;
-      if (filledWorkdaySteps.has(step.key)) return;
+      if (!step) return;
+      if (filledWorkdaySteps.has(step.key)) {
+        lastWorkdayStepKey = step.key;
+        return;
+      }
 
       if (step.isReview) {
+        lastWorkdayStepKey = step.key;
         filledWorkdaySteps.add(step.key);
         showBanner('🎉 Final Workday Review step! Double-check your answers, click Submit, then tap ✅ Mark Applied.', currentJob, true, 0);
         return;
@@ -2789,8 +3380,15 @@
 
       const unfilled = collectUnfilledFields();
       const fileInputs = document.querySelectorAll('input[type="file"], [data-automation-id="file-upload-drop-zone"]');
-      if (unfilled.length === 0 && fileInputs.length === 0) return;
+      if (unfilled.length === 0 && fileInputs.length === 0) {
+        // Step heading changed but inputs haven't mounted yet — retry without marking step done!
+        if (step.key !== lastWorkdayStepKey && retryCount < 6) {
+          scheduleCheck(750, retryCount + 1);
+        }
+        return;
+      }
 
+      lastWorkdayStepKey = step.key;
       filledWorkdaySteps.add(step.key);
       (async () => {
         showBanner(`⚡ Detected ${step.label} — loading PDFs & auto-filling this step...`, currentJob, false);
@@ -2813,8 +3411,7 @@
     };
 
     const obs = new MutationObserver(() => {
-      clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(inspectStepChange, 950);
+      scheduleCheck(900, 0);
     });
     if (document.body) {
       obs.observe(document.body, { childList: true, subtree: true });
@@ -2823,16 +3420,52 @@
     document.addEventListener(
       'click',
       (ev) => {
-        const btn = ev.target?.closest?.('button, [role="button"]');
+        const btn = ev.target?.closest?.('button, [role="button"], a');
         if (!btn) return;
         const label = `${btn.innerText || ''} ${btn.getAttribute('data-automation-id') || ''}`;
-        if (/save\s+and\s+continue|bottom-navigation-next-button|^next$/i.test(label.trim())) {
-          clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(inspectStepChange, 1400);
+        if (/save\s+and\s+continue|bottom-navigation-next-button|apply\s+manually|autofill\s+with\s+resume|^next$/i.test(label.trim())) {
+          scheduleCheck(1300, 0);
         }
       },
       true,
     );
+    window.addEventListener('popstate', () => scheduleCheck(1000, 0));
+    window.addEventListener('hashchange', () => scheduleCheck(1000, 0));
+  }
+
+  // Ashby SPA Tab Watcher: if you read the Overview tab first and click "Application", auto-fill immediately!
+  let ashbyWatcherStarted = false;
+  let ashbyFormFilled = false;
+  function startAshbyTabWatcher() {
+    if (ashbyWatcherStarted || !isAshbySite()) return;
+    ashbyWatcherStarted = true;
+    let ashbyTimer = null;
+
+    const checkAshbyForm = () => {
+      if (ashbyFormFilled || runInFlight) return;
+      const hasAshbyForm = Boolean(document.querySelector('input#_systemfield_name, input#_systemfield_resume, .ashby-application-form-root'));
+      if (!hasAshbyForm) return;
+      const unfilled = collectUnfilledFields();
+      const resInp = document.querySelector('input#_systemfield_resume');
+      if (unfilled.length === 0 && (!resInp || resInp.dataset.tobyPdfAttached === '1')) {
+        ashbyFormFilled = true;
+        return;
+      }
+      ashbyFormFilled = true;
+      runTobyFill(true);
+    };
+
+    const obs = new MutationObserver(() => {
+      clearTimeout(ashbyTimer);
+      ashbyTimer = setTimeout(checkAshbyForm, 850);
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+    window.addEventListener('popstate', () => {
+      clearTimeout(ashbyTimer);
+      ashbyTimer = setTimeout(checkAshbyForm, 850);
+    });
   }
 
   // Multi-Step SmartRecruiters OneClick Watcher: once you click "Next" (and pass any bot check),
@@ -2883,5 +3516,6 @@
     runTobyFill(false);
     startWorkdayStepWatcher();
     startSmartRecruitersStepWatcher();
+    startAshbyTabWatcher();
   }, 1200);
 })();

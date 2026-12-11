@@ -80,7 +80,28 @@ function sameGreenhouseJob(urlA, urlB) {
 }
 
 function isGreenhouseEmbedUrl(rawUrl) {
-  return /greenhouse\.io\/embed\/job_app/i.test(String(rawUrl || ''));
+  return /greenhouse\.io\/embed\/job_app|ashbyhq\.com\/.*embed/i.test(String(rawUrl || ''));
+}
+
+function extractAtsUuid(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (!/ashbyhq\.com$|lever\.co$/i.test(u.hostname) && !u.searchParams.has('ashby_jid')) return '';
+    const qUid = u.searchParams.get('ashby_jid') || u.searchParams.get('postingId') || '';
+    const re = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+    const mq = qUid.match(re);
+    if (mq) return mq[1].toLowerCase();
+    const mp = u.pathname.match(re);
+    return mp ? mp[1].toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function sameAshbyOrLeverJob(urlA, urlB) {
+  const idA = extractAtsUuid(urlA);
+  const idB = extractAtsUuid(urlB);
+  return Boolean(idA && idB && idA === idB);
 }
 
 function sameSmartRecruitersCompany(urlA, urlB) {
@@ -224,6 +245,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           job.url.includes(pageUrl.split('?')[0]) ||
           sameGreenhouseJob(pageUrl, job.url) ||
           sameGreenhouseJob(frameUrl, job.url) ||
+          sameAshbyOrLeverJob(pageUrl, job.url) ||
+          sameAshbyOrLeverJob(frameUrl, job.url) ||
           sameSmartRecruitersCompany(pageUrl, job.url) ||
           sameWorkdayJobOrHost(pageUrl, job.url) ||
           redirectedFromJobBoard);

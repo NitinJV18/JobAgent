@@ -939,6 +939,14 @@ let tobyCategory = 'faith'; // 'faith' | 'nc' | 'other'
 let tobySearch = '';
 let tobySort = 'newest'; // 'newest' | 'fit' | 'ats'
 let tobyAtsFilter = 'all'; // 'all' | 'greenhouse' | 'workday' | 'linkedin' | 'handshake' | 'ashby' | 'lever' | 'smartrecruiters' | 'other'
+let tobyHideClosed = false;
+let tobyLinkCheckInFlight = false;
+let tobyLinkCheckLastAt = 0;
+let tobyLinkHealth = {};
+try {
+  const savedHealth = JSON.parse(sessionStorage.getItem('toby_link_health_v1') || '{}');
+  if (savedHealth && typeof savedHealth === 'object') tobyLinkHealth = savedHealth;
+} catch {}
 let lastDrawerRenderSig = '';
 
 function detectAtsPlatform(rawUrl) {
@@ -1275,6 +1283,105 @@ function restoreTobyJob(rowNum, company) {
   mutateTobyRow('/api/toby/restore', { row: Number(rowNum), company }, `↩️ Restored ${company} to your To Apply queue!`, 'to_apply');
 }
 
+async function checkTobyQueueLinks({ force = false, silent = false } = {}) {
+  const queue = (toby.queue_preview || []).filter((j) => j?.row && j?.url);
+  if (!queue.length) {
+    if (!silent) showToast('✨ Your To Apply queue is empty — nothing to check!', 3000);
+    return;
+  }
+  if (tobyLinkCheckInFlight) return;
+  tobyLinkCheckInFlight = true;
+  if (selectedDrawer === 'toby') renderDrawer({ force: true });
+
+  let resp = null;
+  const payload = {
+    jobs: queue.slice(0, 60).map((j) => ({ row: Number(j.row), url: j.url })),
+    force: Boolean(force),
+  };
+  for (const base of getCloudApiBases()) {
+    try {
+      const r = await fetchWithTimeout(
+        `${base}/api/toby/check-links`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        },
+        35000,
+      );
+      if (r.ok) {
+        resp = await r.json();
+        if (resp?.ok) break;
+      }
+    } catch {}
+  }
+
+  tobyLinkCheckInFlight = false;
+  if (resp?.ok && resp.results) {
+    tobyLinkCheckLastAt = Date.now();
+    tobyLinkHealth = { ...tobyLinkHealth, ...resp.results };
+    try {
+      sessionStorage.setItem('toby_link_health_v1', JSON.stringify(tobyLinkHealth));
+    } catch {}
+    const s = resp.summary || {};
+    const closedCnt = Number(s.closed || 0);
+    if (!silent) {
+      showToast(
+        closedCnt > 0
+          ? `🚫 Found ${closedCnt} closed posting${closedCnt === 1 ? '' : 's'} (${s.open || 0} open, ${s.unknown || 0} login-gated).`
+          : `✅ Checked ${resp.checked_count || 0} links — no closed postings found!`,
+        5200,
+      );
+      playSoftChime(closedCnt > 0 ? 440 : 659.25);
+    } else if (closedCnt > 0) {
+      showToast(`🚫 Heads up: ${closedCnt} queued job${closedCnt === 1 ? ' has' : 's have'} closed — click 🧹 Skip All Closed to clean your queue!`, 5500);
+    }
+  } else if (!silent) {
+    showToast('⚠️ Could not check job links right now — Render may be waking up. Try again in 20s.', 4500);
+  }
+  if (selectedDrawer === 'toby') renderDrawer({ force: true });
+}
+
+async function skipClosedTobyJobs() {
+  const closedRows = (toby.queue_preview || [])
+    .filter((j) => tobyLinkHealth[String(j.row)]?.status === 'closed')
+    .map((j) => Number(j.row))
+    .filter((r) => r >= 2);
+  if (!closedRows.length) {
+    showToast('✨ No closed postings left to clear!', 3000);
+    return;
+  }
+  showToast(`🧹 Clearing ${closedRows.length} closed posting${closedRows.length === 1 ? '' : 's'} from your Live Sheet...`, 4000);
+  for (const base of getCloudApiBases()) {
+    try {
+      const r = await fetchWithTimeout(
+        `${base}/api/toby/skip-batch`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rows: closedRows, reason: 'Posting closed' }),
+        },
+        20000,
+      );
+      if (r.ok) {
+        const data = await r.json();
+        closedRows.forEach((row) => {
+          delete tobyLinkHealth[String(row)];
+        });
+        try {
+          sessionStorage.setItem('toby_link_health_v1', JSON.stringify(tobyLinkHealth));
+        } catch {}
+        if (data?.snapshot) applyLiveSheetSnapshot(data.snapshot);
+        showToast(`✅ ${data.message || `Skipped ${closedRows.length} closed postings!`}`, 4800);
+        playSoftChime(659.25);
+        if (selectedDrawer === 'toby') renderDrawer({ force: true });
+        return;
+      }
+    } catch {}
+  }
+  showToast('⚠️ Could not batch-skip closed jobs — please retry in a moment.', 4200);
+}
+
 function setTobyRowStatus(rowNum, company, newStatus) {
   const low = String(newStatus || '').toLowerCase();
   const bucket = low === 'skipped' ? 'skipped' : low === 'to apply' ? 'to_apply' : 'applied';
@@ -1487,8 +1594,8 @@ function _computeDrawerRenderSig() {
         : tobyTab === 'skipped'
           ? toby.skipped_jobs || []
           : toby.queue_preview || [];
-    const itemsSig = arr.map((j) => `${j.row}:${j.status}:${j.bucket}`).join(',');
-    return `toby|${loftLiveSynced}|${extActive}|${tobyTab}|${tobyCategory}|${tobySort}|${tobyAtsFilter}|${tobySearch}|${toby.metrics?.queue_count}|${toby.metrics?.submitted_total}|${toby.metrics?.skipped_count}|${itemsSig}`;
+    const itemsSig = arr.map((j) => `${j.row}:${j.status}:${j.bucket}:${tobyLinkHealth[String(j.row)]?.status || ''}`).join(',');
+    return `toby|${loftLiveSynced}|${extActive}|${tobyTab}|${tobyCategory}|${tobySort}|${tobyAtsFilter}|${tobySearch}|${tobyHideClosed}|${tobyLinkCheckInFlight}|${toby.metrics?.queue_count}|${toby.metrics?.submitted_total}|${toby.metrics?.skipped_count}|${itemsSig}`;
   }
   if (selectedDrawer === 'lauren') {
     const arr = laurenTab === 'all' ? lauren.all_jobs || [] : lauren.recent_jobs || [];
@@ -1771,12 +1878,34 @@ function renderDrawer(opts = {}) {
       ? atsFiltered.filter((j) => `${j.company} ${j.title} ${j.location} ${j.track} ${detectAtsPlatform(j.url).label}`.toLowerCase().includes(q))
       : [...atsFiltered];
 
+    const isJobClosed = (j) => tobyTab === 'to_apply' && tobyLinkHealth[String(j.row)]?.status === 'closed';
+    const totalClosedInQueue = (toby.queue_preview || []).filter((j) => tobyLinkHealth[String(j.row)]?.status === 'closed').length;
+    const catClosedCount = catList.filter((j) => tobyLinkHealth[String(j.row)]?.status === 'closed').length;
+
+    if (tobyTab === 'to_apply' && tobyHideClosed) {
+      list = list.filter((j) => !isJobClosed(j));
+    }
+
     if (tobySort === 'fit') {
-      list.sort((a, b) => (b.is_christian_org ? 1 : 0) - (a.is_christian_org ? 1 : 0) || (parseFloat(b.match_score) || 0) - (parseFloat(a.match_score) || 0));
+      list.sort(
+        (a, b) =>
+          (isJobClosed(a) ? 1 : 0) - (isJobClosed(b) ? 1 : 0) ||
+          (b.is_christian_org ? 1 : 0) - (a.is_christian_org ? 1 : 0) ||
+          (parseFloat(b.match_score) || 0) - (parseFloat(a.match_score) || 0),
+      );
     } else if (tobySort === 'newest') {
-      list.sort((a, b) => String(b.date_found || '').localeCompare(String(a.date_found || '')) || (Number(b.row) - Number(a.row)));
+      list.sort(
+        (a, b) =>
+          (isJobClosed(a) ? 1 : 0) - (isJobClosed(b) ? 1 : 0) ||
+          String(b.date_found || '').localeCompare(String(a.date_found || '')) ||
+          Number(b.row) - Number(a.row),
+      );
     } else if (tobySort === 'ats') {
-      list.sort((a, b) => (Number(b.ats_match_pct) || 0) - (Number(a.ats_match_pct) || 0));
+      list.sort(
+        (a, b) =>
+          (isJobClosed(a) ? 1 : 0) - (isJobClosed(b) ? 1 : 0) ||
+          (Number(b.ats_match_pct) || 0) - (Number(a.ats_match_pct) || 0),
+      );
     }
 
     const activeCatLabel =
@@ -1787,7 +1916,12 @@ function renderDrawer(opts = {}) {
         : tobyCategory === 'nc'
           ? '🧠 AI-Fill Top NC Match'
           : '🧠 AI-Fill Top Role Now';
-    const topTargetJob = list[0] || (toby.queue_preview || [])[0] || null;
+    const topTargetJob =
+      list.find((j) => !isJobClosed(j)) ||
+      (toby.queue_preview || []).find((j) => tobyLinkHealth[String(j.row)]?.status !== 'closed') ||
+      list[0] ||
+      (toby.queue_preview || [])[0] ||
+      null;
 
     let emptyStateHtml = `<div class="future-box">No ${esc(activeCatLabel)} roles in "${esc(tobyTab.replace('_', ' '))}" right now.`;
     if (tobyCategory === 'faith' && ncJobs.length > 0) {
@@ -1828,15 +1962,17 @@ function renderDrawer(opts = {}) {
             }
             const hasPdfs = Boolean(job.resume_url || job.cover_letter_url);
             const atsPlat = detectAtsPlatform(job.url);
+            const linkHealth = isToApply ? tobyLinkHealth[String(job.row)] || null : null;
+            const isClosedCard = linkHealth?.status === 'closed';
             const ncsuLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} North Carolina State University`)}`;
             const recLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} Recruiter OR Hiring Manager`)}`;
             const statusOpts = ['Applied', 'Assessment', 'Interview', 'Offer', 'Rejected', 'Withdrawn', 'To Apply']
               .map((s) => `<option value="${s}" ${rawStatus.toLowerCase() === s.toLowerCase() ? 'selected' : ''}>${s}</option>`)
               .join('');
             return `${dividerHtml}
-              <div class="job-item${isRejected ? ' is-rejected' : ''}">
+              <div class="job-item${isRejected ? ' is-rejected' : ''}${isClosedCard ? ' is-closed' : ''}">
                 <div class="job-top">
-                  <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}</span>
+                  <span class="job-company">${esc(job.company)}${job.is_christian_org ? '<span class="faith-badge">✝️ Faith</span>' : ''}${job.nc_local ? '<span class="nc-badge">📍 NC</span>' : ''}${isClosedCard ? `<span class="closed-pill" title="${esc(linkHealth.reason || 'Posting closed')}">🚫 Closed</span>` : ''}</span>
                   <span class="job-badge ${stretchCls}">${esc(job.match_score)}/10 • ${esc(formatAtsBadge(job.ats_match_pct, job.tier))}</span>
                 </div>
                 <div class="job-title">${esc(job.title)}</div>
@@ -1844,6 +1980,7 @@ function renderDrawer(opts = {}) {
                   <span class="ats-pill ${esc(atsPlat.cls)}">${atsPlat.icon} ${esc(atsPlat.label)}</span>
                   ${job.date_found ? `<span>📅 ${esc(job.date_found)}</span>` : ''}
                   ${job.location ? `<span>• ${esc(String(job.location).slice(0, 38))}</span>` : ''}
+                  ${isClosedCard && linkHealth?.reason ? `<span class="closed-reason">• ${esc(linkHealth.reason)}</span>` : ''}
                 </div>
                 ${
                   job.h1b_note || job.last_email
@@ -1942,9 +2079,10 @@ function renderDrawer(opts = {}) {
           </div>
         </div>
 
-        <div class="action-links">
-          <a class="action-link sheet" href="${esc(sheetUrl)}" target="_blank" rel="noreferrer">📊 Open Live Sheet</a>
-          <button id="switch-to-lauren-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">✨ Lauren's Batches</button>
+        <div class="action-links cols-3">
+          <a class="action-link sheet" href="${esc(sheetUrl)}" target="_blank" rel="noreferrer">📊 Sheet</a>
+          <button id="toby-check-links-btn" class="action-link check-links" style="border:none;cursor:pointer;font:inherit;" ${tobyLinkCheckInFlight ? 'disabled' : ''} title="Check queued links for closed or expired postings">${tobyLinkCheckInFlight ? '⏳ Checking...' : totalClosedInQueue > 0 ? `🚫 ${totalClosedInQueue} Closed` : '🔍 Check Closed'}</button>
+          <button id="switch-to-lauren-btn" class="action-link drive" style="border:none;cursor:pointer;font:inherit;">✨ Lauren</button>
         </div>
 
         <div class="drawer-tabs">
@@ -1978,6 +2116,18 @@ function renderDrawer(opts = {}) {
             <option value="ats" ${tobySort === 'ats' ? 'selected' : ''}>ATS %</option>
           </select>
         </div>
+
+        ${
+          tobyTab === 'to_apply' && totalClosedInQueue > 0
+            ? `<div class="closed-banner">
+                 <div class="closed-banner-text">🚫 <strong>${totalClosedInQueue}</strong> closed posting${totalClosedInQueue === 1 ? '' : 's'} detected${catClosedCount !== totalClosedInQueue ? ` (${catClosedCount} in ${esc(activeCatLabel)})` : ''}</div>
+                 <div class="closed-banner-actions">
+                   <button id="toby-toggle-closed-btn" class="mini-link">${tobyHideClosed ? '👁 Show' : '🙈 Hide'}</button>
+                   <button id="toby-skip-closed-btn" class="mini-link skip">🧹 Skip All Closed (${totalClosedInQueue})</button>
+                 </div>
+               </div>`
+            : ''
+        }
 
         <div class="job-list">${queueHtml || emptyStateHtml}</div>
       </div>
@@ -2102,6 +2252,30 @@ function renderDrawer(opts = {}) {
     renderDrawer();
     playSoftChime(587.33);
   });
+  document.getElementById('toby-check-links-btn')?.addEventListener('click', () => {
+    checkTobyQueueLinks({ force: true, silent: false });
+  });
+  document.getElementById('toby-toggle-closed-btn')?.addEventListener('click', () => {
+    tobyHideClosed = !tobyHideClosed;
+    renderDrawer({ force: true });
+  });
+  document.getElementById('toby-skip-closed-btn')?.addEventListener('click', () => {
+    skipClosedTobyJobs();
+  });
+
+  // Non-blocking background closed-link check once per 15 min when Toby's To Apply queue is open & synced
+  if (
+    selectedDrawer === 'toby' &&
+    loftLiveSynced &&
+    !tobyLinkCheckInFlight &&
+    Date.now() - tobyLinkCheckLastAt > 15 * 60 * 1000 &&
+    (toby.queue_preview || []).length > 0
+  ) {
+    tobyLinkCheckLastAt = Date.now();
+    setTimeout(() => {
+      checkTobyQueueLinks({ force: false, silent: true });
+    }, 450);
+  }
   drawer.querySelectorAll('[data-lauren-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       laurenTab = btn.dataset.laurenTab;

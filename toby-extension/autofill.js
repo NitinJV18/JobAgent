@@ -1378,7 +1378,8 @@
         const idLow = (cb.id || '').toLowerCase();
         const lbl = getRichLabel(cb).toLowerCase();
         const inDemo = Boolean(cb.closest('.eeoc__container, #demographic-section, .demographic--container, [class*="eeoc"], [class*="demographic"]'));
-        const isRace = idLow === 'race' || /racial|ethnic|\brace\b/.test(lbl);
+        const isHispanic = idLow === 'hispanic_ethnicity' || (/hispanic|latino/.test(lbl) && !/\brace\b|\bracial\b/.test(lbl));
+        const isRace = !isHispanic && (idLow === 'race' || /racial|ethnic|\brace\b/.test(lbl));
 
         if (onlyRace) {
           if (!isRace) continue;
@@ -1413,7 +1414,7 @@
           ) {
             filled += 1;
           }
-        } else if (idLow === 'hispanic_ethnicity' || /hispanic|latino/.test(lbl)) {
+        } else if (isHispanic) {
           if (await selectComboboxOption(cb, ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'], { openFirst: true })) {
             filled += 1;
           }
@@ -2003,8 +2004,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7.3 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7.4 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">

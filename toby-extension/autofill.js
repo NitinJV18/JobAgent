@@ -122,6 +122,17 @@
     };
   }
 
+  function getBestPageTitleForMatch() {
+    const wdTitle = (
+      document.querySelector('[data-automation-id="jobPostingHeader"], [data-automation-id="applyFlowPage"] h1, [data-automation-id="applyFlowPage"] h2, p[data-test="topbar-job-title"], h1')
+        ?.innerText || ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    const docTitle = (document.title || '').trim();
+    return [wdTitle, docTitle].filter(Boolean).join(' | ').slice(0, 220);
+  }
+
   let jobFetchPromise = null;
   async function ensureJobAndPdfsLoaded(forceRefresh = false) {
     if (!forceRefresh && currentJob && cachedResumeFile && (!currentJob.cover_letter_url || cachedClText)) {
@@ -132,12 +143,24 @@
       try {
         const resp = await new Promise((resolve) => {
           chrome.runtime.sendMessage(
-            { type: 'TOBY_GET_JOB_AND_PDFS', pageUrl: window.location.href, pageTitle: document.title || '' },
+            { type: 'TOBY_GET_JOB_AND_PDFS', pageUrl: window.location.href, pageTitle: getBestPageTitleForMatch() },
             (r) => resolve(r || {}),
           );
         });
-        const job = resp?.job || currentJob || null;
-        if (job) currentJob = job;
+        const prevRow = currentJob?.row || null;
+        const job = resp?.job || null;
+        currentJob = job;
+
+        // CRITICAL: If no matching job was found for THIS page (or the job switched to a different row),
+        // IMMEDIATELY clear any previously cached PDFs so a wrong company's resume can NEVER be uploaded!
+        if (!job || (prevRow && job.row !== prevRow)) {
+          cachedResumeFile = null;
+          cachedClFile = null;
+          cachedClText = '';
+        }
+        if (!job) {
+          return { job: null, resumeFile: null, clFile: null, clText: '' };
+        }
 
         const cleanComp = String(job?.company || 'Application')
           .split('/')[0]
@@ -166,9 +189,9 @@
         const resumeFileName = resp?.resumeName || `Nitin_Vedanand_${roleStem}_Resume.pdf`;
         const clFileName = resp?.coverLetterName || `Nitin_Vedanand_${roleStem}_CoverLetter.pdf`;
 
-        if (resp?.resumeB64) cachedResumeFile = base64ToPdfFile(resp.resumeB64, resumeFileName);
-        if (resp?.coverLetterB64) cachedClFile = base64ToPdfFile(resp.coverLetterB64, clFileName);
-        if (resp?.coverLetterText) cachedClText = String(resp.coverLetterText).trim();
+        cachedResumeFile = resp?.resumeB64 ? base64ToPdfFile(resp.resumeB64, resumeFileName) : null;
+        cachedClFile = resp?.coverLetterB64 ? base64ToPdfFile(resp.coverLetterB64, clFileName) : null;
+        cachedClText = resp?.coverLetterText ? String(resp.coverLetterText).trim() : '';
         return { job: currentJob, resumeFile: cachedResumeFile, clFile: cachedClFile, clText: cachedClText };
       } finally {
         jobFetchPromise = null;
@@ -2279,8 +2302,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.9 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.9 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.9.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.9.1 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -2586,10 +2609,12 @@
       const missCount = findMissingRequiredNodes().length;
       const pdfSummary =
         attachedRes && attachedCl
-          ? 'Resume + Cover Letter attached'
+          ? `${cachedResumeFile?.name || 'Resume'} + CL attached`
           : attachedRes
-            ? 'Resume PDF attached'
-            : 'PDFs ready in Loft';
+            ? `${cachedResumeFile?.name || 'Resume PDF'} attached`
+            : job?.row
+              ? 'PDFs ready in Loft'
+              : 'No tailored PDF yet — click ✨ Tailor This Page';
       const missText = missCount > 0 ? ` • ${missCount} required need review` : ' • Ready to review & Submit!';
       showBanner(`✅ Toby AI filled ${filled} fields (${pdfSummary})${missText}`, job, true, missCount);
     } finally {

@@ -100,6 +100,14 @@ function sameSmartRecruitersCompany(urlA, urlB) {
   }
 }
 
+function extractWorkdayReqId(pathname) {
+  const clean = String(pathname || '')
+    .replace(/\/apply(?:\/.*)?$/i, '')
+    .replace(/\/$/, '');
+  const m = clean.match(/[_/]((?:jr|req|r)?[-_]?\d{4,12}(?:-\d+)?)(?:\/|$)/i);
+  return m ? m[1].toLowerCase() : '';
+}
+
 function sameWorkdayJobOrHost(urlA, urlB) {
   try {
     const a = new URL(urlA);
@@ -111,16 +119,41 @@ function sameWorkdayJobOrHost(urlA, urlB) {
         .toLowerCase()
         .replace(/^\/[a-z]{2}-[a-z]{2}\//, '/')
         .replace(/\/apply(?:\/.*)?$/, '')
-        .replace(/\/details\//, '/job/');
+        .replace(/\/details\//, '/job/')
+        .replace(/\/$/, '');
     const pa = normPath(a.pathname);
     const pb = normPath(b.pathname);
-    if (pa === pb || pa.includes(pb) || pb.includes(pa)) return true;
-    // Also match when Workday redirects through /login or /userHome on the SAME company tenant
-    if (/\/(?:login|userhome|apply)\b/i.test(a.pathname)) return true;
+    if (pa && pb && (pa === pb || pa.includes(pb) || pb.includes(pa))) return true;
+    const reqA = extractWorkdayReqId(a.pathname);
+    const reqB = extractWorkdayReqId(b.pathname);
+    if (reqA && reqB) return reqA === reqB;
+    // ONLY allow tenant-wide fallback on bare /login or /userHome redirects that carry NO specific /job/ or /details/ slug!
+    const hasSpecificJobSlug = /\/(?:job|details)\//i.test(a.pathname);
+    if (!hasSpecificJobSlug && /\/(?:login|userhome)\b/i.test(a.pathname)) return true;
     return false;
   } catch {
     return false;
   }
+}
+
+function companyMatchesPage(companyName, pageUrl, pageTitle = '') {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const coClean = norm(
+    String(companyName || '')
+      .split('/')[0]
+      .replace(/\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|technologies|international|foundation|group|solutions|services)\b/gi, ' '),
+  );
+  if (coClean.length < 3) return false;
+  try {
+    const u = new URL(pageUrl);
+    const hostClean = norm(u.hostname.replace(/\.(?:wd\d+\.)?(?:myworkdayjobs|myworkday|greenhouse|ashbyhq|lever|smartrecruiters)\.(?:com|io|co)$/i, ''));
+    const pathClean = norm(u.pathname);
+    const titleClean = norm(pageTitle);
+    if (hostClean.length >= 3 && (hostClean.includes(coClean) || coClean.includes(hostClean))) return true;
+    if (pathClean.includes(coClean)) return true;
+    if (titleClean.includes(coClean)) return true;
+  } catch {}
+  return false;
 }
 
 function broadcastSheetUpdateToLoft(payload) {
@@ -173,18 +206,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       let job = stored.activeJob || null;
 
       const isFresh = job && Date.now() - (job.savedAt || 0) < 90 * 60 * 1000;
-      const isJustTailored = job && job.justTailored && Date.now() - (job.savedAt || 0) < 20 * 60 * 1000;
+      const sameTailoredTab = Boolean(
+        job?.justTailored &&
+          Date.now() - (job.savedAt || 0) < 20 * 60 * 1000 &&
+          ((sender?.tab?.id && job.tailoredTabId === sender.tab.id) || companyMatchesPage(job.company, pageUrl, pageTitle)),
+      );
+      const redirectedFromJobBoard = Boolean(
+        isFresh &&
+          job?.url &&
+          /linkedin\.com|joinhandshake\.com/i.test(job.url) &&
+          companyMatchesPage(job.company, pageUrl, pageTitle),
+      );
       const urlMatches =
         isFresh &&
-        job.url &&
+        job?.url &&
         (pageUrl.includes(job.url.split('?')[0]) ||
           job.url.includes(pageUrl.split('?')[0]) ||
           sameGreenhouseJob(pageUrl, job.url) ||
           sameGreenhouseJob(frameUrl, job.url) ||
           sameSmartRecruitersCompany(pageUrl, job.url) ||
-          sameWorkdayJobOrHost(pageUrl, job.url));
+          sameWorkdayJobOrHost(pageUrl, job.url) ||
+          redirectedFromJobBoard);
 
-      if (!urlMatches && !isJustTailored) {
+      if (!urlMatches && !sameTailoredTab) {
         let matched = await matchJobByUrl(pageUrl, pageTitle);
         if (!matched && frameUrl && frameUrl !== pageUrl) {
           matched = await matchJobByUrl(frameUrl, pageTitle);
@@ -192,7 +236,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (matched) {
           job = { ...matched, savedAt: Date.now() };
           await chrome.storage.local.set({ activeJob: job });
-        } else if (!isFresh) {
+        } else {
+          // NEVER reuse an unrelated company's activeJob! Refusing to attach a wrong resume is strictly safer.
           job = null;
         }
       }
@@ -345,6 +390,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             ...data.job,
             savedAt: Date.now(),
             justTailored: true,
+            tailoredTabId: sender?.tab?.id || msg.tabId || null,
             cachedResumeB64: data.resume_b64 || null,
             cachedResumeName: data.resume_name || '',
             cachedClB64: data.cover_letter_b64 || null,

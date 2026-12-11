@@ -206,7 +206,7 @@ tailorBtn.addEventListener('click', async () => {
     });
 
     const resp = await new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: 'TOBY_TAILOR_THIS_PAGE', scraped }, resolve);
+      chrome.runtime.sendMessage({ type: 'TOBY_TAILOR_THIS_PAGE', scraped, tabId: tab.id }, resolve);
     });
 
     if (!resp?.ok || !resp.job) {

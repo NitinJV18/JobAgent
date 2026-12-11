@@ -1502,17 +1502,30 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                         if ov > best_ov:
                             best_ov = ov
                             matched = j
-            # Workday SPA / locale-stripped / /apply/autofillWithResume fallback matcher
+            # Workday SPA / locale-stripped / Req-ID / cross-source (LinkedIn->Workday) matcher
             if not matched and target_url and "myworkday" in target_url.lower():
                 t_parsed = urllib.parse.urlsplit(target_url)
                 t_host = (t_parsed.netloc or "").lower()
+                t_tenant = re.sub(r"[^a-z0-9]", "", t_host.split(".")[0])
                 t_path = re.sub(r"^/[a-z]{2}-[a-z]{2}/", "/", (t_parsed.path or "").lower())
-                t_path = re.sub(r"/apply(?:/.*)?$", "", t_path).replace("/details/", "/job/")
-                t_req = re.search(r"[_/]((?:jr|req|r)?[-_]?\d{4,10})(?:/|$)", t_path, re.I)
+                t_path = re.sub(r"/apply(?:/.*)?$", "", t_path).replace("/details/", "/job/").rstrip("/")
+                t_req = re.search(r"[_/]((?:jr|req|r)?[-_]?\d{4,12}(?:-\d+)?)(?:/|$)", t_path, re.I)
                 t_req_id = t_req.group(1).lower() if t_req else ""
                 same_host_jobs = []
+                same_company_jobs = []
                 for j in candidates:
                     ju = (j.get("url") or "").strip()
+                    jc = re.sub(
+                        r"[^a-z0-9]",
+                        "",
+                        re.sub(
+                            r"\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|technologies|international|foundation|group|solutions|services)\b",
+                            " ",
+                            (j.get("company") or "").lower(),
+                        ),
+                    )
+                    if t_tenant and len(t_tenant) >= 3 and jc and len(jc) >= 3 and (t_tenant in jc or jc in t_tenant):
+                        same_company_jobs.append(j)
                     if not ju:
                         continue
                     jp = urllib.parse.urlsplit(ju)
@@ -1520,19 +1533,37 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                         continue
                     same_host_jobs.append(j)
                     j_path = re.sub(r"^/[a-z]{2}-[a-z]{2}/", "/", (jp.path or "").lower())
-                    j_path = re.sub(r"/apply(?:/.*)?$", "", j_path).replace("/details/", "/job/")
+                    j_path = re.sub(r"/apply(?:/.*)?$", "", j_path).replace("/details/", "/job/").rstrip("/")
                     if t_path and j_path and (t_path == j_path or t_path in j_path or j_path in t_path):
                         matched = j
                         break
-                    if t_req_id and t_req_id in j_path:
+                    j_req = re.search(r"[_/]((?:jr|req|r)?[-_]?\d{4,12}(?:-\d+)?)(?:/|$)", j_path, re.I)
+                    j_req_id = j_req.group(1).lower() if j_req else ""
+                    if t_req_id and j_req_id and t_req_id == j_req_id:
                         matched = j
                         break
-                if not matched and same_host_jobs:
-                    if len(same_host_jobs) == 1:
-                        matched = same_host_jobs[0]
-                    elif target_title:
+                # Only fall back within same host / same company when Req-ID does NOT conflict!
+                pool = same_host_jobs or same_company_jobs
+                if not matched and pool:
+                    non_conflicting = []
+                    for j in pool:
+                        jp_req = re.search(r"[_/]((?:jr|req|r)?[-_]?\d{4,12}(?:-\d+)?)(?:/|$)", (j.get("url") or "").lower(), re.I)
+                        j_rid = jp_req.group(1).lower() if jp_req else ""
+                        if t_req_id and j_rid and t_req_id != j_rid:
+                            continue
+                        non_conflicting.append(j)
+                    if len(non_conflicting) == 1 and (same_host_jobs or not t_req_id or target_title):
+                        # For cross-source (LinkedIn->Workday), verify title overlap when target_title is available
+                        cand = non_conflicting[0]
+                        if same_host_jobs or not target_title:
+                            matched = cand
+                        else:
+                            toks = [w for w in re.findall(r"[a-z0-9]+", (cand.get("title") or "").lower()) if len(w) >= 3]
+                            if any(w in target_title for w in toks):
+                                matched = cand
+                    elif non_conflicting and target_title:
                         best_overlap = 0
-                        for j in same_host_jobs:
+                        for j in non_conflicting:
                             toks = [w for w in re.findall(r"[a-z0-9]+", (j.get("title") or "").lower()) if len(w) >= 3]
                             ov = sum(1 for w in toks if w in target_title)
                             if ov > best_overlap:

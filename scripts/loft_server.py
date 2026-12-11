@@ -580,27 +580,37 @@ def _set_sheet_row_status(row_num: int, raw_status: str) -> tuple[bool, str]:
 # ---------------------------------------------------------------------------
 # Toby AI-First Multimodal Smart Fill (Direct Interactions REST — 0 MB SDK RAM)
 # ---------------------------------------------------------------------------
-_CANDIDATE_CONTEXT_CACHE: str | None = None
+_CANDIDATE_CONTEXT_FULL_CACHE: str | None = None
+_CANDIDATE_CONTEXT_LEAN_CACHE: str | None = None
 
 
-def _get_candidate_ai_context() -> str:
-    global _CANDIDATE_CONTEXT_CACHE
-    if _CANDIDATE_CONTEXT_CACHE is not None:
-        return _CANDIDATE_CONTEXT_CACHE
+def _get_candidate_ai_context(lean: bool = False) -> str:
+    """Return lean profile-only context (~3 KB, 72% fewer tokens) for simple form pages, or full context for essay/textarea pages."""
+    global _CANDIDATE_CONTEXT_FULL_CACHE, _CANDIDATE_CONTEXT_LEAN_CACHE
+    if lean:
+        if _CANDIDATE_CONTEXT_LEAN_CACHE is not None:
+            return _CANDIDATE_CONTEXT_LEAN_CACHE
+        prof = ROOT_DIR / "toby" / "profile.yaml"
+        _CANDIDATE_CONTEXT_LEAN_CACHE = ("PROFILE:\n" + prof.read_text(encoding="utf-8")) if prof.exists() else ""
+        return _CANDIDATE_CONTEXT_LEAN_CACHE
+
+    if _CANDIDATE_CONTEXT_FULL_CACHE is not None:
+        return _CANDIDATE_CONTEXT_FULL_CACHE
     parts: list[str] = []
     prof = ROOT_DIR / "toby" / "profile.yaml"
     if prof.exists():
         parts.append("PROFILE:\n" + prof.read_text(encoding="utf-8"))
     resume = ROOT_DIR / "profile" / "base_resume.md"
     if resume.exists():
-        parts.append("RESUME FACTS (strictly factual, never invent anything outside this):\n" + resume.read_text(encoding="utf-8")[:4800])
+        parts.append("RESUME FACTS (strictly factual, never invent anything outside this):\n" + resume.read_text(encoding="utf-8")[:4400])
     port = ROOT_DIR / "profile" / "portfolio_summary.md"
     if port.exists():
-        # Include Nitin's authentic bio, leadership/faith community, and concise project highlights (~3.2 KB)
-        port_txt = port.read_text(encoding="utf-8")
-        parts.append("PORTFOLIO & AUTHENTIC BACKGROUND (use selectively when relevant to a specific question):\n" + port_txt[:3400])
-    _CANDIDATE_CONTEXT_CACHE = "\n\n".join(parts)
-    return _CANDIDATE_CONTEXT_CACHE
+        # Strip verbose Problem essays so full context stays crisp and cache-friendly (~2.8 KB)
+        raw_p = port.read_text(encoding="utf-8")
+        compact_lines = [ln for ln in raw_p.splitlines() if not ln.strip().startswith("**Problem:**")]
+        parts.append("PORTFOLIO & AUTHENTIC BACKGROUND (use selectively when relevant):\n" + "\n".join(compact_lines)[:2800])
+    _CANDIDATE_CONTEXT_FULL_CACHE = "\n\n".join(parts)
+    return _CANDIDATE_CONTEXT_FULL_CACHE
 
 
 def _humanize_prose_value(val: str) -> str:
@@ -885,10 +895,16 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     page_context = str(payload.get("page_context") or "").strip()[:2000]
     has_country_dropdown = bool(payload.get("has_country_dropdown"))
 
-    # Load Lauren's tailored Cover Letter text for THIS exact job so Toby can answer
-    # "Why <Company>?", "Why this role?", "Additional info", and essay textareas cleanly!
-    cover_letter_text = str(payload.get("cover_letter_text") or "").strip()[:3200]
-    if not cover_letter_text:
+    # Detect whether this page actually needs full Resume + Portfolio + Cover Letter prose (only when essay/free-text boxes exist!)
+    has_essay_fields = any(
+        f.get("kind") == "textarea"
+        or (f.get("kind") in ("text", "search") and len(str(f.get("label") or "")) > 48)
+        for f in fields
+    )
+
+    # Load Lauren's tailored Cover Letter text ONLY when essay/textarea fields exist (saves ~1,000 tokens on simple pages!)
+    cover_letter_text = str(payload.get("cover_letter_text") or "").strip()[:3200] if has_essay_fields else ""
+    if has_essay_fields and not cover_letter_text:
         cl_url = str(job.get("cover_letter_url") or job.get("cover_letter_drive_url") or "").strip()
         if cl_url:
             _, cover_letter_text = _get_cover_letter_text_for_url(cl_url)
@@ -942,7 +958,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "    - USE THE TAILORED COVER LETTER FOR 'WHY <COMPANY>?' / ESSAY QUESTIONS (CRITICAL): Whenever a TAILORED COVER LETTER FOR THIS ROLE is provided and a textarea or text field asks 'Why <Company>?', 'Why do you want to work here?', 'Why this role?', 'What excites you about this opportunity?', 'Cover Letter', 'Additional Information', or 'Tell us about yourself', ALWAYS fill it directly by adapting the tailored Cover Letter's company-specific insights, motivation, and real project connections to answer the exact question! Strip any salutation ('Hi team,', 'Dear Hiring Team,') and sign-off ('Cheers, Nitin') so it reads like a natural essay answer.\n"
         "    - RESPECT WORD COUNT HINTS & MATCH FIELD SIZE: Read each field's 'hint' and 'label'! If a field specifies a target length (e.g. '200-400 words' on 'Why Anthropic?'), write cleanly inside that target range (230 to 300 genuine words across 2 to 3 crisp paragraphs). If no word count is given: single-line text boxes = 2 to 14 words; textareas = 3 to 4 crisp sentences (65 to 120 words).\n"
         "12. Return 'needs_user' ONLY for fields that genuinely cannot be answered from Candidate Context or the Tailored Cover Letter (e.g. specific employee referral name, custom file upload, CAPTCHA). NEVER put 'Why <Company>?', 'Why this role?', 'Cover letter', motivation essays, or salary fields in 'needs_user' — ALWAYS fill them!\n\n"
-        f"{_get_candidate_ai_context()}\n\n"
+        f"{_get_candidate_ai_context(lean=not has_essay_fields)}\n\n"
         "Return ONLY valid JSON matching this exact schema (no prose outside JSON):\n"
         '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional search query", "fallbacks": ["optional ordered fallback options"]}], "needs_user": ["tf_9"]}'
     )
@@ -963,7 +979,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n"
         f"PHONE HINT: {country_hint}\n"
         + (f"TAILORED COVER LETTER FOR THIS ROLE (adapt for 'Why <Company>?' & essay textareas — strip salutation/sign-off):\n{cover_letter_text}\n\n" if cover_letter_text else "")
-        + (f"PAGE JOB CONTEXT:\n{page_context}\n\n" if page_context else "")
+        + (f"PAGE JOB CONTEXT:\n{page_context}\n\n" if (has_essay_fields and page_context) else "")
         + f"VISIBLE FORM FIELDS JSON:\n{json.dumps(fields[:60], ensure_ascii=False)}"
     )
 

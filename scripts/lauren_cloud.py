@@ -159,14 +159,94 @@ def _extract_json_block(text: str) -> Any:
     raise ValueError(f"Could not parse JSON from model output: {raw[:300]}")
 
 
-def _load_profile_context() -> dict[str, str]:
+def _parse_portfolio_projects(raw_md: str) -> list[dict[str, str]]:
+    """Parse the 11 portfolio case studies from profile/portfolio_summary.md."""
+    if not raw_md:
+        return []
+    marker = "## Portfolio Case Studies"
+    body = raw_md.split(marker, 1)[1] if marker in raw_md else raw_md
+    blocks = re.split(r"(?m)^###\s+", body)
+    projects: list[dict[str, str]] = []
+    for blk in blocks[1:]:
+        lines = [ln.strip() for ln in blk.strip().splitlines() if ln.strip()]
+        if not lines:
+            continue
+        title = lines[0]
+        url = ""
+        meta = ""
+        subtitle = ""
+        summary_lines: list[str] = []
+        full_blob = blk.lower()
+        for ln in lines[1:]:
+            if ln.startswith("**Portfolio Direct URL:**"):
+                url = ln.split(":**", 1)[1].strip()
+            elif ln.startswith("*Category:"):
+                meta = ln.strip("*").strip()
+            elif ln.startswith("**Subtitle:**"):
+                subtitle = ln.split(":**", 1)[1].strip()
+            elif ln.startswith("**Problem:**") or ln.startswith("**URL:**"):
+                continue
+            else:
+                summary_lines.append(ln)
+        summary = " ".join(summary_lines).strip()
+        projects.append({
+            "title": title,
+            "url": url,
+            "meta": meta,
+            "subtitle": subtitle,
+            "summary": summary,
+            "search_blob": full_blob,
+        })
+    return projects
+
+
+def _build_compact_portfolio_catalog(raw_md: str) -> str:
+    """Compact ~4.5 KB catalog of all 11 projects (strips verbose Problem essays, keeps URL/role/impact metrics) for 90% implicit caching."""
+    projects = _parse_portfolio_projects(raw_md)
+    if not projects:
+        return raw_md[:5200]
+    out: list[str] = []
+    for p in projects:
+        out.append(
+            f"- {p['title']} ({p['url']}) | {p['meta']}\n"
+            f"  {p['subtitle']}. {p['summary']}"
+        )
+    return "\n".join(out)
+
+
+def _rank_top_projects_for_jd(projects: list[dict[str, str]], role_title: str, jd_text: str, top_k: int = 5) -> list[str]:
+    """Zero-cost local keyword ranker picking the top-5 portfolio case studies most relevant to a specific JD."""
+    if not projects:
+        return []
+    stop = {
+        "the", "and", "for", "with", "that", "this", "from", "have", "will", "your", "our", "are",
+        "you", "team", "work", "role", "experience", "ability", "strong", "skills", "years", "using",
+    }
+    jd_words = set(
+        w for w in re.findall(r"[a-z0-9]{3,}", f"{role_title} {role_title} {jd_text}".lower())
+        if w not in stop
+    )
+    scored: list[tuple[int, int, str]] = []
+    for idx, p in enumerate(projects):
+        p_words = set(w for w in re.findall(r"[a-z0-9]{3,}", p["search_blob"]) if w not in stop)
+        overlap = len(jd_words & p_words)
+        title_bonus = sum(3 for w in re.findall(r"[a-z0-9]{3,}", p["title"].lower()) if w in jd_words)
+        scored.append((overlap + title_bonus, -idx, p["title"]))
+    scored.sort(reverse=True)
+    return [t for _, _, t in scored[:top_k]]
+
+
+def _load_profile_context() -> dict[str, Any]:
     def _read(rel: str) -> str:
         p = ROOT_DIR / rel
         return p.read_text(encoding="utf-8", errors="ignore") if p.exists() else ""
 
+    raw_port = _read("profile/portfolio_summary.md")
     return {
         "base_resume": _read("profile/base_resume.md"),
-        "portfolio_summary": _read("profile/portfolio_summary.md"),
+        "portfolio_summary": raw_port,
+        "portfolio_compact": _build_compact_portfolio_catalog(raw_port),
+        "portfolio_projects": _parse_portfolio_projects(raw_port),
         "preferences": _read("profile/preferences.yaml"),
         "project_urls": _read("profile/project_urls.json"),
     }
@@ -319,6 +399,120 @@ Jobs to evaluate:
     return deduped[:effective_cap]
 
 
+COMPANY_RESEARCH_TTL_DAYS = int(os.environ.get("COMPANY_RESEARCH_TTL_DAYS", "14"))
+COMPANY_RESEARCH_CACHE_FILE = OUTPUT_DIR / "company_research_cache.json"
+
+
+def _company_cache_key(company: str) -> str:
+    raw = str(company or "").lower().split("/")[0].strip()
+    raw = re.sub(r"[\s,]+(?:inc|llc|ltd|corp|corporation|plc)\.?\s*$", "", raw)
+    return re.sub(r"[^a-z0-9]+", "", raw).strip()
+
+
+def _load_company_research_cache() -> tuple[dict[str, dict[str, str]], str | None]:
+    """Load 14-day company research cache from GitHub `pdfs` branch (fallback local disk). Returns (cache_dict, github_sha)."""
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    repo = os.environ.get("GITHUB_REPO", "NitinJV18/JobAgent").strip()
+    branch = os.environ.get("GITHUB_PDF_BRANCH", "pdfs").strip() or "pdfs"
+    if token:
+        api_url = f"https://api.github.com/repos/{repo}/contents/company_research_cache.json?ref={urllib.parse.quote(branch)}"
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Lauren-JobAgent-Cloud",
+        }
+        try:
+            req = urllib.request.Request(api_url, headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=15) as r:
+                meta = json.loads(r.read().decode("utf-8"))
+            sha = meta.get("sha")
+            raw_b64 = (meta.get("content") or "").replace("\n", "")
+            data = json.loads(base64.b64decode(raw_b64).decode("utf-8")) if raw_b64 else {}
+            if isinstance(data, dict):
+                return (data, sha)
+        except Exception:
+            pass
+    if COMPANY_RESEARCH_CACHE_FILE.exists():
+        try:
+            data = json.loads(COMPANY_RESEARCH_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return (data, None)
+        except Exception:
+            pass
+    return ({}, None)
+
+
+def _save_company_research_cache(cache: dict[str, dict[str, str]], existing_sha: str | None = None) -> None:
+    """Persist pruned 14-day company research cache to local disk + GitHub `pdfs` branch (never triggers Render builds)."""
+    today = dt.date.today()
+    pruned: dict[str, dict[str, str]] = {}
+    for k, v in (cache or {}).items():
+        if not isinstance(v, dict) or not v.get("summary"):
+            continue
+        try:
+            age = (today - dt.date.fromisoformat(str(v.get("updated_at") or "")[:10])).days
+            if age <= COMPANY_RESEARCH_TTL_DAYS * 2:
+                pruned[k] = v
+        except Exception:
+            pruned[k] = v
+    serialized = json.dumps(pruned, indent=2, ensure_ascii=False)
+    try:
+        COMPANY_RESEARCH_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        COMPANY_RESEARCH_CACHE_FILE.write_text(serialized, encoding="utf-8")
+    except Exception:
+        pass
+
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if not token:
+        return
+    repo = os.environ.get("GITHUB_REPO", "NitinJV18/JobAgent").strip()
+    branch = os.environ.get("GITHUB_PDF_BRANCH", "pdfs").strip() or "pdfs"
+    api_url = f"https://api.github.com/repos/{repo}/contents/company_research_cache.json"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Lauren-JobAgent-Cloud",
+        "Content-Type": "application/json",
+    }
+    sha = existing_sha
+    if not sha:
+        try:
+            req = urllib.request.Request(f"{api_url}?ref={urllib.parse.quote(branch)}", headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=12) as r:
+                sha = json.loads(r.read().decode("utf-8")).get("sha")
+        except Exception:
+            sha = None
+    payload: dict[str, Any] = {
+        "message": f"Update 14d company research cache ({len(pruned)} companies)",
+        "content": base64.b64encode(serialized.encode("utf-8")).decode("ascii"),
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+    try:
+        put_req = urllib.request.Request(api_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="PUT")
+        with urllib.request.urlopen(put_req, timeout=18) as r:
+            r.read()
+    except Exception:
+        pass
+
+
+def _get_cached_company_research(cache: dict[str, dict[str, str]], company: str) -> str:
+    key = _company_cache_key(company)
+    entry = cache.get(key) if key else None
+    if not isinstance(entry, dict) or not entry.get("summary"):
+        return ""
+    try:
+        age = (dt.date.today() - dt.date.fromisoformat(str(entry.get("updated_at") or "")[:10])).days
+        if age <= COMPANY_RESEARCH_TTL_DAYS:
+            return str(entry["summary"])
+    except Exception:
+        pass
+    return ""
+
+
 def _research_company(client, company: str, roles: list[str]) -> str:
     prompt = (
         f"Research {company}'s most interesting recent 2025-2026 product launches, strategic moves, "
@@ -436,7 +630,7 @@ def _tailor_one_job(
         '- BAD (wordy/AI): "Between Flexport Atlas expanding multimodal disruption tracking and your AI customs auditing tools pushing entry error rates down to 0.2 percent, Flexport is turning global trade into a software advantage. At Amdocs, I aligned cross-functional stakeholders around OKRs and JIRA sprints to lift velocity by 25 percent..."\n'
         '- GOOD (human/clear): "I have been following what your team is building at Flexport, especially how you are taking the headache out of customs paperwork with simpler software. I am finishing my Master of Engineering Management at NC State right now, and this role caught my attention because I love untangling messy operations and making them easier for teams to run. Before grad school, I spent two years at Amdocs working closely with engineers and business leads. When our sprints started slipping, I reorganized how we assigned work so tasks matched each developer\'s strengths, which lifted our delivery speed by 25 percent and took a lot of stress off the team. I also built a logistics project in grad school focused on spotting shipping delays early before they snowball for customers. I would love to bring that practical mindset to your team and help keep things moving smoothly. Thanks for taking a look at my application, and I hope we get a chance to chat soon."\n\n'
         f"NITIN'S BASE RESUME:\n{ctx['base_resume']}\n\n"
-        f"NITIN'S PORTFOLIO CASE STUDIES (pick the 3 most relevant for each role):\n{ctx['portfolio_summary'][:9000]}\n\n"
+        f"NITIN'S PORTFOLIO CASE STUDIES (pick the 3 most relevant for each role):\n{ctx.get('portfolio_compact') or ctx['portfolio_summary'][:5200]}\n\n"
         f"UNIQUE PROJECT URLS (use exact matching URL for each project):\n{ctx['project_urls']}\n\n"
         "OUTPUT SCHEMA (Return ONLY valid JSON — do NOT include education, certifications, or leadership; those are injected automatically):\n"
         '{\n'
@@ -479,12 +673,15 @@ def _tailor_one_job(
         else ""
     )
     dm_note = "Include a 2-sentence plain, friendly zero-dash LinkedIn outreach DM." if include_dm else 'Set "linkedin_dm" to "".'
+    top5_projects = _rank_top_projects_for_jd(ctx.get("portfolio_projects") or [], job.get("title", ""), jd_text, top_k=5)
+    top5_hint = f"- Pre-Ranked Top 5 Relevant Projects (pick your best 3 from these): {', '.join(top5_projects)}\n" if top5_projects else ""
     prompt = (
         f"Tailor a 1-page ATS-optimized resume JSON and a short, genuinely human ZERO-DASH cover letter JSON for:\n"
         f"- Company: {job['company']}\n"
         f"- Role: {job['title']}\n"
         f"- Location: {job['location']}\n"
         f"- Track: {job['track']}\n"
+        f"{top5_hint}"
         f"- LinkedIn DM: {dm_note}{faith_note}\n"
         f"- Job Description & Requirements:\n{jd_text}\n"
         f"{ats_block}"
@@ -1211,33 +1408,53 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
             emit_lauren_state("idle", "Checked today's listings — nothing strong enough to send over yet.", progress=1.0)
             return {"ok": True, "jobs_count": 0, "message": "No strong matches found."}
 
-        # 2. Live Company Research via Gemini Google Search Grounding
+        # 2. Live Company Research via Gemini Google Search Grounding (with 14-day GitHub cache!)
         companies: dict[str, list[str]] = {}
         for j in selected:
             companies.setdefault(j["company"], []).append(j["title"])
 
-        _log(f"[3/6] Researching {len(companies)} companies via Gemini Google Search")
+        research_cache, cache_sha = _load_company_research_cache()
+        research_map: dict[str, str] = {}
+        uncached_companies: dict[str, list[str]] = {}
+        for comp, roles in companies.items():
+            cached_summary = _get_cached_company_research(research_cache, comp)
+            if cached_summary:
+                research_map[comp] = cached_summary
+            else:
+                uncached_companies[comp] = roles
+
+        _log(
+            f"[3/6] Company research: {len(research_map)} cached (14d), "
+            f"{len(uncached_companies)} fresh via {FAST_GEMINI_MODEL} Google Search"
+        )
         emit_lauren_state(
             "searching",
-            f"Reading up on {len(companies)} hiring teams before I start drafting...",
+            f"Reading up on {len(uncached_companies)} new hiring teams ({len(research_map)} already cached)...",
             progress=0.45,
-            log_entry=f"Researching {len(companies)} companies",
+            log_entry=f"Researching {len(uncached_companies)} new companies ({len(research_map)} cache hits)",
         )
-        research_map: dict[str, str] = {}
-        # Phase 1 runs in its own isolated subprocess (zero WeasyPrint RAM), so 8 lightweight HTTP
-        # threads cut 24-company research from ~5 min down to ~50s while staying well under 512 MB!
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futs = {pool.submit(_research_company, client, comp, roles): comp for comp, roles in companies.items()}
-            for fut in concurrent.futures.as_completed(futs):
-                comp = futs[fut]
-                try:
-                    research_map[comp] = fut.result()
-                except Exception as r_exc:
-                    _log(f"  Research warning for {comp}: {r_exc}")
-                    research_map[comp] = f"{comp} is actively hiring across {', '.join(companies[comp][:2])}."
+        if uncached_companies:
+            today_iso = dt.date.today().isoformat()
+            cache_dirty = False
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                futs = {pool.submit(_research_company, client, comp, roles): comp for comp, roles in uncached_companies.items()}
+                for fut in concurrent.futures.as_completed(futs):
+                    comp = futs[fut]
+                    try:
+                        summary = fut.result()
+                        research_map[comp] = summary
+                        ckey = _company_cache_key(comp)
+                        if ckey and summary and len(summary) >= 60:
+                            research_cache[ckey] = {"company": comp, "summary": summary, "updated_at": today_iso}
+                            cache_dirty = True
+                    except Exception as r_exc:
+                        _log(f"  Research warning for {comp}: {r_exc}")
+                        research_map[comp] = f"{comp} is actively hiring across {', '.join(companies[comp][:2])}."
+            if cache_dirty:
+                _save_company_research_cache(research_cache, cache_sha)
 
         # 3. Tailoring + Low-Memory WeasyPrint 1-Page PDF Generation
-        _log(f"[4/6] Tailoring & rendering {len(selected)} roles (low-memory PDF engine)")
+        _log(f"[4/6] Tailoring & rendering {len(selected)} roles via {DEFAULT_GEMINI_MODEL} (cache-warmed)")
         emit_lauren_state(
             "tailoring",
             f"Drafting tailored resumes and cover letters for {len(selected)} roles...",
@@ -1248,38 +1465,61 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
         daily_jobs: list[dict[str, Any]] = []
 
         results: list[tuple[int, dict[str, Any]]] = []
-        # Step 3a: Tailor via Gemini API (6 lightweight HTTP threads in isolated Phase 1 subprocess -> 3x faster
-        # for uncapped 25-35 role runs!). Step 3b (WeasyPrint PDFs) runs separately in Phase 2 1-by-1!
+        # Step 3a: Warm Gemini's implicit context cache with Job #1 FIRST so Jobs #2..N ALL hit 90% OFF
+        # cached input pricing when fanned out across 6 parallel threads!
         tailored_map: dict[int, dict[str, Any]] = {}
         failed_roles: list[str] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            futs = {
-                pool.submit(
-                    _tailor_one_job,
+        done_ai = 0
+        if selected:
+            j0 = selected[0]
+            try:
+                tailored_map[1] = _tailor_one_job(
                     client,
-                    j,
-                    research_map.get(j["company"], ""),
+                    j0,
+                    research_map.get(j0["company"], ""),
                     ctx,
                     date_human,
                     False,
-                ): (i, j)
-                for i, j in enumerate(selected, 1)
-            }
-            done_ai = 0
-            for fut in concurrent.futures.as_completed(futs):
-                i, j = futs[fut]
-                try:
-                    tailored_map[i] = fut.result()
-                except Exception as t_exc:
-                    msg = f"{j.get('company')} - {j.get('title')}: {t_exc}"
-                    _log(f"  Tailor skip [{i}/{len(selected)}] {msg}")
-                    failed_roles.append(msg)
-                done_ai += 1
-                emit_lauren_state(
-                    "tailoring",
-                    f"Finished {done_ai} of {len(selected)} drafts — working through the rest...",
-                    progress=0.58 + 0.14 * (done_ai / len(selected)),
                 )
+            except Exception as t0_exc:
+                msg = f"{j0.get('company')} - {j0.get('title')}: {t0_exc}"
+                _log(f"  Tailor skip [1/{len(selected)}] {msg}")
+                failed_roles.append(msg)
+            done_ai = 1
+            emit_lauren_state(
+                "tailoring",
+                f"Finished 1 of {len(selected)} drafts (cache warmed) — racing through the rest...",
+                progress=0.58 + 0.14 * (1 / len(selected)),
+            )
+
+        if len(selected) > 1:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                futs = {
+                    pool.submit(
+                        _tailor_one_job,
+                        client,
+                        j,
+                        research_map.get(j["company"], ""),
+                        ctx,
+                        date_human,
+                        False,
+                    ): (i, j)
+                    for i, j in enumerate(selected[1:], 2)
+                }
+                for fut in concurrent.futures.as_completed(futs):
+                    i, j = futs[fut]
+                    try:
+                        tailored_map[i] = fut.result()
+                    except Exception as t_exc:
+                        msg = f"{j.get('company')} - {j.get('title')}: {t_exc}"
+                        _log(f"  Tailor skip [{i}/{len(selected)}] {msg}")
+                        failed_roles.append(msg)
+                    done_ai += 1
+                    emit_lauren_state(
+                        "tailoring",
+                        f"Finished {done_ai} of {len(selected)} drafts — working through the rest...",
+                        progress=0.58 + 0.14 * (done_ai / len(selected)),
+                    )
         del research_map
         gc.collect()
 

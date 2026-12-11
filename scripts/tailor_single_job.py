@@ -59,10 +59,14 @@ from lauren_cloud import (  # noqa: E402
     DEFAULT_GEMINI_MODEL,
     DEFAULT_TRACKER_SHEET_ID,
     FAST_GEMINI_MODEL,
+    _company_cache_key,
     _extract_json_block,
+    _get_cached_company_research,
     _get_genai_client,
+    _load_company_research_cache,
     _load_profile_context,
     _research_company,
+    _save_company_research_cache,
     _tailor_one_job,
     _thinking_level_for,
     _upload_pdfs_to_github_branch,
@@ -341,19 +345,33 @@ def run_tailor_single(payload: dict[str, Any]) -> dict[str, Any]:
     date_str, date_human = _today_et()
 
     # Step 1: Extract clean metadata + fit score AND research company in parallel (~3s total!)
+    research_cache, cache_sha = _load_company_research_cache()
+    comp_probe = company_hint or page_title.split("|")[0].split("-")[0].strip()[:40] or ""
+    cached_res = _get_cached_company_research(research_cache, comp_probe) if comp_probe else ""
+
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         meta_fut = pool.submit(
             _extract_job_profile_with_gemini,
             client, url, page_title, company_hint, title_hint, location_hint, jd_text,
         )
-        res_fut = pool.submit(
-            _research_company,
-            client,
-            company_hint or page_title.split("|")[0].split("-")[0].strip()[:40] or "the company",
-            [title_hint or page_title[:60] or "Product Manager"],
-        ) if (company_hint or page_title) else None
+        res_fut = (
+            pool.submit(
+                _research_company,
+                client,
+                comp_probe or "the company",
+                [title_hint or page_title[:60] or "Product Manager"],
+            )
+            if (not cached_res and (company_hint or page_title))
+            else None
+        )
         meta = meta_fut.result() or {}
-        company_research = res_fut.result() if res_fut else ""
+        company_research = cached_res or (res_fut.result() if res_fut else "")
+        if not cached_res and company_research and len(company_research) >= 60:
+            c_final = str(meta.get("company") or comp_probe).strip()
+            ckey = _company_cache_key(c_final)
+            if ckey:
+                research_cache[ckey] = {"company": c_final, "summary": company_research, "updated_at": date_str}
+                _save_company_research_cache(research_cache, cache_sha)
 
     company = str(meta.get("company") or company_hint or "Company").strip()
     title = str(meta.get("title") or title_hint or page_title.split("|")[0].strip() or "Role").strip()

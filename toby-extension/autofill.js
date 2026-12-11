@@ -2193,11 +2193,16 @@
     return count;
   }
 
-  // Fallback deterministic filler ONLY if cloud AI is temporarily unreachable
-  async function runOfflineFallbackFill() {
+  // High-confidence deterministic filler (runs LOCAL-FIRST before Gemini so standard forms cost $0 & finish in ~1s,
+  // AND serves as full offline fallback with includeEssays/includeSalary when cloud AI is unavailable!)
+  async function runOfflineFallbackFill(opts = {}) {
+    const includeEssays = opts.includeEssays !== false;
+    const includeSalary = opts.includeSalary !== false;
     const hasCountry = hasCountryCodeDropdown();
     let count = 0;
-    count += fillMotivationTextareasFromCoverLetter();
+    if (includeEssays) {
+      count += fillMotivationTextareasFromCoverLetter();
+    }
     document
       .querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password])')
       .forEach((el) => {
@@ -2212,7 +2217,7 @@
         else if (/phone|mobile/.test(h)) val = hasCountry ? P.phoneLocal : P.phone;
         else if (/linkedin/.test(h)) val = P.linkedin;
         else if (/github/.test(h)) val = P.github;
-        else if (/portfolio|website|personal site|url/.test(h)) val = P.portfolio;
+        else if (/portfolio|website|personal site|\burl\b/.test(h) && !/facebook|twitter|\bx\s*\(fka/i.test(h)) val = P.portfolio;
         else if (/address\s*(?:line\s*)?2|apt|apartment|suite|unit\b/.test(h)) val = P.address2;
         else if (/address\s*(?:line\s*)?1|street\s*address|mailing\s*address|home\s*address|\baddress\b/.test(h)) val = P.address1;
         else if (/postal|zip/.test(h)) val = P.zip;
@@ -2221,7 +2226,7 @@
         else if (/pronoun/.test(h)) val = P.pronouns;
         else if (/citizenship|country\s+of\s+citizenship/.test(h)) val = P.citizenship;
         else if (/start\s*date|available\s+to\s+start|earliest\s+start/.test(h)) val = el.type === 'date' ? P.startDateIso : P.startDate;
-        else if (/salary|compensation|desired\s+pay/.test(h)) val = el.type === 'number' ? P.salaryNum : P.salaryRange;
+        else if (includeSalary && /salary|compensation|desired\s+pay/.test(h)) val = el.type === 'number' ? P.salaryNum : P.salaryRange;
         if (val) {
           setVal(el, val);
           el.dispatchEvent(new Event('blur', { bubbles: true }));
@@ -2267,7 +2272,23 @@
       return null;
     };
 
-    // Also fill standard screening React-Select comboboxes & SmartRecruiters `spl-select` buttons locally when cloud AI is asleep!
+    // Native <select> screening dropdowns
+    document.querySelectorAll('select').forEach((sel) => {
+      if (sel.disabled || !isVisible(sel)) return;
+      const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
+      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt)) return;
+      const cands = _offlineScreeningCandidates(`${getRichLabel(sel)} ${getFieldHint(sel)}`.toLowerCase());
+      if (!cands) return;
+      const chosen = _matchOptionElement(Array.from(sel.options || []), cands);
+      if (chosen) {
+        sel.value = chosen.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        highlightField(sel, '#10b981');
+        count += 1;
+      }
+    });
+
+    // React-Select / ARIA comboboxes & SmartRecruiters `spl-select` buttons
     const cbs = Array.from(document.querySelectorAll('input[role="combobox"]')).filter(
       (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb) && !(cb.id || '').includes('iti-') && !cb.classList.contains('c-spl-dropdown-search__input'),
     );
@@ -2385,8 +2406,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.9.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.9.2 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.10 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.10 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -2535,17 +2556,40 @@
     }
   }
 
+  function isIgnorableOptionalField(f) {
+    if (f.required) return false;
+    const lbl = `${f.label || ''} ${f.hint || ''}`.toLowerCase();
+    // Skip optional social/vanity/referral fields we intentionally leave blank so we don't pay for an AI call on them!
+    return /\bfacebook\b|\btwitter\b|\bx\s*\(fka|\binstagram\b|\bmiddle\s+name\b|\bpreferred\s+name\b|\bsuffix\b|\breferr(?:ed|al)\s+by\b|\bemployee\s+referral\b|\bother\s+website\b/.test(
+      lbl,
+    );
+  }
+
   async function runAiPassOnce(job) {
-    const fields = await collectUnfilledFieldsWithOptions();
-    if (!fields.length) return { ok: true, count: 0, needsUser: [] };
+    const allFields = await collectUnfilledFieldsWithOptions();
+    const fields = allFields.filter((f) => !isIgnorableOptionalField(f));
+    if (!fields.length) return { ok: true, count: 0, skippedAi: true, needsUser: [] };
+
+    // Smart Screenshot Skip: only capture & send a viewport screenshot when at least ONE field
+    // lacks explicit DOM options or has a short/ambiguous label (cuts 100% of vision tokens on clean forms!).
+    const needsVision = fields.some((f) => {
+      if (!f.label || f.label.trim().length < 8) return true;
+      if (f.kind === 'workday_prompt' || f.kind === 'checkbox') return true;
+      if ((f.kind === 'combobox' || f.kind === 'listbox_button') && !(Array.isArray(f.options) && f.options.length > 0)) {
+        return true;
+      }
+      return false;
+    });
+
     const resp = await new Promise((resolve) => {
       chrome.runtime.sendMessage(
         {
           type: 'TOBY_SMART_FILL',
           fields,
+          skipScreenshot: !needsVision,
           hasCountryDropdown: hasCountryCodeDropdown(),
           pageUrl: window.location.href,
-          pageTitle: document.title || '',
+          pageTitle: getBestPageTitleForMatch(),
           pageContext: extractPageJobContext(),
           coverLetterText: cachedClText || '',
           job,
@@ -2557,14 +2601,14 @@
       return { ok: false, count: 0, error: resp?.error || 'AI error', needsUser: [] };
     }
     const filled = await executeAiActions(resp.actions || []);
-    return { ok: true, count: filled, needsUser: resp.needs_user || [] };
+    return { ok: true, count: filled, skippedAi: false, needsUser: resp.needs_user || [] };
   }
 
   async function runAiScreenFill(job, manualClick = false) {
     if (runInFlight) return;
     runInFlight = true;
     try {
-      showBanner('🧠 Toby AI is reading the screen layout & filling fields...', job, false);
+      showBanner('⚡ Toby is filling standard fields locally first...', job, false);
       if (!cachedClText || !currentJob) {
         await ensureJobAndPdfsLoaded(false);
       }
@@ -2574,13 +2618,15 @@
       const srFilled = await fillSmartRecruitersStep1();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
+      // Local-First Pass: fill all high-confidence text & standard screening dropdowns BEFORE calling Gemini ($0!)
+      const localPreFilled = await runOfflineFallbackFill({ includeEssays: false, includeSalary: false });
       const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let res = await runAiPassOnce(currentJob || job);
-      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + (res.count || 0);
+      let total = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + localPreFilled + (res.count || 0);
 
       if (!res.ok) {
-        // Cloud AI unavailable (e.g. HTTP 402 credits depleted or cold start) -> use local deterministic + Cover Letter fallback cleanly!
-        total += await runOfflineFallbackFill();
+        // Cloud AI unavailable (e.g. HTTP 402 credits depleted or cold start) -> also fill essays & salary locally!
+        total += await runOfflineFallbackFill({ includeEssays: true, includeSalary: true });
         const miss = findMissingRequiredNodes().length;
         const isBilling = /402|prepayment|credits?\s+are\s+depleted|billing/i.test(String(res.error || ''));
         const reason = isBilling
@@ -2596,22 +2642,25 @@
       }
 
       // Dynamic follow-up pass: catch newly revealed conditional fields (required OR optional, like Greenhouse #race!)
-      await sleep(450);
-      total += await fillWorkdayVoluntarySelfId();
-      const afterFields = collectUnfilledFields();
-      const newlyRevealed = afterFields.filter((f) => f.required || !seenKeysBefore.has(`${f.kind}::${f.label}`));
-      if (newlyRevealed.length > 0 && newlyRevealed.length <= 12 && total > 0) {
-        showBanner(`🧠 Filled ${total} fields — checking ${newlyRevealed.length} newly revealed fields...`, job, false);
-        const res2 = await runAiPassOnce(job);
-        if (res2.ok) total += res2.count || 0;
+      if (!res.skippedAi) {
+        await sleep(450);
+        total += await fillWorkdayVoluntarySelfId();
+        const afterFields = collectUnfilledFields();
+        const newlyRevealed = afterFields.filter((f) => f.required || (!isIgnorableOptionalField(f) && !seenKeysBefore.has(`${f.kind}::${f.label}`)));
+        if (newlyRevealed.length > 0 && newlyRevealed.length <= 12 && total > 0) {
+          showBanner(`🧠 Filled ${total} fields — checking ${newlyRevealed.length} newly revealed fields...`, job, false);
+          const res2 = await runAiPassOnce(job);
+          if (res2.ok) total += res2.count || 0;
+        }
       }
       // Guaranteed safety net: if any "Why <Company>?" / Cover Letter textarea is STILL blank, fill cleanly from tailored Cover Letter!
       total += fillMotivationTextareasFromCoverLetter();
 
       const missCount = findMissingRequiredNodes().length;
+      const modeTag = res.skippedAi ? ' (instant local — $0 AI!)' : '';
       const missNote = missCount > 0 ? ` • ${missCount} required field${missCount === 1 ? '' : 's'} highlighted in amber` : ' • All required fields look ready!';
       showBanner(
-        `✅ Toby AI filled ${total} field${total === 1 ? '' : 's'}${missNote}`,
+        `✅ Toby filled ${total} field${total === 1 ? '' : 's'}${modeTag}${missNote}`,
         job,
         true,
         missCount,
@@ -2661,29 +2710,33 @@
       // Let Workday / Greenhouse / Ashby auto-parse resume before AI inspects remaining fields
       if (attachedRes) await sleep(initStep?.isAutofillResume ? 1100 : 850);
 
-      // 2. Greenhouse + SmartRecruiters + Workday Education + Voluntary Self-ID + AI-First Visual + Layout Pass
-      showBanner('🧠 Toby AI is reading the screen layout & filling every field...', job, false);
+      // 2. Local-First Pass (Greenhouse + SmartRecruiters + Workday Education + Voluntary Self-ID + Standard Screening)
+      //    -> Only calls Gemini Flash-Lite if custom/essay/unmatched fields actually remain!
+      showBanner('⚡ Toby is filling standard fields locally first...', job, false);
       const ghFilled = await fillGreenhouseStandardAndEducation();
       const srFilled = await fillSmartRecruitersStep1();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
+      const localPreFilled = await runOfflineFallbackFill({ includeEssays: false, includeSalary: false });
       const seenKeysBefore = new Set(collectUnfilledFields().map((f) => `${f.kind}::${f.label}`));
       let aiRes = await runAiPassOnce(job);
-      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + (aiRes.count || 0);
+      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + ghFilled + srFilled + wdEduFilled + wdSelfIdFilled + localPreFilled + (aiRes.count || 0);
 
       if (!aiRes.ok) {
-        const fallbackFilled = await runOfflineFallbackFill();
+        const fallbackFilled = await runOfflineFallbackFill({ includeEssays: true, includeSalary: true });
         filled += fallbackFilled;
       } else {
-        // Dynamic follow-up pass for newly revealed conditional fields (required OR optional like #race!)
-        await sleep(500);
-        filled += await fillWorkdayVoluntarySelfId();
-        const remainingAfter = collectUnfilledFields();
-        const newlyRevealed = remainingAfter.filter((f) => f.required || !seenKeysBefore.has(`${f.kind}::${f.label}`));
-        if (newlyRevealed.length > 0 && newlyRevealed.length <= 12) {
-          showBanner(`🧠 Checking ${newlyRevealed.length} newly revealed fields...`, job, false);
-          const aiRes2 = await runAiPassOnce(job);
-          if (aiRes2.ok) filled += aiRes2.count || 0;
+        if (!aiRes.skippedAi) {
+          // Dynamic follow-up pass for newly revealed conditional fields (required OR optional like #race!)
+          await sleep(500);
+          filled += await fillWorkdayVoluntarySelfId();
+          const remainingAfter = collectUnfilledFields();
+          const newlyRevealed = remainingAfter.filter((f) => f.required || (!isIgnorableOptionalField(f) && !seenKeysBefore.has(`${f.kind}::${f.label}`)));
+          if (newlyRevealed.length > 0 && newlyRevealed.length <= 12) {
+            showBanner(`🧠 Checking ${newlyRevealed.length} newly revealed fields...`, job, false);
+            const aiRes2 = await runAiPassOnce(job);
+            if (aiRes2.ok) filled += aiRes2.count || 0;
+          }
         }
         // Guaranteed safety net: if any "Why <Company>?" / Cover Letter textarea is STILL blank, fill cleanly from tailored Cover Letter!
         filled += fillMotivationTextareasFromCoverLetter();
@@ -2698,8 +2751,9 @@
             : job?.row
               ? 'PDFs ready in Loft'
               : 'No tailored PDF yet — click ✨ Tailor This Page';
+      const modeTag = aiRes.skippedAi ? ' • $0 local fill' : '';
       const missText = missCount > 0 ? ` • ${missCount} required need review` : ' • Ready to review & Submit!';
-      showBanner(`✅ Toby AI filled ${filled} fields (${pdfSummary})${missText}`, job, true, missCount);
+      showBanner(`✅ Toby filled ${filled} fields (${pdfSummary}${modeTag})${missText}`, job, true, missCount);
     } finally {
       runInFlight = false;
     }

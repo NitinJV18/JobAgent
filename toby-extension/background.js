@@ -276,18 +276,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_SMART_FILL') {
     (async () => {
       let screenshot_b64 = '';
-      try {
-        const winId = sender?.tab?.windowId;
-        if (winId !== undefined) {
-          screenshot_b64 = await new Promise((resolve) => {
-            chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 52 }, (dataUrl) => {
-              if (chrome.runtime.lastError || !dataUrl) resolve('');
-              else resolve(dataUrl);
+      if (!msg.skipScreenshot) {
+        try {
+          const winId = sender?.tab?.windowId;
+          if (winId !== undefined) {
+            screenshot_b64 = await new Promise((resolve) => {
+              chrome.tabs.captureVisibleTab(winId, { format: 'jpeg', quality: 45 }, (dataUrl) => {
+                if (chrome.runtime.lastError || !dataUrl) resolve('');
+                else resolve(dataUrl);
+              });
             });
-          });
+          }
+        } catch {
+          screenshot_b64 = '';
         }
-      } catch {
-        screenshot_b64 = '';
       }
 
       try {

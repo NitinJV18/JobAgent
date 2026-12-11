@@ -29,10 +29,12 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import zlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -611,6 +613,217 @@ def _humanize_prose_value(val: str) -> str:
     return sanitize_no_dashes(val)
 
 
+_PDF_TEXT_CACHE: dict[str, tuple[str, str]] = {}
+_PDF_TEXT_CACHE_LOCK = threading.Lock()
+
+
+def _extract_pdf_text_pure(data: bytes) -> str:
+    """Zero-dependency pure-Python PDF text extractor for WeasyPrint PDFs (~0.1 MB RAM)."""
+    if not data:
+        return ""
+    objs: dict[int, bytes] = {}
+    for m in re.finditer(rb"(\d+)\s+\d+\s+obj\b(.*?)endobj", data, re.S):
+        objs[int(m.group(1))] = m.group(2)
+
+    def _get_stream(obj_bytes: bytes) -> bytes:
+        sm = re.search(rb"stream\r?\n(.*?)\r?\nendstream", obj_bytes, re.S)
+        if not sm:
+            return b""
+        raw = sm.group(1)
+        if b"/FlateDecode" in obj_bytes:
+            try:
+                return zlib.decompress(raw)
+            except Exception:
+                return b""
+        return raw
+
+    def _parse_cmap(cmap_bytes: bytes) -> dict[int, str]:
+        txt = cmap_bytes.decode("latin1", errors="ignore")
+        mp: dict[int, str] = {}
+        for sec in re.findall(r"beginbfchar(.*?)endbfchar", txt, re.S):
+            for a, b in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", sec):
+                try:
+                    mp[int(a, 16)] = bytes.fromhex(b).decode("utf-16-be", errors="ignore")
+                except Exception:
+                    pass
+        for sec in re.findall(r"beginbfrange(.*?)endbfrange", txt, re.S):
+            for a, b, dst, arr in re.findall(
+                r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(?:<([0-9A-Fa-f]+)>|\[([^\]]+)\])",
+                sec,
+            ):
+                start, end = int(a, 16), int(b, 16)
+                if dst:
+                    base = int(dst, 16)
+                    for offset, gid in enumerate(range(start, end + 1)):
+                        try:
+                            mp[gid] = chr(base + offset)
+                        except Exception:
+                            pass
+                elif arr:
+                    for offset, hx in enumerate(re.findall(r"<([0-9A-Fa-f]+)>", arr)):
+                        try:
+                            mp[start + offset] = bytes.fromhex(hx).decode("utf-16-be", errors="ignore")
+                        except Exception:
+                            pass
+        return mp
+
+    font_cmaps: dict[int, dict[int, str]] = {}
+    fallback_cmap: dict[int, str] = {}
+    for oid, ob in objs.items():
+        if b"/ToUnicode" in ob:
+            tu = re.search(rb"/ToUnicode\s+(\d+)\s+\d+\s+R", ob)
+            if tu:
+                cm = _parse_cmap(_get_stream(objs.get(int(tu.group(1)), b"")))
+                fallback_cmap.update(cm)
+                font_cmaps[oid] = cm
+
+    name_to_cmap: dict[str, dict[int, str]] = {}
+    for ob in objs.values():
+        if b"/Font" in ob:
+            for fm in re.finditer(rb"/([A-Za-z0-9_]+)\s+(\d+)\s+\d+\s+R", ob):
+                fname = fm.group(1).decode("latin1")
+                foid = int(fm.group(2))
+                if foid in font_cmaps:
+                    name_to_cmap[fname] = font_cmaps[foid]
+
+    blocks: list[str] = []
+    for ob in objs.values():
+        dec = _get_stream(ob)
+        if b"BT" not in dec or (b"Tj" not in dec and b"TJ" not in dec):
+            continue
+        txt = dec.decode("latin1", errors="ignore")
+        cur_cmap = fallback_cmap
+        for bt in re.findall(r"BT(.*?)ET", txt, re.S):
+            parts: list[str] = []
+            for m in re.finditer(
+                r"/([A-Za-z0-9_]+)\s+[\d.]+\s+Tf|<([0-9A-Fa-f]+)>\s*Tj|\[(.*?)\]\s*TJ|(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Td",
+                bt,
+                re.S,
+            ):
+                fname, tj_hex, tj_arr, _tdx, tdy = m.groups()
+                if fname and fname in name_to_cmap:
+                    cur_cmap = name_to_cmap[fname]
+                elif tdy is not None and abs(float(tdy)) > 2.0:
+                    parts.append("\n")
+                elif tj_hex:
+                    step = 4 if len(tj_hex) >= 4 and len(tj_hex) % 4 == 0 else 2
+                    for i in range(0, len(tj_hex), step):
+                        parts.append(cur_cmap.get(int(tj_hex[i : i + step], 16), ""))
+                elif tj_arr:
+                    for hx in re.findall(r"<([0-9A-Fa-f]+)>", tj_arr):
+                        step = 4 if len(hx) >= 4 and len(hx) % 4 == 0 else 2
+                        for i in range(0, len(hx), step):
+                            parts.append(cur_cmap.get(int(hx[i : i + step], 16), ""))
+            s = unicodedata.normalize("NFKC", "".join(parts)).strip()
+            if s:
+                blocks.append(s)
+    return "\n".join(blocks)
+
+
+def _extract_cover_letter_body(raw_text: str) -> str:
+    """Strip letterhead, date, salutation, and sign-off from an extracted Cover Letter PDF so it reads as clean essay paragraphs."""
+    if not raw_text:
+        return ""
+    raw_lines = [ln.strip() for ln in raw_text.splitlines()]
+    # Join wrapped lines inside paragraphs, separating paragraphs cleanly
+    paragraphs: list[str] = []
+    cur: list[str] = []
+    for ln in raw_lines:
+        if not ln:
+            if cur:
+                paragraphs.append(" ".join(cur))
+                cur = []
+            continue
+        # Detect short header/salutation/closing lines as standalone blocks
+        is_salutation = bool(re.match(r"^(?:hi|hello|dear)\s+.+,$", ln, re.I))
+        is_closing = bool(re.match(r"^(?:cheers|sincerely|warm\s+regards|best\s+regards|best|thanks|thank\s+you|kind\s+regards|respectfully),?$", ln, re.I))
+        is_header = bool(
+            re.match(r"^nitin\s+jeremiah\s+vedanand$", ln, re.I)
+            or "nitinjvedanand@gmail.com" in ln.lower()
+            or re.match(r"^re:\s*", ln, re.I)
+            or re.match(r"^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2},\s+\d{4}$", ln, re.I)
+        )
+        if is_salutation or is_closing or is_header:
+            if cur:
+                paragraphs.append(" ".join(cur))
+                cur = []
+            paragraphs.append(ln)
+        else:
+            cur.append(ln)
+            # WeasyPrint renders each <p> in its own BT...ET block, joined by \n — detect sentence-ending short lines as paragraph breaks
+            if len(ln) < 76 and ln.endswith((".", "!", "?")):
+                paragraphs.append(" ".join(cur))
+                cur = []
+    if cur:
+        paragraphs.append(" ".join(cur))
+
+    # Locate body between salutation and closing
+    start_idx = 0
+    for idx, p in enumerate(paragraphs):
+        if re.match(r"^(?:hi|hello|dear)\s+.+,$", p, re.I):
+            start_idx = idx + 1
+            break
+    end_idx = len(paragraphs)
+    for idx in range(start_idx, len(paragraphs)):
+        if re.match(r"^(?:cheers|sincerely|warm\s+regards|best\s+regards|best|thanks|thank\s+you|kind\s+regards|respectfully),?$", paragraphs[idx], re.I):
+            end_idx = idx
+            break
+    body_paras = [re.sub(r"\s+", " ", p).strip() for p in paragraphs[start_idx:end_idx] if len(p.strip()) >= 35]
+    if not body_paras:
+        body_paras = [re.sub(r"\s+", " ", p).strip() for p in paragraphs if len(p.strip()) >= 55]
+    return "\n\n".join(body_paras)[:3200]
+
+
+def _fetch_pdf_bytes_and_name(raw_url: str, file_id: str = "") -> tuple[bytes | None, str]:
+    raw_url = (raw_url or "").strip()
+    fid = (file_id or "").strip() or _drive_id_from_url(raw_url)
+    pdf_bytes: bytes | None = None
+    pdf_name = ""
+    if fid:
+        pdf_bytes, pdf_name = _download_drive_pdf(fid)
+    if not pdf_bytes and raw_url.startswith("https://raw.githubusercontent.com/NitinJV18/JobAgent/"):
+        try:
+            gh_headers = {"User-Agent": "Toby-PDF-Proxy"}
+            gh_tok = os.environ.get("GITHUB_TOKEN", "").strip()
+            if gh_tok:
+                gh_headers["Authorization"] = f"Bearer {gh_tok}"
+            req = urllib.request.Request(raw_url, headers=gh_headers)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                pdf_bytes = resp.read()
+            pdf_name = urllib.parse.unquote(Path(urllib.parse.urlsplit(raw_url).path).name)
+        except Exception:
+            pdf_bytes = None
+    if not pdf_bytes and raw_url and "/pdfs/" in raw_url:
+        rel_raw = urllib.parse.unquote(raw_url.split("/pdfs/", 1)[1].split("?", 1)[0]).lstrip("/")
+        pdf_root = (ROOT_DIR / "output").resolve()
+        target = (pdf_root / rel_raw).resolve()
+        if str(target).startswith(str(pdf_root)) and target.is_file() and target.suffix.lower() == ".pdf":
+            pdf_bytes = target.read_bytes()
+            pdf_name = target.name
+    return (pdf_bytes, pdf_name)
+
+
+def _get_cover_letter_text_for_url(raw_url: str) -> tuple[str, str]:
+    """Return (full_text, clean_body_paragraphs) for a tailored Cover Letter PDF URL with tiny 12-item LRU cache."""
+    raw_url = (raw_url or "").strip()
+    if not raw_url:
+        return ("", "")
+    with _PDF_TEXT_CACHE_LOCK:
+        cached = _PDF_TEXT_CACHE.get(raw_url)
+        if cached is not None:
+            return cached
+    pdf_bytes, _ = _fetch_pdf_bytes_and_name(raw_url)
+    if not pdf_bytes:
+        return ("", "")
+    full_txt = _extract_pdf_text_pure(pdf_bytes)
+    body_txt = _extract_cover_letter_body(full_txt)
+    with _PDF_TEXT_CACHE_LOCK:
+        if len(_PDF_TEXT_CACHE) >= 12:
+            _PDF_TEXT_CACHE.pop(next(iter(_PDF_TEXT_CACHE)))
+        _PDF_TEXT_CACHE[raw_url] = (full_txt, body_txt)
+    return (full_txt, body_txt)
+
+
 def _toby_smart_fill_gemini(payload: dict) -> dict:
     """
     AI-First Multimodal Form Filler using Gemini Interactions REST API over built-in urllib.request
@@ -631,6 +844,14 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     page_title = str(payload.get("page_title") or "")
     page_context = str(payload.get("page_context") or "").strip()[:2000]
     has_country_dropdown = bool(payload.get("has_country_dropdown"))
+
+    # Load Lauren's tailored Cover Letter text for THIS exact job so Toby can answer
+    # "Why <Company>?", "Why this role?", "Additional info", and essay textareas cleanly!
+    cover_letter_text = str(payload.get("cover_letter_text") or "").strip()[:3200]
+    if not cover_letter_text:
+        cl_url = str(job.get("cover_letter_url") or job.get("cover_letter_drive_url") or "").strip()
+        if cl_url:
+            _, cover_letter_text = _get_cover_letter_text_for_url(cl_url)
 
     prompt = (
         "You are Toby, Nitin Jeremiah Vedanand's AI Application Copilot.\n"
@@ -682,9 +903,11 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "    - ZERO EM-DASHES OR HYPHEN PAUSES: Never use '—', '–', or ' - ' in prose answers. Use plain commas or periods.\n"
         "    - ANSWER THE SPECIFIC QUESTION DIRECTLY: Never start with 'As a Master of Engineering Management student at NC State...' and never cram Nitin's entire resume into one box. Pick ONE concrete detail from the PAGE JOB CONTEXT (what the team actually builds or solves) and connect it to ONE real, specific experience of Nitin's (e.g., matching user stories to engineers' strengths at Amdocs to lift sprint velocity 25%, pivoting FitSeal after real user interviews with dive shops, building Inside Alex's Brain for high schoolers, coordinating 52+ student clubs at NC State Carmichael, or serving with Ignite/CityMovement/Zealous if it's a Christian or mission-driven org).\n"
         "    - FAITH-BASED / CHRISTIAN ORG ESSAYS: ONLY when applying to a Christian/faith-based organization and explicitly asked for a Faith Statement, Personal Testimony, or Spiritual Journey, write warmly and faithfully from Nitin's real testimony in Candidate Context (meeting the Lord at 16, God meeting him with peace through deep loss at 21, healing through Christian community, baptism at 22, serving in Worship & Pastoral Care, Genesis 12:1 call to the US, wanting to use his skills for purpose rather than just a paycheck) in natural, unscripted prose matching the box size. For shorter mission questions at Christian orgs, focus naturally on his heart for ministry, serving in Worship & Pastoral Care, CityMovement Church / Ignite Campus Ministry, and building for eternal purpose. NEVER insert personal testimony into secular corporate applications.\n"
-        "    - MATCH FIELD SIZE: For single-line text boxes ('kind': 'text'), keep answers brief and natural (2 to 14 words, like 'May 11, 2027' or 'Raleigh, NC, open to relocating anywhere'). For multi-line textareas ('kind': 'textarea'), write 2 to 4 crisp, genuine sentences (roughly 45 to 95 words; up to 130 words if asked for a full faith statement/testimony).\n"
-        "12. Also return a 'needs_user' array of field IDs that genuinely require Nitin's manual input (e.g. specific employee referral name, custom file upload, CAPTCHA — do NOT put salary fields in needs_user now that $90k-$120k guidance is provided).\n\n"
+        "    - USE THE TAILORED COVER LETTER FOR 'WHY <COMPANY>?' / ESSAY QUESTIONS (CRITICAL): Whenever a TAILORED COVER LETTER FOR THIS ROLE is provided below and a textarea or text field asks 'Why <Company>?', 'Why do you want to work here?', 'Why this role?', 'What excites you about this opportunity?', 'Cover Letter', 'Additional Information', or 'Tell us about yourself', ALWAYS fill it directly by adapting the tailored Cover Letter's company-specific insights, motivation, and real project connections to answer the exact question! Strip any letter salutation ('Hi team,', 'Dear Hiring Team,') and sign-off ('Cheers, Nitin') so it reads like a natural, direct essay answer rather than a raw pasted letter.\n"
+        "    - RESPECT WORD COUNT HINTS & MATCH FIELD SIZE: Always read each field's 'hint' and 'label'! If a field specifies a target length (e.g., '200-400 words' or '150-300 words' on 'Why Anthropic?'), write cleanly inside that exact target range (e.g., 230 to 300 genuine, grounded words across 2 to 3 crisp paragraphs — expanding thoughtfully on the tailored Cover Letter + Nitin's real work at Amdocs, NC State MEM, FitSeal, Inside Alex's Brain, or Student-AI Math ML as relevant!). If no word count is specified: for single-line text boxes ('kind': 'text'), keep answers brief (2 to 14 words, like 'May 11, 2027' or 'Raleigh, NC, open to relocating anywhere'); for multi-line textareas ('kind': 'textarea'), write 3 to 4 crisp, genuine sentences (roughly 65 to 120 words; up to 140 words for a full faith statement/testimony).\n"
+        "12. Also return a 'needs_user' array ONLY for fields that genuinely cannot be answered from Candidate Context or the Tailored Cover Letter (e.g. specific employee referral name, custom file upload, CAPTCHA). NEVER put 'Why <Company>?', 'Why this role?', 'Cover letter', motivation essays, or salary fields in 'needs_user' — ALWAYS fill them!\n\n"
         f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n"
+        + (f"TAILORED COVER LETTER FOR THIS ROLE (use this as primary inspiration for 'Why <Company>?' & essay textareas — remove salutation/sign-off):\n{cover_letter_text}\n\n" if cover_letter_text else "")
         + (f"PAGE JOB CONTEXT (use specific details from this when answering 'Why us / Why this role' questions):\n{page_context}\n\n" if page_context else "\n")
         + f"{_get_candidate_ai_context()}\n\n"
         f"VISIBLE FORM FIELDS JSON:\n{json.dumps(fields[:60], ensure_ascii=False)}\n\n"
@@ -716,7 +939,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=35) as resp:
+        with urllib.request.urlopen(req, timeout=55) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         text_chunks: list[str] = []
 
@@ -1236,33 +1459,18 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
             self._send_json(200, {"ok": bool(matched), "job": matched})
             return
 
+        if self.path.startswith("/api/toby/pdf-text"):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            raw_url = (qs.get("url") or [""])[0].strip()
+            full_txt, body_txt = _get_cover_letter_text_for_url(raw_url)
+            self._send_json(200, {"ok": bool(body_txt or full_txt), "text": full_txt, "body": body_txt})
+            return
+
         if self.path.startswith("/api/toby/pdf"):
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             raw_url = (qs.get("url") or [""])[0].strip()
             file_id = (qs.get("file_id") or [""])[0].strip() or _drive_id_from_url(raw_url)
-            pdf_bytes: bytes | None = None
-            pdf_name = ""
-            if file_id:
-                pdf_bytes, pdf_name = _download_drive_pdf(file_id)
-            if not pdf_bytes and raw_url.startswith("https://raw.githubusercontent.com/NitinJV18/JobAgent/"):
-                try:
-                    gh_headers = {"User-Agent": "Toby-PDF-Proxy"}
-                    gh_tok = os.environ.get("GITHUB_TOKEN", "").strip()
-                    if gh_tok:
-                        gh_headers["Authorization"] = f"Bearer {gh_tok}"
-                    req = urllib.request.Request(raw_url, headers=gh_headers)
-                    with urllib.request.urlopen(req, timeout=20) as resp:
-                        pdf_bytes = resp.read()
-                    pdf_name = urllib.parse.unquote(Path(urllib.parse.urlsplit(raw_url).path).name)
-                except Exception:
-                    pdf_bytes = None
-            if not pdf_bytes and raw_url and "/pdfs/" in raw_url:
-                rel_raw = urllib.parse.unquote(raw_url.split("/pdfs/", 1)[1].split("?", 1)[0]).lstrip("/")
-                pdf_root = (ROOT_DIR / "output").resolve()
-                target = (pdf_root / rel_raw).resolve()
-                if str(target).startswith(str(pdf_root)) and target.is_file() and target.suffix.lower() == ".pdf":
-                    pdf_bytes = target.read_bytes()
-                    pdf_name = target.name
+            pdf_bytes, pdf_name = _fetch_pdf_bytes_and_name(raw_url, file_id)
             if not pdf_bytes:
                 self._send_json(404, {"error": "PDF not found or Drive read unavailable"})
                 return

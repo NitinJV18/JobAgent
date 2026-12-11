@@ -429,9 +429,11 @@ def run_tailor_single(payload: dict[str, Any]) -> dict[str, Any]:
     # Step 5: Upsert directly into Live Google Sheet (`Applications`)
     row_num, already_existed, sheet_note = _upsert_single_row_google_sheet(job, date_str)
 
-    # Step 6: Include instant base64 PDFs so Toby Extension attaches immediately with 0s CDN delay!
+    # Step 6: Include instant base64 PDFs + clean Cover Letter body text so Toby Extension attaches & answers "Why <Company>?" immediately!
     res_b64 = base64.b64encode(res_pdf_path.read_bytes()).decode("ascii") if res_pdf_path.exists() else ""
     cl_b64 = base64.b64encode(cl_pdf_path.read_bytes()).decode("ascii") if cl_pdf_path.exists() else ""
+    cl_paras = [str(p).strip() for p in ((spec.get("cover_letter") or {}).get("paragraphs") or []) if str(p).strip()]
+    cl_body_text = "\n\n".join(cl_paras)[:3200]
 
     return {
         "ok": True,
@@ -464,6 +466,7 @@ def run_tailor_single(payload: dict[str, Any]) -> dict[str, Any]:
         "cover_letter_name": cl_pdf_path.name,
         "resume_b64": res_b64,
         "cover_letter_b64": cl_b64,
+        "cover_letter_text": cl_body_text,
         "ats_missing_truthful": ats_audit.get("missing_truthful_keywords") or [],
     }
 

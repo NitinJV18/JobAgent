@@ -59,6 +59,7 @@
   let runInFlight = false;
   let cachedResumeFile = null;
   let cachedClFile = null;
+  let cachedClText = '';
   let workdayAutoContinue = true;
   let workdayWatcherStarted = false;
   let lastWorkdayStepKey = '';
@@ -118,8 +119,8 @@
 
   let jobFetchPromise = null;
   async function ensureJobAndPdfsLoaded(forceRefresh = false) {
-    if (!forceRefresh && currentJob && cachedResumeFile) {
-      return { job: currentJob, resumeFile: cachedResumeFile, clFile: cachedClFile };
+    if (!forceRefresh && currentJob && cachedResumeFile && (!currentJob.cover_letter_url || cachedClText)) {
+      return { job: currentJob, resumeFile: cachedResumeFile, clFile: cachedClFile, clText: cachedClText };
     }
     if (jobFetchPromise && !forceRefresh) return jobFetchPromise;
     jobFetchPromise = (async () => {
@@ -162,7 +163,8 @@
 
         if (resp?.resumeB64) cachedResumeFile = base64ToPdfFile(resp.resumeB64, resumeFileName);
         if (resp?.coverLetterB64) cachedClFile = base64ToPdfFile(resp.coverLetterB64, clFileName);
-        return { job: currentJob, resumeFile: cachedResumeFile, clFile: cachedClFile };
+        if (resp?.coverLetterText) cachedClText = String(resp.coverLetterText).trim();
+        return { job: currentJob, resumeFile: cachedResumeFile, clFile: cachedClFile, clText: cachedClText };
       } finally {
         jobFetchPromise = null;
       }
@@ -597,6 +599,39 @@
     return Array.from(new Set(parts.filter(Boolean))).join(' | ').replace(/\s+/g, ' ').slice(0, 300);
   }
 
+  function getFieldHint(el) {
+    const parts = [];
+    const dby = el.getAttribute('aria-describedby');
+    if (dby) {
+      dby.split(/\s+/).forEach((id) => {
+        const n = document.getElementById(id);
+        if (n) parts.push((n.innerText || '').trim());
+      });
+    }
+    const wrap = el.closest(
+      '.application-question, .field-wrapper, .ashby-application-form-field-entry, .field, [class*="field"], [class*="question"], [data-automation-id*="formField"]',
+    );
+    if (wrap) {
+      wrap
+        .querySelectorAll(
+          '.field-description, .helper-text, .hint, [class*="description"], [class*="helper"], [class*="hint"], [class*="sublabel"], p, small',
+        )
+        .forEach((n) => {
+          if (n === el || n.contains(el) || !isVisible(n)) return;
+          const t = (n.innerText || '').replace(/\s+/g, ' ').trim();
+          if (t && t.length >= 6 && t.length <= 280) parts.push(t);
+        });
+      // Also capture immediate next sibling text right beneath a textarea/input (e.g. Anthropic's "Why do you want to work at Anthropic? (200-400 words)")
+      let sib = el.nextElementSibling || el.parentElement?.nextElementSibling;
+      for (let i = 0; sib && i < 2; i++, sib = sib.nextElementSibling) {
+        if (sib.querySelector?.('input, textarea, select, button')) break;
+        const t = (sib.innerText || '').replace(/\s+/g, ' ').trim();
+        if (t && t.length >= 8 && t.length <= 280) parts.push(t);
+      }
+    }
+    return Array.from(new Set(parts.filter(Boolean))).join(' | ').replace(/\s+/g, ' ').slice(0, 320);
+  }
+
   function isFieldRequired(el, labelTxt) {
     if (el.required || el.getAttribute('aria-required') === 'true') return true;
     return /\*/.test(labelTxt);
@@ -641,6 +676,7 @@
           kind: isWorkdayPrompt ? 'workday_prompt' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type || 'text',
           section: getSectionHeading(el),
           label,
+          hint: getFieldHint(el),
           placeholder: el.getAttribute('placeholder') || '',
           required: isFieldRequired(el, label),
         });
@@ -1841,10 +1877,32 @@
     return count;
   }
 
+  function fillMotivationTextareasFromCoverLetter() {
+    if (!cachedClText) return 0;
+    let count = 0;
+    document.querySelectorAll('textarea').forEach((ta) => {
+      if (ta.disabled || ta.readOnly || !isVisible(ta) || (ta.value || '').trim().length > 0) return;
+      const ctx = `${getRichLabel(ta)} ${getFieldHint(ta)}`.toLowerCase();
+      if (
+        /\bwhy\b|want\s+to\s+work|interested\s+in|excites?\s+you|cover\s*letter|additional\s+info|anything\s+else|tell\s+us\s+about\s+yourself|motivation/.test(
+          ctx,
+        ) &&
+        !/referral|salary|pronoun|address|phone/.test(ctx)
+      ) {
+        setVal(ta, cachedClText);
+        ta.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(ta, '#10b981');
+        count += 1;
+      }
+    });
+    return count;
+  }
+
   // Fallback deterministic filler ONLY if cloud AI is temporarily unreachable
   async function runOfflineFallbackFill() {
     const hasCountry = hasCountryCodeDropdown();
     let count = 0;
+    count += fillMotivationTextareasFromCoverLetter();
     document
       .querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password])')
       .forEach((el) => {
@@ -2004,8 +2062,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.7.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.7.4 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.8 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.8 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -2089,6 +2147,7 @@
         currentJob = resp.job;
         if (resp.resume_b64) cachedResumeFile = base64ToPdfFile(resp.resume_b64, resp.resume_name || 'Nitin_Vedanand_Resume.pdf');
         if (resp.cover_letter_b64) cachedClFile = base64ToPdfFile(resp.cover_letter_b64, resp.cover_letter_name || 'Nitin_Vedanand_CoverLetter.pdf');
+        if (resp.cover_letter_text) cachedClText = String(resp.cover_letter_text).trim();
         document.querySelectorAll('input[type="file"]').forEach((fi) => delete fi.dataset.tobyPdfAttached);
         const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(true);
         if (attachedRes) await sleep(800);
@@ -2165,6 +2224,7 @@
           pageUrl: window.location.href,
           pageTitle: document.title || '',
           pageContext: extractPageJobContext(),
+          coverLetterText: cachedClText || '',
           job,
         },
         (r) => resolve(r || { ok: false, error: 'No response from background worker' }),
@@ -2182,6 +2242,9 @@
     runInFlight = true;
     try {
       showBanner('🧠 Toby AI is reading the screen layout & filling fields...', job, false);
+      if (!cachedClText || !currentJob) {
+        await ensureJobAndPdfsLoaded(false);
+      }
       const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(false);
       if (attachedRes) await sleep(800);
       const ghFilled = await fillGreenhouseStandardAndEducation();
@@ -2214,6 +2277,8 @@
         const res2 = await runAiPassOnce(job);
         if (res2.ok) total += res2.count || 0;
       }
+      // Guaranteed safety net: if any "Why <Company>?" / Cover Letter textarea is STILL blank, fill cleanly from tailored Cover Letter!
+      total += fillMotivationTextareasFromCoverLetter();
 
       const missCount = findMissingRequiredNodes().length;
       const missNote = missCount > 0 ? ` • ${missCount} required field${missCount === 1 ? '' : 's'} highlighted in amber` : ' • All required fields look ready!';
@@ -2291,6 +2356,8 @@
           const aiRes2 = await runAiPassOnce(job);
           if (aiRes2.ok) filled += aiRes2.count || 0;
         }
+        // Guaranteed safety net: if any "Why <Company>?" / Cover Letter textarea is STILL blank, fill cleanly from tailored Cover Letter!
+        filled += fillMotivationTextareasFromCoverLetter();
       }
 
       const missCount = findMissingRequiredNodes().length;

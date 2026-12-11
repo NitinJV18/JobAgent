@@ -30,6 +30,18 @@ async function fetchPdfAsset(pdfUrl) {
   }
 }
 
+async function fetchPdfText(pdfUrl) {
+  if (!pdfUrl) return '';
+  try {
+    const res = await fetch(`${RENDER_BASE}/api/toby/pdf-text?url=${encodeURIComponent(pdfUrl)}`);
+    if (!res.ok) return '';
+    const data = await res.json();
+    return String(data?.body || data?.text || '').trim();
+  } catch {
+    return '';
+  }
+}
+
 async function matchJobByUrl(pageUrl, pageTitle = '') {
   try {
     const q = `url=${encodeURIComponent(pageUrl)}${pageTitle ? `&title=${encodeURIComponent(pageTitle)}` : ''}`;
@@ -167,7 +179,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
 
-      const [resumeAsset, coverLetterAsset] = await Promise.all([
+      const [resumeAsset, coverLetterAsset, coverLetterText] = await Promise.all([
         job?.cachedResumeB64
           ? Promise.resolve({ b64: job.cachedResumeB64, filename: job.cachedResumeName || '' })
           : job?.resume_url
@@ -178,6 +190,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           : job?.cover_letter_url
             ? fetchPdfAsset(job.cover_letter_url)
             : Promise.resolve(null),
+        job?.cachedClText
+          ? Promise.resolve(job.cachedClText)
+          : job?.cover_letter_url
+            ? fetchPdfText(job.cover_letter_url)
+            : Promise.resolve(''),
       ]);
 
       sendResponse({
@@ -187,6 +204,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         resumeName: resumeAsset?.filename || '',
         coverLetterB64: coverLetterAsset?.b64 || null,
         coverLetterName: coverLetterAsset?.filename || '',
+        coverLetterText: coverLetterText || '',
       });
     })();
     return true;
@@ -224,6 +242,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             page_url: canonicalUrl,
             page_title: canonicalTitle,
             page_context: msg.pageContext || '',
+            cover_letter_text: msg.coverLetterText || '',
             job: msg.job || null,
           }),
         });
@@ -312,6 +331,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             cachedResumeName: data.resume_name || '',
             cachedClB64: data.cover_letter_b64 || null,
             cachedClName: data.cover_letter_name || '',
+            cachedClText: data.cover_letter_text || '',
           };
           await chrome.storage.local.set({ activeJob });
           broadcastSheetUpdateToLoft({});

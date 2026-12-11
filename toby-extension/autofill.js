@@ -393,10 +393,11 @@
       });
     });
 
-    // 6. Unchecked checkboxes (privacy / acknowledgment / self-id)
+    // 6. Unchecked checkboxes (privacy / acknowledgment / Race & Ethnicity / Disability self-id)
+    // Includes Workday custom checkboxes where native <input> has opacity:0 inside a visible checkboxPanel/label!
     document.querySelectorAll('input[type=checkbox]').forEach((chk) => {
       if (chk.disabled || chk.checked) return;
-      if (!isVisible(chk) && !isVisible(chk.closest('label'))) return;
+      if (!getCheckboxVisualTarget(chk)) return;
       const label = getRichLabel(chk);
       if (!label) return;
       const id = `tf_${seq++}`;
@@ -413,39 +414,122 @@
     return fields;
   }
 
+  function getCheckboxVisualTarget(chk) {
+    if (!chk) return null;
+    if (isVisible(chk)) return chk;
+    const panel = chk.closest('[data-automation-id="checkboxPanel"], [data-automation-id="checkbox"], label');
+    if (panel && isVisible(panel)) return panel;
+    if (chk.id) {
+      try {
+        const lbl = document.querySelector(`label[for="${CSS.escape(chk.id)}"]`);
+        if (lbl && isVisible(lbl)) return lbl;
+      } catch {}
+    }
+    const parent = chk.parentElement;
+    if (parent && isVisible(parent) && parent.getBoundingClientRect().height <= 80) return parent;
+    return null;
+  }
+
+  async function clickCheckboxReliable(chk) {
+    if (!chk || chk.disabled || chk.checked) return false;
+    const visual = getCheckboxVisualTarget(chk);
+    if (!visual) return false;
+    try {
+      visual.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {}
+    if (visual !== chk) {
+      visual.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      visual.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      visual.click();
+      await sleep(140);
+    }
+    if (!chk.checked) {
+      chk.click();
+      await sleep(120);
+    }
+    if (chk.checked) {
+      highlightField(visual, '#10b981');
+      return true;
+    }
+    return false;
+  }
+
+  function _isNegatedText(txt) {
+    return /\b(?:not|no|never|none|neither|do\s+not|don'?t|non-?veteran)\b/i.test(String(txt || ''));
+  }
+
+  function _isAffirmativeVeteranOption(txt) {
+    const t = String(txt || '').toLowerCase();
+    if (/\b(?:not\s+a\s+(?:protected\s+)?veteran|no,?\s+i\s+am\s+not|non-?veteran|do\s+not\s+identify|not\s+applicable)\b/.test(t)) {
+      return false;
+    }
+    return /\b(?:identify\s+as\s+one\s+or\s+more|i\s+am\s+a\s+protected\s+veteran|protected\s+veteran|disabled\s+veteran|recently\s+separated|active\s+duty|armed\s+forces|medal\s+veteran|yes\b)\b/.test(t);
+  }
+
+  function _isSafeMatch(targetLower, optText) {
+    const t = String(optText || '').trim().toLowerCase();
+    if (!t) return false;
+
+    // 1. Strict Gender guard
+    if ((targetLower === 'male' || targetLower === 'man') && t.includes('female')) return false;
+    // 2. Strict Degree guard
+    if (targetLower.includes('master') && t.includes('bachelor')) return false;
+    if (targetLower.includes('bachelor') && t.includes('master')) return false;
+    // 3. Strict Veteran negation guard (NEVER pick an affirmative veteran option for Nitin!)
+    if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
+      if (_isAffirmativeVeteranOption(t)) return false;
+      if (!_isNegatedText(t)) return false;
+    }
+    // 4. General negation polarity guard (except "Asian (Not Hispanic or Latino)" where "not" modifies Hispanic)
+    const targetNeg = _isNegatedText(targetLower) && !targetLower.includes('asian');
+    const optNeg = _isNegatedText(t) && !t.includes('not hispanic');
+    if (targetNeg && !optNeg) return false;
+    if (!targetNeg && targetLower !== 'asian' && optNeg && (targetLower === 'yes' || targetLower.startsWith('yes'))) return false;
+    return true;
+  }
+
   function _matchOptionElement(opts, candidates) {
     const list = Array.isArray(candidates) ? candidates : [candidates];
     for (const rawTarget of list) {
       const targetLower = String(rawTarget || '').toLowerCase().trim();
       if (!targetLower) continue;
+      const safeOpts = opts.filter((o) => _isSafeMatch(targetLower, o.innerText || o.text || ''));
+      if (!safeOpts.length) continue;
+
       const isUS = /\bunited states\b/.test(targetLower);
       if (isUS) {
-        const usMatch = opts.find((o) => {
-          const t = (o.innerText || '').trim().toLowerCase();
+        const usMatch = safeOpts.find((o) => {
+          const t = (o.innerText || o.text || '').trim().toLowerCase();
           return /\bunited states\b/.test(t) && !t.includes('minor') && !t.includes('virgin') && !t.includes('outlying');
         });
         if (usMatch) return usMatch;
       }
+      // Special high-precision Veteran negative matcher
+      if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
+        const vetNo = safeOpts.find((o) => {
+          const t = (o.innerText || o.text || '').trim().toLowerCase();
+          return (
+            /\b(?:not\s+a\s+(?:protected\s+)?veteran|i\s+am\s+not\s+a\s+veteran|no,?\s+i\s+am\s+not|non-?veteran)\b/.test(t) &&
+            !t.includes('wish to answer') &&
+            !t.includes('decline')
+          );
+        });
+        if (vetNo) return vetNo;
+      }
       // 1. Exact match
-      let m = opts.find((o) => (o.innerText || '').trim().toLowerCase() === targetLower);
+      let m = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase() === targetLower);
       if (m) return m;
       // 2. Starts-with match
-      m = opts.find((o) => (o.innerText || '').trim().toLowerCase().startsWith(targetLower));
+      m = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase().startsWith(targetLower));
       if (m) return m;
-      // 3. Contains match (protecting male/female and bachelor/master confusion)
-      m = opts.find((o) => {
-        const t = (o.innerText || '').trim().toLowerCase();
-        if (targetLower === 'male' && t.includes('female')) return false;
-        if (targetLower.includes('master') && t.includes('bachelor')) return false;
-        if (targetLower.includes('bachelor') && t.includes('master')) return false;
-        return t.includes(targetLower);
-      });
+      // 3. Contains match
+      m = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase().includes(targetLower));
       if (m) return m;
       // 4. Token overlap for multi-word terms like "Business Administration" / "Computer Engineering"
-      const tokens = targetLower.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+      const tokens = targetLower.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !['the', 'and', 'for', 'not'].includes(w));
       if (tokens.length >= 2) {
-        m = opts.find((o) => {
-          const t = (o.innerText || '').trim().toLowerCase();
+        m = safeOpts.find((o) => {
+          const t = (o.innerText || o.text || '').trim().toLowerCase();
           return tokens.every((w) => t.includes(w));
         });
         if (m) return m;
@@ -552,7 +636,12 @@
       }
 
       if (opts.length > 0) {
-        const chosen = _matchOptionElement(opts, [q]) || opts[0];
+        const chosen = _matchOptionElement(opts, [q]);
+        if (!chosen) {
+          setVal(inputEl, '');
+          await sleep(140);
+          continue;
+        }
         const clickTarget =
           chosen.querySelector('[data-automation-id="checkboxPanel"], [data-automation-id="radioBtn"], input[type="checkbox"], input[type="radio"]') ||
           chosen;
@@ -732,6 +821,100 @@
     return filled;
   }
 
+  /**
+   * Dedicated Voluntary Disclosures & Self-Identify Handler (Workday + Universal ATS):
+   * - Veteran Status: STRICTLY "I am not a protected veteran" / "Not a veteran" (NEVER affirmative veteran!)
+   * - Race / Ethnicity: Checks the "Asian" checkbox (handles hidden Workday checkboxes!) or selects "Asian" in dropdown
+   * - Hispanic / Latino: "No"
+   * - Gender: "Male"
+   * - Disability Self-ID: "No, I do not have a disability"
+   */
+  async function fillWorkdayVoluntarySelfId() {
+    let filled = 0;
+
+    // 1. Checkboxes: Race/Ethnicity ("Asian") & Disability ("No, I do not have a disability") & Veteran ("not a veteran")
+    const allCheckboxes = Array.from(document.querySelectorAll('input[type=checkbox]')).filter(
+      (chk) => !chk.disabled && !chk.checked && Boolean(getCheckboxVisualTarget(chk)),
+    );
+    for (const chk of allCheckboxes) {
+      const lbl = getRichLabel(chk).toLowerCase();
+      const sec = getSectionHeading(chk).toLowerCase();
+      const fullCtx = `${sec} ${lbl}`;
+
+      // Race / Ethnicity checkbox -> Asian (including "Asian (United States of America)" & "Asian (Not Hispanic or Latino)")
+      if (
+        /\basian\b/.test(lbl) &&
+        !/pacific|hawaiian|two\s+or\s+more|white|black|african|american\s+indian|alaska|native\s+hawaiian|decline|prefer\s+not/.test(lbl)
+      ) {
+        if (await clickCheckboxReliable(chk)) filled += 1;
+        continue;
+      }
+      // Disability CC-305 checkbox -> strictly "No, I do not have a disability"
+      if (
+        /no,?\s+i\s+do\s+not\s+have\s+a\s+disability|i\s+do\s+not\s+have\s+a\s+disability|no,?\s+i\s+don'?t\s+have\s+a\s+disability/.test(lbl)
+      ) {
+        if (await clickCheckboxReliable(chk)) filled += 1;
+        continue;
+      }
+      // Veteran checkbox -> strictly "not a protected veteran" / "not a veteran"
+      if (
+        /veteran/.test(fullCtx) &&
+        /\b(?:not\s+a\s+(?:protected\s+)?veteran|i\s+am\s+not\s+a\s+veteran)\b/.test(lbl) &&
+        !_isAffirmativeVeteranOption(lbl)
+      ) {
+        if (await clickCheckboxReliable(chk)) filled += 1;
+        continue;
+      }
+    }
+
+    // 2. Workday Listbox dropdown buttons: Veteran (also repairs wrong affirmative selection!), Gender, Hispanic, Race, Disability
+    const lbButtons = Array.from(
+      document.querySelectorAll('button[aria-haspopup="listbox"], button[data-automation-id*="dropdown"], button[data-automation-id*="veteran"], button[data-automation-id*="gender"], button[data-automation-id*="ethnicity"], button[data-automation-id*="hispanic"]'),
+    ).filter((b) => !b.disabled && isVisible(b) && !b.closest('#toby-ext-banner'));
+
+    for (const btn of lbButtons) {
+      const lbl = getRichLabel(btn).toLowerCase();
+      const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
+      const isUnselected = !txt || /^select(\s+one)?$|^choose(\s+one)?$|^--+$|^please\s+select/i.test(txt);
+
+      if (/veteran/.test(lbl)) {
+        // Fix if unselected OR if mistakenly set to an affirmative veteran option!
+        if (isUnselected || _isAffirmativeVeteranOption(txt)) {
+          const ok = await selectListboxButtonOption(btn, [
+            'I am not a protected veteran',
+            'I am not a veteran',
+            'No, I am not a protected veteran',
+            'Not a protected veteran',
+            'Not a veteran',
+            'No',
+          ]);
+          if (ok) filled += 1;
+        }
+      } else if (isUnselected && /hispanic|latino/.test(lbl)) {
+        if (await selectListboxButtonOption(btn, ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'])) filled += 1;
+      } else if (isUnselected && /race|ethnic/.test(lbl)) {
+        if (await selectListboxButtonOption(btn, ['Asian (United States of America)', 'Asian (Not Hispanic or Latino)', 'South Asian', 'Asian'])) {
+          filled += 1;
+        }
+      } else if (isUnselected && /\bgender\b|\bsex\b/.test(lbl)) {
+        if (await selectListboxButtonOption(btn, ['Male', 'Man'])) filled += 1;
+      } else if (isUnselected && /disab/.test(lbl)) {
+        if (
+          await selectListboxButtonOption(btn, [
+            'No, I do not have a disability',
+            'I do not have a disability',
+            'No, I do not have a disability and have not had one in the past',
+            'No',
+          ])
+        ) {
+          filled += 1;
+        }
+      }
+    }
+
+    return filled;
+  }
+
   async function selectComboboxOption(cb, targetVal, searchHint = '') {
     const ctrl = cb.closest('.select__control, [class*="control"]');
     const toggleBtn = ctrl ? ctrl.querySelector('button') : null;
@@ -767,38 +950,7 @@
       opts = readVisibleOpts();
     }
 
-    const targetLower = targetVal.toLowerCase().trim();
-    const isUS = /\bunited states\b/.test(targetLower);
-
-    const pickBest = () => {
-      if (isUS) {
-        return opts.find((o) => {
-          const t = (o.innerText || '').trim().toLowerCase();
-          return /\bunited states\b/.test(t) && !t.includes('minor') && !t.includes('virgin') && !t.includes('outlying');
-        });
-      }
-      // 1. Exact match
-      let m = opts.find((o) => (o.innerText || '').trim().toLowerCase() === targetLower);
-      if (m) return m;
-      // 2. Starts-with match (e.g. "Yes, ..." or "No, I do not...")
-      m = opts.find((o) => (o.innerText || '').trim().toLowerCase().startsWith(targetLower));
-      if (m) return m;
-      // 3. Contains match (avoiding matching "female" when looking for "male", or "not" when looking for "asian")
-      m = opts.find((o) => {
-        const t = (o.innerText || '').trim().toLowerCase();
-        if (targetLower === 'male' && t.includes('female')) return false;
-        return t.includes(targetLower);
-      });
-      if (m) return m;
-      // 4. Reverse contains (target contains option text)
-      m = opts.find((o) => {
-        const t = (o.innerText || '').trim().toLowerCase();
-        return t.length >= 2 && targetLower.includes(t);
-      });
-      return m || null;
-    };
-
-    const chosen = pickBest();
+    const chosen = _matchOptionElement(opts, [targetVal]);
     if (chosen) {
       chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
       chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
@@ -895,9 +1047,7 @@
             }
           }
         } else if (act.action === 'check' && el.type === 'checkbox' && !el.checked) {
-          el.click();
-          highlightField(el.closest('label') || el, '#10b981');
-          count += 1;
+          if (await clickCheckboxReliable(el)) count += 1;
         }
       } catch {}
     }
@@ -1176,8 +1326,9 @@
     try {
       showBanner('🧠 Toby AI is reading the screen layout & filling fields...', job, false);
       const wdEduFilled = await fillWorkdayEducationBlocks();
+      const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
       let res = await runAiPassOnce(job);
-      let total = wdEduFilled + (res.count || 0);
+      let total = wdEduFilled + wdSelfIdFilled + (res.count || 0);
 
       if (!res.ok) {
         // Cloud AI unavailable (e.g. cold start) -> use local deterministic fallback cleanly!
@@ -1288,11 +1439,12 @@
       // Let Greenhouse / Ashby auto-parse resume if it wants to before AI inspects remaining fields
       if (attachedRes) await sleep(850);
 
-      // 2. Workday Education Pass + AI-First Visual + Layout Pass (Gemini looks at screenshot + every visible field!)
+      // 2. Workday Education + Voluntary Self-ID Pass + AI-First Visual + Layout Pass
       showBanner('🧠 Toby AI is reading the screen layout & filling every field...', job, false);
       const wdEduFilled = await fillWorkdayEducationBlocks();
+      const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
       let aiRes = await runAiPassOnce(job);
-      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + wdEduFilled + (aiRes.count || 0);
+      let filled = (attachedRes ? 1 : 0) + (attachedCl ? 1 : 0) + wdEduFilled + wdSelfIdFilled + (aiRes.count || 0);
 
       if (!aiRes.ok) {
         const fallbackFilled = await runOfflineFallbackFill();

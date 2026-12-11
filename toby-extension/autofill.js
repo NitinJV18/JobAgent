@@ -1622,6 +1622,89 @@
     await sleep(320);
     await fillDemographicComboboxes(true);
 
+    // 4. Voluntary Self-Identification of Disability (Form CC-305) Name & TODAY'S DATE
+    // Handles Workday's 3-part MM/DD/YYYY dateSection widget AND single text/date inputs across all ATSs!
+    const now = new Date();
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    const yyyy = String(now.getFullYear());
+    const todayUs = `${mm}/${dd}/${yyyy}`;
+    const todayIso = `${yyyy}-${mm}-${dd}`;
+    const pageHasDisabilitySelfId =
+      /self-?identif.*disab|voluntary\s+self-?identif|cc-?305|form\s+cc|do\s+not\s+have\s+a\s+disability/i.test(
+        (document.body?.innerText || '').slice(0, 12000),
+      ) || Boolean(document.querySelector('[data-automation-id*="selfIdentifiedDisability"], [data-automation-id*="dateSignedOn"]'));
+
+    if (pageHasDisabilitySelfId) {
+      // 4a. Workday split MM / DD / YYYY date widget (`dateSectionMonth-input`, `dateSectionDay-input`, `dateSectionYear-input`)
+      const setDatePart = (el, val) => {
+        if (!el || el.disabled || el.readOnly || !isVisible(el)) return false;
+        const cur = (el.value || el.innerText || '').trim();
+        if (cur === val || cur === String(Number(val))) return false;
+        el.focus();
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          setVal(el, val);
+        } else if (el.isContentEditable) {
+          el.textContent = val;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el.closest('[data-automation-id*="date"]') || el, '#10b981');
+        return true;
+      };
+
+      const isSelfIdDateContext = (el) => {
+        const autoId = (el.closest('[data-automation-id*="selfIdentifiedDisability"], [data-automation-id*="dateSignedOn"]')?.getAttribute('data-automation-id') || '').toLowerCase();
+        if (autoId) return true;
+        const ctx = `${getSectionHeading(el)} ${getRichLabel(el)}`.toLowerCase();
+        if (/start\s*date|end\s*date|graduat|from\b|to\b|birth|dob|employ|experien|educat/.test(ctx)) return false;
+        return /disab|self-?identif|date\s+signed|today'?s?\s+date|signature|\bdate\b/.test(ctx);
+      };
+
+      const mInps = Array.from(document.querySelectorAll('[data-automation-id="dateSectionMonth-input"]'));
+      const dInps = Array.from(document.querySelectorAll('[data-automation-id="dateSectionDay-input"]'));
+      const yInps = Array.from(document.querySelectorAll('[data-automation-id="dateSectionYear-input"]'));
+      for (const mEl of mInps) {
+        if (!isSelfIdDateContext(mEl)) continue;
+        const grp = mEl.closest('[data-automation-id*="date"], [role="group"], fieldset') || mEl.parentElement?.parentElement || document;
+        const dEl = grp.querySelector('[data-automation-id="dateSectionDay-input"]') || dInps[0];
+        const yEl = grp.querySelector('[data-automation-id="dateSectionYear-input"]') || yInps[0];
+        const c1 = setDatePart(mEl, mm);
+        const c2 = dEl ? setDatePart(dEl, dd) : false;
+        const c3 = yEl ? setDatePart(yEl, yyyy) : false;
+        if (c1 || c2 || c3) filled += 1;
+      }
+
+      // 4b. Single-input Disability/Self-ID Name & Date fields (Workday / Greenhouse / SmartRecruiters / Ashby / Lever)
+      document
+        .querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])')
+        .forEach((inp) => {
+          if (inp.disabled || inp.readOnly || !isVisible(inp)) return;
+          const autoId = (inp.getAttribute('data-automation-id') || '').toLowerCase();
+          if (/datesection/.test(autoId)) return;
+          const lbl = getRichLabel(inp).toLowerCase();
+          const sec = getSectionHeading(inp).toLowerCase();
+          const ctx = `${sec} ${lbl}`;
+          const inDisab = /disab|self-?identif|cc-?305/.test(ctx) || /selfidentifieddisability|datesignedon/.test(autoId);
+          if (!inDisab) return;
+
+          if (/datesignedon|today'?s?\s+date|date\s+signed|\bdate\b/.test(`${autoId} ${lbl}`) && !/start|end|graduat|birth|dob/.test(lbl)) {
+            const targetDate = inp.type === 'date' ? todayIso : todayUs;
+            if ((inp.value || '').trim() !== targetDate) {
+              setVal(inp, targetDate);
+              inp.dispatchEvent(new Event('blur', { bubbles: true }));
+              highlightField(inp, '#10b981');
+              filled += 1;
+            }
+          } else if (/(?:your\s+)?(?:full\s+)?name|signature/.test(`${autoId} ${lbl}`) && !(inp.value || '').trim()) {
+            setVal(inp, P.full);
+            inp.dispatchEvent(new Event('blur', { bubbles: true }));
+            highlightField(inp, '#10b981');
+            filled += 1;
+          }
+        });
+    }
+
     return filled;
   }
 
@@ -2302,8 +2385,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.9.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.9.1 • Gemini Vision + Layout${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.9.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.9.2 • Gemini Vision + Layout${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">

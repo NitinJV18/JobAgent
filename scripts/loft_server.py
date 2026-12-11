@@ -918,7 +918,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "    - Hispanic or Latino = 'No' / 'Not Hispanic or Latino'.\n"
         "    - Race/Ethnicity = If options split Asian into East/South/Southeast Asian, choose 'South Asian'. Otherwise choose 'Asian' / 'Asian (United States of America)' / 'Asian (Not Hispanic or Latino)'. If Race/Ethnicity is a set of CHECKBOXES, set action='check' ONLY on the Asian checkbox and leave every other race checkbox unchecked.\n"
         "    - Protected Veteran / Veteran or Active Member = Nitin is NOT a veteran at all! Prefer 'No, I am not a veteran or active member' or 'I am not a veteran' FIRST; only use 'I am not a protected veteran' if neither is an option. STRICTLY NEVER pick 'I identify as a veteran, just not a protected veteran' or 'I identify as one or more of the classifications of protected veterans' or any affirmative veteran option!\n"
-        "    - Disability = 'No, I do not have a disability' or 'No' (if checkboxes/radios, check ONLY 'No, I do not have a disability').\n"
+        "    - Disability = 'No, I do not have a disability' or 'No' (if checkboxes/radios, check ONLY 'No, I do not have a disability'). For Disability / Voluntary Self-ID (Form CC-305) signature fields: Name = 'Nitin Jeremiah Vedanand', and Date / Date Signed / Today's Date MUST ALWAYS be TODAY'S DATE (provided below — NEVER use graduation date or start date!).\n"
         "7. SCREENING, COMPLIANCE & COMPANY HISTORY:\n"
         "    - 'Currently employed by <Company>?', 'Current contractor?', 'Previously worked at <Company>?', 'Former employee?', 'Relatives at <Company>?', 'Government official?', 'Bound by any active non-compete or non-solicitation agreement?' = 'No' (or exact negative option like 'Never been a contractor or an employee' when listed in options).\n"
         "    - 'Highest level of education completed?' = 'Bachelors Degree' / 'Bachelor\\'s Degree' (completed Aug 2023; Master's is currently in progress graduating May 2027). If asked 'Highest degree pursuing / expected', choose 'Master\\'s Degree'.\n"
@@ -952,7 +952,14 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         if has_country_dropdown
         else "No separate Country dropdown detected -> put '+1 9843829995' in Phone (unless screenshot shows +1 flag)."
     )
+    today_iso = _today_eastern_str()
+    try:
+        _td = dt.date.fromisoformat(today_iso)
+        today_us = _td.strftime("%m/%d/%Y")
+    except Exception:
+        today_us = today_iso
     dynamic_prompt = (
+        f"TODAY'S DATE (use for Disability / Self-ID / Signature Date fields!): {today_us} (ISO: {today_iso})\n"
         f"TARGET JOB: {job.get('company', '')} — {job.get('title', '')} | Page: {page_title} ({page_url})\n"
         f"PHONE HINT: {country_hint}\n"
         + (f"TAILORED COVER LETTER FOR THIS ROLE (adapt for 'Why <Company>?' & essay textareas — strip salutation/sign-off):\n{cover_letter_text}\n\n" if cover_letter_text else "")

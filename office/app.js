@@ -77,7 +77,9 @@ let ambientCrackleTimer = null;
 let moodMode = 'auto'; // 'auto' | 'morning' | 'sunset' | 'night'
 let loftAnalytics = null;
 let funnelModalOpen = false;
-let pdfPreviewState = null; // { job, tab: 'resume' | 'cl' }
+let pdfPreviewState = null; // { job, tab: 'resume' | 'cl', tweakDraft?: '', atsMatched?: [], atsMissing?: [], cacheBust?: 0 }
+let dmModalState = null; // { job, loading: false, alumni_note: '', recruiter_note: '', followup_note: '', angle: '', source: '' }
+const dmDraftCache = {};
 let drawerWide = false;
 let confettiRunning = false;
 let toastTimer = null;
@@ -1429,7 +1431,7 @@ function getInlinePdfUrl(rawUrl) {
   return `${base}/api/toby/pdf?url=${encodeURIComponent(rawUrl)}`;
 }
 
-async function retailorExistingJob(job, triggerBtn = null) {
+async function retailorExistingJob(job, triggerBtn = null, customInstructions = '') {
   if (!job?.url) {
     showToast('⚠️ Missing job URL for re-tailoring.', 3200);
     return;
@@ -1439,7 +1441,13 @@ async function retailorExistingJob(job, triggerBtn = null) {
     triggerBtn.disabled = true;
     triggerBtn.textContent = '⏳ ~15s...';
   }
-  showToast(`✨ Lauren is re-tailoring ${job.company} with plain-English CL + 100% ATS resume...`, 8000);
+  const tweakClean = String(customInstructions || '').trim();
+  showToast(
+    tweakClean
+      ? `✨ Applying your tweak for ${job.company} & re-rendering 1-page PDFs (~15s)...`
+      : `✨ Lauren is re-tailoring ${job.company} with plain-English CL + 100% ATS resume...`,
+    8500,
+  );
   let resp = null;
   for (const base of getCloudApiBases()) {
     try {
@@ -1453,6 +1461,7 @@ async function retailorExistingJob(job, triggerBtn = null) {
             company: job.company || '',
             title: job.title || '',
             location: job.location || '',
+            custom_instructions: tweakClean,
             compact: true,
           }),
         },
@@ -1472,11 +1481,187 @@ async function retailorExistingJob(job, triggerBtn = null) {
     await syncLoftFromSheet(true, false);
     if (pdfPreviewState && Number(pdfPreviewState.job?.row) === Number(resp.job.row)) {
       pdfPreviewState.job = { ...pdfPreviewState.job, ...resp.job };
+      pdfPreviewState.tweakDraft = '';
+      pdfPreviewState.atsMatched = Array.isArray(resp.ats_matched_keywords) ? resp.ats_matched_keywords : [];
+      pdfPreviewState.atsMissing = Array.isArray(resp.ats_missing_truthful) ? resp.ats_missing_truthful : [];
+      pdfPreviewState.cacheBust = Date.now();
       renderPdfPreviewModal();
     }
   } else {
     showToast(`⚠️ ${resp?.error || 'Could not re-tailor that URL right now — open the job page and click ✨ Tailor This Page in Chrome!'}`, 6000);
   }
+}
+
+async function openOutreachDmModal(job, { force = false, angle = '' } = {}) {
+  if (!job?.company) return;
+  const key = `${job.row || 0}::${job.company}::${angle.trim().toLowerCase()}`;
+  const cached = !force ? dmDraftCache[key] : null;
+  dmModalState = {
+    job,
+    loading: !cached,
+    alumni_note: cached?.alumni_note || '',
+    recruiter_note: cached?.recruiter_note || '',
+    followup_note: cached?.followup_note || '',
+    angle: angle || dmModalState?.angle || '',
+    source: cached?.source || '',
+  };
+  renderOutreachDmModal();
+  if (cached) return;
+
+  let resp = null;
+  for (const base of getCloudApiBases()) {
+    try {
+      const r = await fetchWithTimeout(
+        `${base}/api/toby/outreach-dm`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            company: job.company || '',
+            title: job.title || '',
+            track: job.track || '',
+            is_christian_org: Boolean(job.is_christian_org),
+            angle: angle || '',
+            force: Boolean(force),
+          }),
+        },
+        22000,
+      );
+      if (r.ok) {
+        resp = await r.json();
+        if (resp?.ok) break;
+      }
+    } catch {}
+  }
+
+  if (!dmModalState || dmModalState.job?.row !== job.row) return;
+  if (resp?.ok) {
+    dmDraftCache[key] = resp;
+    dmModalState.loading = false;
+    dmModalState.alumni_note = resp.alumni_note || '';
+    dmModalState.recruiter_note = resp.recruiter_note || '';
+    dmModalState.followup_note = resp.followup_note || '';
+    dmModalState.source = resp.source || '';
+  } else {
+    dmModalState.loading = false;
+    dmModalState.alumni_note = `Hi! Fellow Wolfpack member here finishing my Master of Engineering Management at NC State (May 2027). I just applied for the ${job.title || 'role'} at ${job.company} and would love to connect and hear about your experience on the team!`;
+    dmModalState.recruiter_note = `Hi! I am finishing my Master of Engineering Management at NC State (May 2027, 4 yrs SWE and ops background) and just applied for the ${job.title || 'role'} at ${job.company}. Would love to connect!`;
+    dmModalState.followup_note = `Thanks for connecting! I recently applied for the ${job.title || 'role'} at ${job.company} and would love a quick 10 minute chat whenever you have a spare moment.`;
+    dmModalState.source = 'offline-fallback';
+  }
+  renderOutreachDmModal();
+}
+
+function renderOutreachDmModal() {
+  const backdrop = document.getElementById('dm-modal-backdrop');
+  if (!backdrop) return;
+  if (!dmModalState || !dmModalState.job) {
+    backdrop.style.display = 'none';
+    backdrop.innerHTML = '';
+    return;
+  }
+  const { job, loading, alumni_note, recruiter_note, followup_note, angle, source } = dmModalState;
+  const ncsuLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} North Carolina State University`)}`;
+  const recLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} Recruiter OR Hiring Manager`)}`;
+  const teamLi = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${job.company} ${String(job.title || 'Product Manager').split(/[-,(]/)[0].trim()}`)}`;
+
+  backdrop.style.display = 'flex';
+  backdrop.innerHTML = `
+    <div class="dm-modal" role="dialog" aria-label="Referral Outreach DMs">
+      <div class="funnel-head">
+        <div>
+          <div class="funnel-title" style="font-size:18px;">💬 Referral &amp; Alumni Outreach — ${esc(job.company)}</div>
+          <div class="funnel-sub">${esc(job.title || '')} • Ready-to-paste &lt;300 char LinkedIn notes${source ? ` (${esc(source)})` : ''}</div>
+        </div>
+        <button id="dm-close-btn" class="close-btn" aria-label="Close">✕</button>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <a class="mini-link primary" href="${esc(ncsuLi)}" target="_blank" rel="noreferrer">🎓 NC State Alumni ↗</a>
+        <a class="mini-link pdf" href="${esc(recLi)}" target="_blank" rel="noreferrer">🤝 Recruiters &amp; HMs ↗</a>
+        <a class="mini-link" href="${esc(teamLi)}" target="_blank" rel="noreferrer">💼 Team Peers ↗</a>
+      </div>
+
+      <div class="pdf-tweak-row">
+        <input id="dm-angle-input" class="pdf-tweak-input" type="text" placeholder="Optional custom angle (e.g. mention NexaFlow project or church ministry)..." value="${esc(angle || '')}" />
+        <button id="dm-regen-btn" class="mini-link lauren-primary" ${loading ? 'disabled' : ''}>${loading ? '⏳ Drafting...' : '🔄 Regenerate'}</button>
+      </div>
+
+      ${
+        loading
+          ? '<div class="future-box">✨ Drafting personalized Wolfpack Alumni &amp; Recruiter LinkedIn notes...</div>'
+          : `
+            <div class="dm-card">
+              <div class="dm-card-head">
+                <span>🎓 NC State Alumni Connection Note</span>
+                <span id="dm-alumni-cnt" class="dm-char-count ${alumni_note.length > 300 ? 'over' : ''}">${alumni_note.length}/300 chars</span>
+              </div>
+              <textarea id="dm-alumni-ta" class="dm-textarea">${esc(alumni_note)}</textarea>
+              <div style="display:flex;justify-content:flex-end;">
+                <button id="dm-copy-alumni" class="mini-link primary">📋 Copy Alumni Note</button>
+              </div>
+            </div>
+
+            <div class="dm-card">
+              <div class="dm-card-head">
+                <span>🤝 Recruiter / Hiring Manager Note</span>
+                <span id="dm-rec-cnt" class="dm-char-count ${recruiter_note.length > 300 ? 'over' : ''}">${recruiter_note.length}/300 chars</span>
+              </div>
+              <textarea id="dm-rec-ta" class="dm-textarea">${esc(recruiter_note)}</textarea>
+              <div style="display:flex;justify-content:flex-end;">
+                <button id="dm-copy-rec" class="mini-link pdf">📋 Copy Recruiter Note</button>
+              </div>
+            </div>
+
+            <div class="dm-card">
+              <div class="dm-card-head">
+                <span>☕ After-Connect Follow-Up</span>
+                <span class="dm-char-count">Send after they accept</span>
+              </div>
+              <textarea id="dm-follow-ta" class="dm-textarea">${esc(followup_note)}</textarea>
+              <div style="display:flex;justify-content:flex-end;">
+                <button id="dm-copy-follow" class="mini-link">📋 Copy Follow-Up</button>
+              </div>
+            </div>
+          `
+      }
+    </div>
+  `;
+
+  document.getElementById('dm-close-btn')?.addEventListener('click', () => {
+    dmModalState = null;
+    renderOutreachDmModal();
+  });
+  document.getElementById('dm-regen-btn')?.addEventListener('click', () => {
+    const ang = (document.getElementById('dm-angle-input')?.value || '').trim();
+    openOutreachDmModal(job, { force: true, angle: ang });
+  });
+  const bindCopy = (btnId, taId, cntId, label) => {
+    const ta = document.getElementById(taId);
+    const cnt = cntId ? document.getElementById(cntId) : null;
+    ta?.addEventListener('input', () => {
+      if (cnt) {
+        cnt.textContent = `${ta.value.length}/300 chars`;
+        cnt.classList.toggle('over', ta.value.length > 300);
+      }
+    });
+    document.getElementById(btnId)?.addEventListener('click', async () => {
+      const txt = (ta?.value || '').trim();
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast(`📋 Copied ${label} (${txt.length} chars) — paste right into LinkedIn!`, 3500);
+        playSoftChime(783.99);
+      } catch {
+        ta?.select();
+        document.execCommand('copy');
+        showToast(`📋 Copied ${label}!`, 3000);
+      }
+    });
+  };
+  bindCopy('dm-copy-alumni', 'dm-alumni-ta', 'dm-alumni-cnt', 'Alumni Note');
+  bindCopy('dm-copy-rec', 'dm-rec-ta', 'dm-rec-cnt', 'Recruiter Note');
+  bindCopy('dm-copy-follow', 'dm-follow-ta', null, 'Follow-Up Message');
 }
 
 function renderPdfPreviewModal() {
@@ -1487,12 +1672,13 @@ function renderPdfPreviewModal() {
     backdrop.innerHTML = '';
     return;
   }
-  const { job, tab } = pdfPreviewState;
+  const { job, tab, tweakDraft = '', atsMatched = [], atsMissing = [], cacheBust = 0 } = pdfPreviewState;
   const resUrl = job.resume_url || job.resume_drive_url || '';
   const clUrl = job.cover_letter_url || job.cover_letter_drive_url || '';
   const activeTab = tab === 'cl' && clUrl ? 'cl' : resUrl ? 'resume' : 'cl';
   const activeRaw = activeTab === 'cl' ? clUrl : resUrl;
-  const frameUrl = activeRaw ? getInlinePdfUrl(activeRaw) : '';
+  const baseFrame = activeRaw ? getInlinePdfUrl(activeRaw) : '';
+  const frameUrl = baseFrame ? `${baseFrame}${cacheBust ? `&v=${cacheBust}` : ''}` : '';
 
   backdrop.style.display = 'flex';
   backdrop.innerHTML = `
@@ -1510,13 +1696,34 @@ function renderPdfPreviewModal() {
           ${resUrl ? `<button id="pdf-tab-res" class="mini-link ${activeTab === 'resume' ? 'primary' : ''}">📄 Resume</button>` : ''}
           ${clUrl ? `<button id="pdf-tab-cl" class="mini-link ${activeTab === 'cl' ? 'primary' : ''}">✉️ Cover Letter</button>` : ''}
           ${activeRaw ? `<button id="pdf-dl-active" class="mini-link pdf">⬇ Download</button>` : ''}
-          ${job.url ? `<button id="pdf-retailor-btn" class="mini-link lauren-primary" title="Regenerate with new human CL + 100% ATS resume">🔄 Re-Tailor</button>` : ''}
           ${job.url ? `<a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open Job ↗</a>` : ''}
           <button id="pdf-close-btn" class="close-btn" aria-label="Close">✕</button>
         </div>
       </div>
+      ${
+        job.url
+          ? `<div class="pdf-tweak-bar">
+               <div class="pdf-tweak-row">
+                 <input id="pdf-tweak-input" class="pdf-tweak-input" type="text" placeholder="Guided tweak (e.g. Emphasize NexaFlow, mention worship/pastoral care, add SQL focus)..." value="${esc(tweakDraft)}" />
+                 <button id="pdf-retailor-btn" class="mini-link lauren-primary" title="Apply tweak and regenerate Resume + Cover Letter PDFs in place (~15s)">✨ Tweak &amp; Re-Render</button>
+               </div>
+               <div class="pdf-tweak-chips">
+                 <span style="font-size:10.5px;font-weight:800;color:var(--muted);">Quick add:</span>
+                 <button class="tweak-chip" data-tweak="Feature NexaFlow Logistics supply chain project prominently">+ NexaFlow</button>
+                 <button class="tweak-chip" data-tweak="Naturally highlight Raleigh church worship and pastoral care community service in the cover letter">+ Faith/Ministry</button>
+                 <button class="tweak-chip" data-tweak="Emphasize SQL, KPI dashboards, A/B testing, and data analytics impact">+ Analytics/SQL</button>
+                 <button class="tweak-chip" data-tweak="Keep the cover letter extra concise (~185 words), warm, and conversational">+ Concise CL</button>
+               </div>
+               ${
+                 atsMatched.length > 0
+                   ? `<div class="pdf-ats-strip">✅ ATS Matched: ${esc(atsMatched.slice(0, 10).join(', '))}${atsMissing.length ? ` • ⚠️ Check: ${esc(atsMissing.slice(0, 4).join(', '))}` : ''}</div>`
+                   : ''
+               }
+             </div>`
+          : ''
+      }
       <div class="pdf-modal-frame-wrap">
-        ${frameUrl ? `<iframe class="pdf-modal-frame" src="${esc(frameUrl)}" title="PDF Document Preview"></iframe>` : '<div style="padding:32px;color:#fff;text-align:center;">No PDF attached to this row yet. Click 🔄 Re-Tailor above!</div>'}
+        ${frameUrl ? `<iframe class="pdf-modal-frame" src="${esc(frameUrl)}" title="PDF Document Preview"></iframe>` : '<div style="padding:32px;color:#fff;text-align:center;">No PDF attached to this row yet. Click ✨ Tweak &amp; Re-Render above!</div>'}
       </div>
     </div>
   `;
@@ -1536,8 +1743,23 @@ function renderPdfPreviewModal() {
   document.getElementById('pdf-dl-active')?.addEventListener('click', (e) => {
     downloadTobyPdf(activeRaw, '', e.currentTarget);
   });
+  const tweakInp = document.getElementById('pdf-tweak-input');
+  tweakInp?.addEventListener('input', () => {
+    if (pdfPreviewState) pdfPreviewState.tweakDraft = tweakInp.value;
+  });
+  backdrop.querySelectorAll('.tweak-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      if (!tweakInp) return;
+      const add = chip.dataset.tweak || '';
+      const cur = tweakInp.value.trim();
+      tweakInp.value = cur ? `${cur}; ${add}` : add;
+      if (pdfPreviewState) pdfPreviewState.tweakDraft = tweakInp.value;
+      tweakInp.focus();
+    });
+  });
   document.getElementById('pdf-retailor-btn')?.addEventListener('click', (e) => {
-    retailorExistingJob(job, e.currentTarget);
+    const customInst = (document.getElementById('pdf-tweak-input')?.value || '').trim();
+    retailorExistingJob(job, e.currentTarget, customInst);
   });
 }
 
@@ -2022,9 +2244,11 @@ function renderDrawer(opts = {}) {
                     isToApply
                       ? `<button class="mini-link primary toby-prep-btn" data-row="${esc(job.row || 0)}">🧠 Fill with Toby</button>
                          <button class="mini-link done toby-done-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" data-title="${esc(job.title)}" data-url="${esc(job.url || '')}">✓ Applied</button>
-                         <button class="mini-link skip toby-skip-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">✕ Skip</button>`
+                         <button class="mini-link skip toby-skip-btn" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}">✕ Skip</button>
+                         <button class="mini-link pdf toby-dm-btn" data-row="${esc(job.row || 0)}" title="Draft 1-click NC State Alumni & Recruiter LinkedIn DMs">💬 DM</button>`
                       : isAppliedTab
                         ? `<select class="status-select ${statusSelectCls} toby-status-select" data-row="${esc(job.row || 0)}" data-company="${esc(job.company)}" title="Update status in Live Google Sheet">${statusOpts}</select>
+                           <button class="mini-link primary toby-dm-btn" data-row="${esc(job.row || 0)}" title="Draft 1-click NC State Alumni & Recruiter LinkedIn DMs">💬 Copy DM</button>
                            <a class="mini-link pdf" href="${esc(ncsuLi)}" target="_blank" rel="noreferrer" title="Find NC State Alumni at ${esc(job.company)}">🎓 Alumni ↗</a>
                            <a class="mini-link" href="${esc(recLi)}" target="_blank" rel="noreferrer" title="Find Recruiters / Hiring Managers">🤝 Recruiter ↗</a>
                            <a class="mini-link" href="${esc(job.url)}" target="_blank" rel="noreferrer">Open ↗</a>`
@@ -2372,6 +2596,8 @@ function renderDrawer(opts = {}) {
     const r = Number(rowNum);
     return (
       (toby.queue_preview || []).find((j) => Number(j.row) === r) ||
+      (toby.applied_jobs || []).find((j) => Number(j.row) === r) ||
+      (toby.skipped_jobs || []).find((j) => Number(j.row) === r) ||
       (lauren.all_jobs || []).find((j) => Number(j.row) === r) ||
       (lauren.recent_jobs || []).find((j) => Number(j.row) === r) ||
       null
@@ -2407,8 +2633,16 @@ function renderDrawer(opts = {}) {
     btn.addEventListener('click', () => {
       const job = findJobByRow(btn.dataset.row || 0);
       if (!job) return;
-      pdfPreviewState = { job, tab: 'resume' };
+      pdfPreviewState = { job, tab: 'resume', tweakDraft: '', atsMatched: [], atsMissing: [], cacheBust: 0 };
       renderPdfPreviewModal();
+      playSoftChime(659.25);
+    });
+  });
+  drawer.querySelectorAll('.toby-dm-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const job = findJobByRow(btn.dataset.row || 0);
+      if (!job) return;
+      openOutreachDmModal(job);
       playSoftChime(659.25);
     });
   });
@@ -2643,6 +2877,12 @@ document.getElementById('pdf-modal-backdrop')?.addEventListener('click', (e) => 
     renderPdfPreviewModal();
   }
 });
+document.getElementById('dm-modal-backdrop')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) {
+    dmModalState = null;
+    renderOutreachDmModal();
+  }
+});
 
 document.getElementById('shortcuts-btn')?.addEventListener('click', () => {
   showToast('⌨️ Shortcuts: T Toby • L Lauren • F Funnel • W Wide Mode • / Search • M Mochi • Esc Close', 6000);
@@ -2687,7 +2927,10 @@ window.addEventListener('keydown', (e) => {
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || document.activeElement?.isContentEditable;
 
   if (e.key === 'Escape') {
-    if (pdfPreviewState) {
+    if (dmModalState) {
+      dmModalState = null;
+      renderOutreachDmModal();
+    } else if (pdfPreviewState) {
       pdfPreviewState = null;
       renderPdfPreviewModal();
     } else if (funnelModalOpen) {

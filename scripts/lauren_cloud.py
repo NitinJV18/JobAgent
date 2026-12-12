@@ -26,6 +26,7 @@ import re
 import smtplib
 import subprocess
 import sys
+import threading
 import time
 import traceback
 import urllib.error
@@ -86,6 +87,126 @@ def _thinking_level_for(model: str, prefer_minimal: bool = False) -> str:
     if prefer_minimal and ("flash-lite" in m or "3.6-flash" in m or "3-flash" in m):
         return "minimal"
     return "low"
+
+
+class _RunCostTracker:
+    """Thread-safe Gemini token & USD cost tracker (aware of Dec 31, 2026 promo cliff on gemini-3.8-flash)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.calls = 0
+        self.input_tokens = 0
+        self.cached_tokens = 0
+        self.output_tokens = 0
+        self.cost_usd = 0.0
+        self.polish_triggered = 0
+        self.polish_skipped = 0
+
+    @staticmethod
+    def _rates_per_m(model: str, today: dt.date | None = None) -> tuple[float, float, float]:
+        """Return (input_rate, cached_input_rate, output_rate) USD per 1M tokens."""
+        m = (model or "").lower()
+        d = today or dt.date.today()
+        if "flash-lite" in m:
+            return (0.30, 0.03, 2.50)
+        if "3.8-flash" in m:
+            # Official promo ($0.75/$3.75) ends Dec 31, 2026 -> doubles to $1.50/$7.50 on Jan 1, 2027
+            if d <= dt.date(2026, 12, 31):
+                return (0.75, 0.075, 3.75)
+            return (1.50, 0.15, 7.50)
+        if "hydrogen" in m or "4-" in m:
+            return (1.50, 0.075, 7.50)
+        return (0.75, 0.075, 3.75)
+
+    def record(self, model: str, inter: Any = None, fallback_in_chars: int = 0, fallback_out_chars: int = 0) -> None:
+        in_tok = 0
+        cached_tok = 0
+        out_tok = 0
+        usage = getattr(inter, "usage", None) if inter is not None else None
+        if usage is not None:
+            def _uget(*keys: str) -> int:
+                for k in keys:
+                    val = usage.get(k) if isinstance(usage, dict) else getattr(usage, k, None)
+                    if val is not None:
+                        try:
+                            return max(0, int(val))
+                        except Exception:
+                            pass
+                return 0
+
+            in_tok = _uget("total_input_tokens", "input_tokens", "prompt_token_count")
+            cached_tok = _uget("total_cached_tokens", "cached_tokens", "cached_content_token_count")
+            out_tok = _uget("total_output_tokens", "output_tokens", "candidates_token_count")
+
+        if in_tok == 0 and fallback_in_chars > 0:
+            in_tok = max(1, fallback_in_chars // 4)
+        if out_tok == 0 and fallback_out_chars > 0:
+            out_tok = max(1, fallback_out_chars // 4)
+        cached_tok = min(cached_tok, in_tok)
+        uncached_tok = max(0, in_tok - cached_tok)
+        r_in, r_cache, r_out = self._rates_per_m(model)
+        call_cost = (uncached_tok * r_in + cached_tok * r_cache + out_tok * r_out) / 1_000_000.0
+
+        with self._lock:
+            self.calls += 1
+            self.input_tokens += in_tok
+            self.cached_tokens += cached_tok
+            self.output_tokens += out_tok
+            self.cost_usd += call_cost
+
+    def note_polish(self, triggered: bool) -> None:
+        with self._lock:
+            if triggered:
+                self.polish_triggered += 1
+            else:
+                self.polish_skipped += 1
+
+    def to_dict(self, today: dt.date | None = None) -> dict[str, Any]:
+        d = today or dt.date.today()
+        with self._lock:
+            cache_pct = round((self.cached_tokens / self.input_tokens) * 100) if self.input_tokens > 0 else 0
+            pricing_notice = ""
+            if "3.8-flash" in DEFAULT_GEMINI_MODEL.lower() and dt.date(2026, 12, 20) <= d <= dt.date(2026, 12, 31):
+                days_left = (dt.date(2027, 1, 1) - d).days
+                pricing_notice = (
+                    f"Heads up: gemini-3.8-flash promo pricing ($0.75/$3.75) ends in {days_left} day"
+                    f"{'s' if days_left != 1 else ''} (Jan 1, 2027 -> $1.50/$7.50). "
+                    "You can set GEMINI_TAILOR_MODEL=gemini-3.5-flash-lite ($0.30/$2.50) anytime."
+                )
+            return {
+                "calls": self.calls,
+                "input_tokens": self.input_tokens,
+                "cached_tokens": self.cached_tokens,
+                "output_tokens": self.output_tokens,
+                "cache_hit_pct": cache_pct,
+                "cost_usd": round(self.cost_usd, 4),
+                "polish_triggered": self.polish_triggered,
+                "polish_skipped": self.polish_skipped,
+                "tailor_model": DEFAULT_GEMINI_MODEL,
+                "fast_model": FAST_GEMINI_MODEL,
+                "pricing_notice": pricing_notice,
+            }
+
+
+def _cover_letter_needs_polish(cl_quality: dict[str, Any], paragraphs: list[str]) -> tuple[bool, list[str]]:
+    """
+    Severity gate for the 2nd-pass cover-letter humanizer:
+    Skip the extra LLM call when the 1st draft already reads naturally (zero clichés, <=305w, <=24.5w/sent, 2-4 paras).
+    """
+    reasons: list[str] = []
+    cliches = cl_quality.get("cliches") or []
+    wc = int(cl_quality.get("word_count") or 0)
+    avg_s = float(cl_quality.get("avg_sentence_words") or 0.0)
+    p_cnt = len(paragraphs or [])
+    if cliches:
+        reasons.append(f"AI clichés found: {', '.join(cliches)}")
+    if wc > 305:
+        reasons.append(f"Too wordy ({wc} words; target 180-245 words)")
+    if avg_s > 24.5:
+        reasons.append(f"Dense sentences (avg {avg_s} words/sentence; keep crisp & conversational)")
+    if p_cnt < 2 or p_cnt > 4:
+        reasons.append(f"Paragraph count ({p_cnt}; target 3 short paragraphs)")
+    return (len(reasons) > 0, reasons)
 
 
 DEFAULT_RECIPIENT = os.environ.get("RECIPIENT_EMAIL", "nitinjvedanand@gmail.com")
@@ -261,9 +382,21 @@ def _get_genai_client():
     return genai.Client(api_key=api_key)
 
 
-def _score_and_select_jobs(client, jobs: list[dict[str, Any]], ctx: dict[str, str]) -> list[dict[str, Any]]:
+def _score_and_select_jobs(
+    client,
+    jobs: list[dict[str, Any]],
+    ctx: dict[str, str],
+    feedback_summary: str = "",
+    cost_tracker: _RunCostTracker | None = None,
+) -> list[dict[str, Any]]:
     if not jobs:
         return []
+
+    feedback_block = (
+        f"\nNITIN'S LIVE SHEET PREFERENCE FEEDBACK (learn directly from his past clicks!):\n{feedback_summary}\n"
+        if feedback_summary
+        else ""
+    )
 
     # Score ALL candidates in chunks of 35 so no strong grad/mid-level roles get truncated!
     ranked_all: list[dict[str, Any]] = []
@@ -303,7 +436,7 @@ STRICT PRIORITIZATION RULES (VERY IMPORTANT):
 4. Minor preference: give North Carolina / Raleigh / Durham / RTP / Charlotte roles (`nc_local: true`) a +0.4 fit score boost (cap at 10.0), while keeping strong nationwide US/Remote roles.
 5. Exclude roles requiring US Citizenship, Security Clearance, or no visa sponsorship.
 6. Do NOT select duplicate multi-city postings of the exact same role title at the same company — pick only the single best location (preferring North Carolina or Remote).
-
+{feedback_block}
 Return ONLY a valid JSON array of ALL genuinely worthwhile matches (match_score >= 7.2), sorted highest priority first:
 [
   {{
@@ -325,6 +458,8 @@ Jobs to evaluate:
                 generation_config={"thinking_level": _thinking_level_for(FAST_GEMINI_MODEL, prefer_minimal=True)},
                 store=False,
             )
+            if cost_tracker:
+                cost_tracker.record(FAST_GEMINI_MODEL, inter, len(prompt), len(inter.output_text or ""))
             ranked_chunk = _extract_json_block(inter.output_text)
             if isinstance(ranked_chunk, list):
                 ranked_all.extend(ranked_chunk)
@@ -513,7 +648,7 @@ def _get_cached_company_research(cache: dict[str, dict[str, str]], company: str)
     return ""
 
 
-def _research_company(client, company: str, roles: list[str]) -> str:
+def _research_company(client, company: str, roles: list[str], cost_tracker: _RunCostTracker | None = None) -> str:
     prompt = (
         f"Research {company}'s most interesting recent 2025-2026 product launches, strategic moves, "
         f"milestones, or team news relevant to these openings: {', '.join(roles[:3])}. "
@@ -527,6 +662,8 @@ def _research_company(client, company: str, roles: list[str]) -> str:
             generation_config={"thinking_level": _thinking_level_for(FAST_GEMINI_MODEL, prefer_minimal=True)},
             store=False,
         )
+        if cost_tracker:
+            cost_tracker.record(FAST_GEMINI_MODEL, inter, len(prompt), len(inter.output_text or ""))
         return (inter.output_text or "").strip()[:1400]
     except Exception:
         return f"{company} is actively expanding across {', '.join(roles[:2])}."
@@ -539,6 +676,7 @@ def _polish_cover_letter_human(
     paragraphs: list[str],
     issues: list[str],
     is_christian_org: bool,
+    cost_tracker: _RunCostTracker | None = None,
 ) -> list[str]:
     """Quick 1-shot humanizer pass triggered ONLY if the quality guard flags AI clichés or wordiness."""
     faith_hint = (
@@ -572,6 +710,8 @@ Return ONLY a valid JSON array of 3 strings (the 3 paragraphs).
             generation_config={"thinking_level": _thinking_level_for(FAST_GEMINI_MODEL, prefer_minimal=False)},
             store=False,
         )
+        if cost_tracker:
+            cost_tracker.record(FAST_GEMINI_MODEL, inter, len(polish_prompt), len(inter.output_text or ""))
         rewritten = _extract_json_block(inter.output_text)
         if isinstance(rewritten, list) and 2 <= len(rewritten) <= 4 and all(isinstance(p, str) and p.strip() for p in rewritten):
             return [sanitize_cover_letter_prose(p) for p in rewritten]
@@ -587,6 +727,8 @@ def _tailor_one_job(
     ctx: dict[str, str],
     date_human: str,
     include_dm: bool,
+    custom_instructions: str = "",
+    cost_tracker: _RunCostTracker | None = None,
 ) -> dict[str, Any]:
     jd_text = (job.get("description_snippet") or "")[:4800]
     candidate_bank = f"{ctx.get('base_resume', '')}\n{ctx.get('portfolio_summary', '')}"
@@ -675,6 +817,12 @@ def _tailor_one_job(
     dm_note = "Include a 2-sentence plain, friendly zero-dash LinkedIn outreach DM." if include_dm else 'Set "linkedin_dm" to "".'
     top5_projects = _rank_top_projects_for_jd(ctx.get("portfolio_projects") or [], job.get("title", ""), jd_text, top_k=5)
     top5_hint = f"- Pre-Ranked Top 5 Relevant Projects (pick your best 3 from these): {', '.join(top5_projects)}\n" if top5_projects else ""
+    tweak_block = (
+        f"\nUSER'S SPECIFIC TWEAK INSTRUCTIONS (HIGHEST PRIORITY — apply faithfully while staying 100% truthful to Nitin's real facts):\n"
+        f"{custom_instructions.strip()[:900]}\n"
+        if (custom_instructions or "").strip()
+        else ""
+    )
     prompt = (
         f"Tailor a 1-page ATS-optimized resume JSON and a short, genuinely human ZERO-DASH cover letter JSON for:\n"
         f"- Company: {job['company']}\n"
@@ -682,7 +830,7 @@ def _tailor_one_job(
         f"- Location: {job['location']}\n"
         f"- Track: {job['track']}\n"
         f"{top5_hint}"
-        f"- LinkedIn DM: {dm_note}{faith_note}\n"
+        f"- LinkedIn DM: {dm_note}{faith_note}{tweak_block}\n"
         f"- Job Description & Requirements:\n{jd_text}\n"
         f"{ats_block}"
         f"Live Company Research for {job['company']}:\n{company_research}\n\n"
@@ -699,6 +847,13 @@ def _tailor_one_job(
                 generation_config={"thinking_level": _thinking_level_for(DEFAULT_GEMINI_MODEL, prefer_minimal=False)},
                 store=False,
             )
+            if cost_tracker:
+                cost_tracker.record(
+                    DEFAULT_GEMINI_MODEL,
+                    inter,
+                    len(system_inst) + len(prompt),
+                    len(inter.output_text or ""),
+                )
             parsed = _extract_json_block(inter.output_text)
             if not isinstance(parsed, dict) or "resume" not in parsed or "cover_letter" not in parsed:
                 raise ValueError("Missing 'resume' or 'cover_letter' keys in model JSON")
@@ -733,17 +888,23 @@ def _tailor_one_job(
     cl_obj["date"] = date_human
     cl_obj["greeting"] = sanitize_cover_letter_prose(cl_obj.get("greeting") or f"Hi {job['company']} team,")
     cl_paras = [sanitize_cover_letter_prose(p) for p in (cl_obj.get("paragraphs") or []) if str(p or "").strip()]
-    # Human-voice quality guard: if any AI cliché, wordiness (>275w), or long run-on sentences slipped in, polish once!
+    # Smart severity gate: ONLY invoke 2nd-pass humanizer when real clichés / >305w / dense prose occurred!
     cl_quality = check_cover_letter_human_quality(cl_paras)
-    if not cl_quality["ok"]:
+    needs_polish, polish_reasons = _cover_letter_needs_polish(cl_quality, cl_paras)
+    if needs_polish:
+        if cost_tracker:
+            cost_tracker.note_polish(True)
         cl_paras = _polish_cover_letter_human(
             client,
             job["company"],
             job["title"],
             cl_paras,
-            cl_quality["issues"],
+            polish_reasons,
             bool(job.get("is_christian_org")),
+            cost_tracker=cost_tracker,
         )
+    elif cost_tracker:
+        cost_tracker.note_polish(False)
     cl_obj["paragraphs"] = cl_paras
     cl_obj["closing"] = sanitize_cover_letter_prose(cl_obj.get("closing") or "Best,")
 
@@ -761,14 +922,54 @@ def _tailor_one_job(
     }
 
 
-def _fetch_sheet_seen_data() -> tuple[set[str], set[tuple[str, str]]]:
+def _build_sheet_feedback_summary(
+    skipped_company_counts: dict[str, int],
+    skipped_titles: list[str],
+    rejected_companies: list[str],
+    active_applied_counts: dict[str, int],
+) -> str:
+    """Build compact ~500-char preference feedback block from Nitin's Live Sheet clicks."""
+    lines: list[str] = []
+    freq_skipped = [c for c, n in sorted(skipped_company_counts.items(), key=lambda kv: -kv[1]) if n >= 2][:10]
+    if freq_skipped:
+        lines.append(
+            f"- Companies Nitin repeatedly Skipped (demote -1.2 / avoid unless Faith-Based): {', '.join(freq_skipped)}"
+        )
+    if skipped_titles:
+        sample = list(dict.fromkeys(skipped_titles))[:10]
+        lines.append(
+            f"- Recent role titles Nitin Skipped (avoid similar roles/specializations): {'; '.join(sample)}"
+        )
+    if rejected_companies:
+        rej_uniq = list(dict.fromkeys(rejected_companies))[:12]
+        lines.append(
+            f"- Companies that rejected Nitin in the last 60 days (demote -0.8 unless Faith-Based or a clearly different team): {', '.join(rej_uniq)}"
+        )
+    busy_cos = [c for c, n in sorted(active_applied_counts.items(), key=lambda kv: -kv[1]) if n >= 2][:8]
+    if busy_cos:
+        lines.append(
+            f"- Companies where Nitin already has 2+ active applications in flight (only include if exceptional Grad/APM fit): {', '.join(busy_cos)}"
+        )
+    return "\n".join(lines)[:720]
+
+
+def _fetch_sheet_intelligence() -> dict[str, Any]:
     """
-    Pull previously logged job URLs AND normalized (company, title) keys from the Live Google Sheet
-    (`Applications!D2:P2000`) so reposted jobs with new LinkedIn Job IDs or new URLs are ALSO excluded!
+    Single Live Sheet read (`Applications!A2:P2000`) returning:
+      - urls: set[str] (normalized seen URLs)
+      - role_keys: set[tuple[str, str]] (seen canonical company+title keys)
+      - feedback_summary: str (Skipped/Rejected preference feedback for Lauren's scorer)
+      - stale_to_apply_rows: list[dict] (To Apply rows >= 1 day old for the 9 AM closed-link sweeper)
     """
+    empty: dict[str, Any] = {
+        "urls": set(),
+        "role_keys": set(),
+        "feedback_summary": "",
+        "stale_to_apply_rows": [],
+    }
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if not sa_raw:
-        return set(), set()
+        return empty
     try:
         from google.oauth2 import service_account
         from googleapiclient.discovery import build
@@ -781,25 +982,184 @@ def _fetch_sheet_seen_data() -> tuple[set[str], set[tuple[str, str]]]:
         sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
         resp = sheets.spreadsheets().values().get(
             spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
-            range="Applications!D2:P2000",
+            range="Applications!A2:P2000",
         ).execute()
+
         urls: set[str] = set()
         role_keys: set[tuple[str, str]] = set()
-        for row in resp.get("values", []):
-            comp = str(row[0]).strip() if len(row) > 0 else ""
-            title = str(row[1]).strip() if len(row) > 1 else ""
+        skipped_company_counts: dict[str, int] = {}
+        skipped_titles: list[str] = []
+        rejected_companies: list[str] = []
+        active_applied_counts: dict[str, int] = {}
+        stale_to_apply_rows: list[dict[str, Any]] = []
+        today = _now_eastern().date()
+
+        for row_num, row in enumerate(resp.get("values", []), start=2):
+            applied_raw = str(row[0]).strip().lower() if len(row) > 0 else ""
+            status_raw = str(row[1]).strip() if len(row) > 1 else ""
+            status_low = status_raw.lower()
+            date_found = str(row[2]).strip()[:10] if len(row) > 2 else ""
+            comp = str(row[3]).strip() if len(row) > 3 else ""
+            title = str(row[4]).strip() if len(row) > 4 else ""
+            notes = str(row[14]).strip() if len(row) > 14 else ""
+            raw_url = str(row[15]).strip() if len(row) > 15 else ""
+
             if comp and title:
                 rkey = canonical_role_key(comp, title)
                 if rkey[0] and rkey[1]:
                     role_keys.add(rkey)
-            if len(row) > 12 and str(row[12]).strip():
-                norm = normalize_url(str(row[12]).strip())
+            if raw_url:
+                norm = normalize_url(raw_url)
                 if norm:
                     urls.add(norm)
-        return urls, role_keys
+
+            # Skip auto-swept closed rows when learning user taste!
+            if status_low == "skipped" and "closed" not in notes.lower() and "auto-skipped" not in notes.lower() and "auto-swept" not in notes.lower():
+                if comp:
+                    skipped_company_counts[comp] = skipped_company_counts.get(comp, 0) + 1
+                if title:
+                    skipped_titles.append(title)
+            elif status_low == "rejected":
+                # Check if rejection happened within last 60 days
+                recent_rej = True
+                dm = re.search(r"(20\d{2}-\d{2}-\d{2})", f"{notes} {date_found}")
+                if dm:
+                    try:
+                        recent_rej = (today - dt.date.fromisoformat(dm.group(1))).days <= 60
+                    except Exception:
+                        recent_rej = True
+                if recent_rej and comp:
+                    rejected_companies.append(comp)
+            elif applied_raw in ("true", "yes", "1") or status_low in ("applied", "assessment", "interview", "offer"):
+                if comp:
+                    active_applied_counts[comp] = active_applied_counts.get(comp, 0) + 1
+            elif raw_url and status_low in ("", "to apply", "new"):
+                # Eligible for 9 AM closed-posting sweep if Date Found is at least 1 day old
+                age_days = 0
+                try:
+                    if date_found and len(date_found) == 10:
+                        age_days = (today - dt.date.fromisoformat(date_found)).days
+                except Exception:
+                    age_days = 0
+                if age_days >= 1:
+                    stale_to_apply_rows.append({
+                        "row": row_num,
+                        "company": comp,
+                        "title": title,
+                        "url": raw_url,
+                        "date_found": date_found,
+                    })
+
+        # Sweep oldest unapplied rows first (cap 45 per morning so sweep finishes in ~3-5s)
+        stale_to_apply_rows.sort(key=lambda x: (x.get("date_found") or "9999-99-99", x["row"]))
+        feedback_summary = _build_sheet_feedback_summary(
+            skipped_company_counts,
+            list(reversed(skipped_titles)),
+            list(reversed(rejected_companies)),
+            active_applied_counts,
+        )
+        return {
+            "urls": urls,
+            "role_keys": role_keys,
+            "feedback_summary": feedback_summary,
+            "stale_to_apply_rows": stale_to_apply_rows[:45],
+        }
     except Exception as exc:
-        _log(f"Sheet seen-URL/role check skipped: {str(exc)[:120]}")
-        return set(), set()
+        _log(f"Sheet intelligence read skipped: {str(exc)[:120]}")
+        return empty
+
+
+def _fetch_sheet_seen_data() -> tuple[set[str], set[tuple[str, str]]]:
+    """Backwards-compatible wrapper returning (seen_urls, seen_role_keys)."""
+    intel = _fetch_sheet_intelligence()
+    return intel["urls"], intel["role_keys"]
+
+
+def _sweep_closed_to_apply_rows(stale_rows: list[dict[str, Any]], date_str: str) -> dict[str, Any]:
+    """
+    9 AM Automatic Dead-Link Sweeper:
+    Checks stale (>=1d old) To Apply rows using ATS-native public JSON APIs and auto-skips confirmed closed links!
+    """
+    if not stale_rows:
+        return {"checked": 0, "closed_count": 0, "closed_companies": []}
+    try:
+        from loft_server import _check_job_links_batch, _skip_sheet_rows_batch  # Lazy import, zero circularity
+
+        check_res = _check_job_links_batch(
+            [{"row": r["row"], "url": r["url"]} for r in stale_rows],
+            force=True,
+        )
+        res_map = check_res.get("results") or {}
+        closed_rows: list[int] = []
+        closed_companies: list[str] = []
+        for r in stale_rows:
+            st = (res_map.get(str(r["row"])) or {}).get("status")
+            if st == "closed":
+                closed_rows.append(int(r["row"]))
+                if r.get("company"):
+                    closed_companies.append(str(r["company"]))
+        swept = 0
+        if closed_rows:
+            swept = _skip_sheet_rows_batch(closed_rows, note=f"Auto-swept closed posting on {date_str}")
+        return {
+            "checked": len(stale_rows),
+            "closed_count": swept,
+            "closed_companies": list(dict.fromkeys(closed_companies))[:12],
+        }
+    except Exception as exc:
+        _log(f"  Dead-link sweep warning: {str(exc)[:120]}")
+        return {"checked": 0, "closed_count": 0, "closed_companies": []}
+
+
+def _inject_run_summary_into_email_html(
+    email_html: str,
+    cost_stats: dict[str, Any] | None,
+    sweep_stats: dict[str, Any] | None,
+) -> str:
+    """Append a crisp Efficiency & Queue Hygiene card into the morning digest HTML email."""
+    cs = cost_stats or {}
+    sw = sweep_stats or {}
+    if not cs and not sw:
+        return email_html
+
+    cost_usd = float(cs.get("cost_usd") or 0.0)
+    cache_pct = int(cs.get("cache_hit_pct") or 0)
+    p_skip = int(cs.get("polish_skipped") or 0)
+    p_trig = int(cs.get("polish_triggered") or 0)
+    p_tot = p_skip + p_trig
+    closed_cnt = int(sw.get("closed_count") or 0)
+    checked_cnt = int(sw.get("checked") or 0)
+    closed_cos = sw.get("closed_companies") or []
+    pricing_notice = str(cs.get("pricing_notice") or "").strip()
+
+    bits = [f"💰 Est. Gemini Cost: <strong>${cost_usd:.3f}</strong>"]
+    if cs.get("input_tokens"):
+        bits.append(f"⚡ Cache Hit: <strong>{cache_pct}%</strong>")
+    if p_tot > 0:
+        bits.append(f"📝 Smart Polish Saved: <strong>{p_skip}/{p_tot}</strong>")
+    if checked_cnt > 0:
+        if closed_cnt > 0:
+            cos_txt = f" ({', '.join(closed_cos[:5])}{'…' if len(closed_cos) > 5 else ''})" if closed_cos else ""
+            bits.append(f"🧹 Auto-Cleaned Closed Links: <strong>{closed_cnt}</strong>{cos_txt}")
+        else:
+            bits.append(f"🧹 Dead-Link Sweep: <strong>0 closed</strong> ({checked_cnt} checked)")
+
+    notice_html = (
+        f'<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fef3c7;color:#92400e;font-size:12px;">⚠️ {pricing_notice}</div>'
+        if pricing_notice
+        else ""
+    )
+    card_html = (
+        '<div style="margin:18px auto 10px;max-width:720px;padding:12px 16px;border-radius:12px;'
+        'background:#f8fafc;border:1px solid #e2e8f0;font-family:Segoe UI,Arial,sans-serif;font-size:12.5px;color:#334155;">'
+        f'<div style="font-weight:700;color:#0f172a;margin-bottom:4px;">🤖 Lauren Run Efficiency &amp; Queue Hygiene</div>'
+        f'<div>{" &nbsp;•&nbsp; ".join(bits)}</div>'
+        f"{notice_html}"
+        "</div>"
+    )
+    if "</body>" in email_html:
+        return email_html.replace("</body>", f"{card_html}\n</body>", 1)
+    return email_html + "\n" + card_html
 
 
 def _upload_pdfs_to_github_branch(date_str: str, jobs: list[dict[str, Any]]) -> tuple[int, str, str]:
@@ -1342,11 +1702,29 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
                 rk = canonical_role_key(entry.get("company", ""), entry.get("title", ""))
                 if rk[0] and rk[1]:
                     seen_role_keys.add(rk)
-        sheet_seen_urls, sheet_seen_roles = _fetch_sheet_seen_data()
+        sheet_intel = _fetch_sheet_intelligence()
+        sheet_seen_urls = sheet_intel["urls"]
+        sheet_seen_roles = sheet_intel["role_keys"]
+        feedback_summary = sheet_intel["feedback_summary"]
+        stale_to_apply_rows = sheet_intel["stale_to_apply_rows"]
         if sheet_seen_urls or sheet_seen_roles:
             seen_urls |= sheet_seen_urls
             seen_role_keys |= sheet_seen_roles
-            _log(f"[1/6] Loaded {len(sheet_seen_urls)} URLs + {len(sheet_seen_roles)} unique (company, role) keys from Live Sheet")
+            _log(
+                f"[1/6] Loaded {len(sheet_seen_urls)} URLs + {len(sheet_seen_roles)} unique (company, role) keys "
+                f"+ preference feedback ({len(feedback_summary)}c) from Live Sheet"
+            )
+
+        sweep_stats: dict[str, Any] = {"checked": 0, "closed_count": 0, "closed_companies": []}
+        if not (import_path and import_path.exists()) and stale_to_apply_rows:
+            _log(f"[1/6] Sweeping {len(stale_to_apply_rows)} older To Apply rows for closed/expired postings...")
+            sweep_stats = _sweep_closed_to_apply_rows(stale_to_apply_rows, date_str)
+            _log(
+                f"[1/6] Dead-link sweep done: checked={sweep_stats['checked']}, "
+                f"auto-cleaned closed={sweep_stats['closed_count']} {sweep_stats.get('closed_companies') or []}"
+            )
+
+        cost_tracker = _RunCostTracker()
 
         fetched: dict[str, Any] = {}
         if import_path and import_path.exists():
@@ -1400,7 +1778,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
             progress=0.32,
             log_entry=f"Reviewing {len(candidates)} candidate roles",
         )
-        selected = _score_and_select_jobs(client, candidates, ctx)
+        selected = _score_and_select_jobs(client, candidates, ctx, feedback_summary=feedback_summary, cost_tracker=cost_tracker)
         del fetched, candidates
         gc.collect()
         _log(f"[2/6] Selected {len(selected)} strong matches via {DEFAULT_GEMINI_MODEL}")
@@ -1437,7 +1815,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
             today_iso = dt.date.today().isoformat()
             cache_dirty = False
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-                futs = {pool.submit(_research_company, client, comp, roles): comp for comp, roles in uncached_companies.items()}
+                futs = {pool.submit(_research_company, client, comp, roles, cost_tracker): comp for comp, roles in uncached_companies.items()}
                 for fut in concurrent.futures.as_completed(futs):
                     comp = futs[fut]
                     try:
@@ -1480,6 +1858,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
                     ctx,
                     date_human,
                     False,
+                    cost_tracker=cost_tracker,
                 )
             except Exception as t0_exc:
                 msg = f"{j0.get('company')} - {j0.get('title')}: {t0_exc}"
@@ -1503,6 +1882,8 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
                         ctx,
                         date_human,
                         False,
+                        "",
+                        cost_tracker,
                     ): (i, j)
                     for i, j in enumerate(selected[1:], 2)
                 }
@@ -1551,6 +1932,13 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
                 "linkedin_dm": tailored["linkedin_dm"],
             })
 
+        cost_stats = cost_tracker.to_dict()
+        _log(
+            f"[4/6] Gemini Run Cost Summary: est=${cost_stats['cost_usd']:.4f} | "
+            f"in={cost_stats['input_tokens']} (cached={cost_stats['cached_tokens']}, {cost_stats['cache_hit_pct']}%) | "
+            f"out={cost_stats['output_tokens']} | polish_saved={cost_stats['polish_skipped']}/{cost_stats['polish_skipped'] + cost_stats['polish_triggered']}"
+        )
+
         state_file = day_dir / "phase1_state.json"
         state_file.write_text(
             json.dumps(
@@ -1560,6 +1948,8 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
                     "day_dir": str(day_dir.resolve()),
                     "items": phase1_items,
                     "failed_roles": failed_roles,
+                    "cost_stats": cost_stats,
+                    "sweep_stats": sweep_stats,
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -1598,6 +1988,8 @@ def run_lauren_deliver(state_file: Path) -> dict[str, Any]:
         day_dir = Path(payload["day_dir"])
         phase1_items = payload.get("items") or []
         failed_roles = list(payload.get("failed_roles") or [])
+        cost_stats = payload.get("cost_stats") or {}
+        sweep_stats = payload.get("sweep_stats") or {}
         seen_store = load_seen()
         bank = load_candidate_bank(ROOT_DIR)
 
@@ -1696,6 +2088,8 @@ def run_lauren_deliver(state_file: Path) -> dict[str, Any]:
             log_entry="Sending email digest with ZIP attachment",
         )
         email_html = (day_dir / "email_digest.html").read_text(encoding="utf-8")
+        email_html = _inject_run_summary_into_email_html(email_html, cost_stats, sweep_stats)
+        (day_dir / "email_digest.html").write_text(email_html, encoding="utf-8")
         zip_path = day_dir / f"Nitin_JobAgent_{date_str}_Tailored_PDFs.zip"
         nc_count = sum(1 for j in daily_jobs if j.get("nc_local"))
         nc_tag = f" ({nc_count} NC Local)" if nc_count else ""

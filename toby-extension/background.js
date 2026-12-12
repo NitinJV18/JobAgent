@@ -187,17 +187,58 @@ function broadcastSheetUpdateToLoft(payload) {
   });
 }
 
+function pickNextQueueJob(queueList, excludeRow = 0) {
+  const ex = Number(excludeRow || 0);
+  const items = (Array.isArray(queueList) ? queueList : []).filter(
+    (j) => j && j.url && Number(j.row || 0) !== ex,
+  );
+  if (!items.length) return null;
+  items.sort(
+    (a, b) =>
+      (b.is_christian_org ? 1 : 0) - (a.is_christian_org ? 1 : 0) ||
+      (b.nc_local ? 1 : 0) - (a.nc_local ? 1 : 0) ||
+      String(b.date_found || '').localeCompare(String(a.date_found || '')) ||
+      Number(b.row || 0) - Number(a.row || 0),
+  );
+  return items[0];
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_START_JOB') {
     const job = msg.job || {};
     chrome.storage.local.set({ activeJob: { ...job, savedAt: Date.now() } }, () => {
       if (job.url) {
-        chrome.tabs.create({ url: job.url }, (tab) => {
-          sendResponse({ ok: true, tabId: tab?.id });
-        });
+        if (msg.inCurrentTab && sender?.tab?.id) {
+          chrome.tabs.update(sender.tab.id, { url: job.url }, (tab) => {
+            sendResponse({ ok: true, tabId: tab?.id });
+          });
+        } else {
+          chrome.tabs.create({ url: job.url }, (tab) => {
+            sendResponse({ ok: true, tabId: tab?.id });
+          });
+        }
       } else {
         sendResponse({ ok: false, error: 'Missing job URL' });
       }
+    });
+    return true;
+  }
+
+  if (msg?.type === 'TOBY_PIN_EXTERNAL_APPLY') {
+    const job = msg.job || {};
+    if (!job.row && !job.company) {
+      sendResponse({ ok: false });
+      return true;
+    }
+    const pinned = {
+      ...job,
+      savedAt: Date.now(),
+      pinnedAt: Date.now(),
+      pinnedFromLinkedIn: true,
+      sourceTabId: sender?.tab?.id || null,
+    };
+    chrome.storage.local.set({ pinnedLinkedInJob: pinned, activeJob: pinned }, () => {
+      sendResponse({ ok: true });
     });
     return true;
   }
@@ -223,8 +264,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // prefer the parent tab URL when available, and also cross-match by gh_jid / token!
       const pageUrl = (isGreenhouseEmbedUrl(frameUrl) && tabUrl) ? tabUrl : (frameUrl || tabUrl);
       const pageTitle = (isGreenhouseEmbedUrl(frameUrl) && sender?.tab?.title) ? sender.tab.title : (msg.pageTitle || sender?.tab?.title || '');
-      const stored = await chrome.storage.local.get(['activeJob']);
+      const stored = await chrome.storage.local.get(['activeJob', 'pinnedLinkedInJob']);
       let job = stored.activeJob || null;
+      const pinnedLi = stored.pinnedLinkedInJob || null;
 
       const isFresh = job && Date.now() - (job.savedAt || 0) < 90 * 60 * 1000;
       const sameTailoredTab = Boolean(
@@ -238,6 +280,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           /linkedin\.com|joinhandshake\.com/i.test(job.url) &&
           companyMatchesPage(job.company, pageUrl, pageTitle),
       );
+      // LinkedIn -> External ATS Handoff: when you click Apply on LinkedIn and an external ATS tab opens
+      // (even with a non-obvious Workday/Greenhouse tenant slug!), honor the pinned LinkedIn job for 2 minutes
+      // as long as there is no explicit Workday Req-ID mismatch!
+      const isExternalAtsTab = !/linkedin\.com/i.test(pageUrl);
+      const pinnedHandoffMatch = Boolean(
+        isExternalAtsTab &&
+          pinnedLi &&
+          Date.now() - (pinnedLi.pinnedAt || 0) < 120 * 1000 &&
+          ((sender?.tab?.openerTabId && pinnedLi.sourceTabId && sender.tab.openerTabId === pinnedLi.sourceTabId) ||
+            companyMatchesPage(pinnedLi.company, pageUrl, pageTitle)),
+      );
+      let pinnedReqConflict = false;
+      if (pinnedHandoffMatch && /myworkday/i.test(pageUrl) && /myworkday/i.test(pinnedLi?.url || '')) {
+        try {
+          const rA = extractWorkdayReqId(new URL(pageUrl).pathname);
+          const rB = extractWorkdayReqId(new URL(pinnedLi.url).pathname);
+          if (rA && rB && rA !== rB) pinnedReqConflict = true;
+        } catch {}
+      }
       const urlMatches =
         isFresh &&
         job?.url &&
@@ -258,6 +319,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         if (matched) {
           job = { ...matched, savedAt: Date.now() };
+          await chrome.storage.local.set({ activeJob: job });
+        } else if (pinnedHandoffMatch && !pinnedReqConflict) {
+          // Exact handoff from the LinkedIn job tab where Nitin just clicked Apply!
+          job = { ...pinnedLi, savedAt: Date.now() };
           await chrome.storage.local.set({ activeJob: job });
         } else {
           // NEVER reuse an unrelated company's activeJob! Refusing to attach a wrong resume is strictly safer.
@@ -439,14 +504,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg?.type === 'TOBY_MARK_APPLIED' || msg?.type === 'TOBY_SKIP_JOB') {
+  if (msg?.type === 'TOBY_MARK_APPLIED' || msg?.type === 'TOBY_SKIP_JOB' || msg?.type === 'TOBY_RESTORE_JOB') {
     (async () => {
       const job = msg.job || {};
       if (!job.row) {
         sendResponse({ ok: false, error: 'Missing sheet row' });
         return;
       }
-      const endpoint = msg.type === 'TOBY_SKIP_JOB' ? '/api/toby/skip' : '/api/toby/mark-applied';
+      const endpoint =
+        msg.type === 'TOBY_SKIP_JOB'
+          ? '/api/toby/skip'
+          : msg.type === 'TOBY_RESTORE_JOB'
+            ? '/api/toby/restore'
+            : '/api/toby/mark-applied';
       try {
         const res = await fetch(`${RENDER_BASE}${endpoint}`, {
           method: 'POST',
@@ -459,11 +529,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }),
         });
         const data = await res.json();
-        if (data.ok) broadcastSheetUpdateToLoft(data);
-        sendResponse({ ok: Boolean(data.ok), data });
+        let nextJob = null;
+        if (data.ok) {
+          broadcastSheetUpdateToLoft(data);
+          const queueJobs = data.snapshot?.toby?.jobs || data.jobs || [];
+          if (Array.isArray(queueJobs)) {
+            await chrome.storage.local.set({ cachedTobyQueue: { jobs: queueJobs, savedAt: Date.now() } });
+            nextJob = pickNextQueueJob(queueJobs, job.row);
+          }
+        }
+        sendResponse({ ok: Boolean(data.ok), data, nextJob });
       } catch (err) {
         sendResponse({ ok: false, error: String(err) });
       }
+    })();
+    return true;
+  }
+
+  if (msg?.type === 'TOBY_GET_NEXT_JOB') {
+    (async () => {
+      const excludeRow = Number(msg.excludeRow || 0);
+      try {
+        const st = await chrome.storage.local.get(['cachedTobyQueue']);
+        const cached = st.cachedTobyQueue;
+        if (cached && Array.isArray(cached.jobs) && Date.now() - (cached.savedAt || 0) < 2 * 60 * 1000) {
+          const nxt = pickNextQueueJob(cached.jobs, excludeRow);
+          if (nxt) {
+            sendResponse({ ok: true, nextJob: nxt });
+            return;
+          }
+        }
+        const res = await fetch(`${RENDER_BASE}/api/loft/sync?t=${Date.now()}`);
+        if (res.ok) {
+          const snap = await res.json();
+          const jobs = snap?.toby?.jobs || [];
+          await chrome.storage.local.set({ cachedTobyQueue: { jobs, savedAt: Date.now() } });
+          sendResponse({ ok: true, nextJob: pickNextQueueJob(jobs, excludeRow) });
+          return;
+        }
+      } catch {}
+      sendResponse({ ok: false, nextJob: null });
     })();
     return true;
   }

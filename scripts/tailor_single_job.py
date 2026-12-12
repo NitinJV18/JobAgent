@@ -317,6 +317,7 @@ def run_tailor_single(payload: dict[str, Any]) -> dict[str, Any]:
     title_hint = str(payload.get("title") or "").strip()
     location_hint = str(payload.get("location") or "").strip()
     jd_raw = str(payload.get("jd_text") or "").strip()
+    custom_instructions = str(payload.get("custom_instructions") or "").strip()[:900]
 
     # If JD wasn't scraped in-browser (e.g. user pasted a bare URL in the Loft), fetch it live!
     if len(jd_raw) < 220 and url:
@@ -419,7 +420,15 @@ def run_tailor_single(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
     # Step 2: Tailor 100%-ATS Resume + Plain-English Human Cover Letter!
-    tailored = _tailor_one_job(client, job, company_research, ctx, date_human, include_dm=False)
+    tailored = _tailor_one_job(
+        client,
+        job,
+        company_research,
+        ctx,
+        date_human,
+        include_dm=False,
+        custom_instructions=custom_instructions,
+    )
     spec = dict(tailored["spec"])
     doc_stem = build_short_doc_stem(company, title)
     spec["doc_stem"] = doc_stem
@@ -487,6 +496,7 @@ def run_tailor_single(payload: dict[str, Any]) -> dict[str, Any]:
         "resume_b64": res_b64,
         "cover_letter_b64": cl_b64,
         "cover_letter_text": cl_body_text,
+        "ats_matched_keywords": (ats_audit.get("matched_keywords") or [])[:16],
         "ats_missing_truthful": ats_audit.get("missing_truthful_keywords") or [],
     }
 

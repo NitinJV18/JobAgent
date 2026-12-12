@@ -2946,8 +2946,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.11 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.11 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.12 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.12 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -3054,14 +3054,116 @@
       const btn = e.currentTarget;
       btn.textContent = 'Saving...';
       chrome.runtime.sendMessage({ type: 'TOBY_MARK_APPLIED', job }, (r) => {
-        btn.textContent = r?.ok ? '✅ Synced to Sheet!' : '⚠️ Retry';
+        if (r?.ok) {
+          try {
+            if (job?.row) sessionStorage.setItem(`toby_auto_applied_row_${job.row}`, '1');
+          } catch {}
+          showAppliedChainBanner(job, r.nextJob || null, false);
+        } else {
+          btn.textContent = '⚠️ Retry';
+        }
       });
     });
     bar.querySelector('#toby-skip-btn')?.addEventListener('click', (e) => {
       const btn = e.currentTarget;
       btn.textContent = 'Skipping...';
       chrome.runtime.sendMessage({ type: 'TOBY_SKIP_JOB', job }, (r) => {
-        btn.textContent = r?.ok ? '⏭ Skipped!' : '⚠️ Retry';
+        if (r?.ok) {
+          showAppliedChainBanner(job, r.nextJob || null, false, 'skipped');
+        } else {
+          btn.textContent = '⚠️ Retry';
+        }
+      });
+    });
+  }
+
+  function showAppliedChainBanner(job, nextJob = null, autoDetected = false, mode = 'applied') {
+    if (window !== window.top) return;
+    let bar = document.getElementById('toby-ext-banner');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'toby-ext-banner';
+      Object.assign(bar.style, {
+        position: 'fixed',
+        top: '14px',
+        right: '14px',
+        zIndex: '2147483647',
+        borderRadius: '15px',
+        color: '#ffffff',
+        fontFamily: 'system-ui,-apple-system,Segoe UI,sans-serif',
+        fontSize: '12.5px',
+        fontWeight: '600',
+        boxShadow: '0 14px 34px rgba(0,0,0,0.38)',
+        maxWidth: '405px',
+        lineHeight: '1.35',
+        transition: 'all 0.2s ease',
+      });
+      document.body.appendChild(bar);
+    }
+    bannerMinimized = false;
+    bar.style.background = mode === 'skipped' ? 'rgba(30, 41, 59, 0.96)' : 'rgba(6, 78, 59, 0.97)';
+    bar.style.border = `2px solid ${mode === 'skipped' ? '#94a3b8' : '#34d399'}`;
+    bar.style.padding = '12px 14px';
+
+    const comp = job?.company || 'Application';
+    const headline =
+      mode === 'skipped'
+        ? `⏭ Skipped ${comp} in your Live Sheet.`
+        : autoDetected
+          ? `🎉 Confirmation detected — auto-marked ${comp} as Applied!`
+          : `✅ Marked ${comp} as Applied in your Live Sheet!`;
+
+    const nextShortTitle = nextJob ? String(nextJob.title || '').slice(0, 30) : '';
+    const nextLabel = nextJob
+      ? `▶ Next: ${nextJob.company}${nextShortTitle ? ` — ${nextShortTitle}` : ''}`
+      : '▶ Open Next Role';
+
+    bar.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+        <div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.12 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div>${headline}</div>
+        </div>
+        <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
+        <button id="toby-next-role-btn" style="border:none;border-radius:8px;padding:6px 11px;background:linear-gradient(135deg,#10b981,#059669);color:#ffffff;font-weight:800;font-size:11.5px;cursor:pointer;max-width:270px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${nextLabel}</button>
+        ${job?.row ? `<button id="toby-undo-applied-btn" style="border:1px solid rgba(255,255,255,0.38);border-radius:8px;padding:5px 9px;background:rgba(255,255,255,0.12);color:#f8fafc;font-weight:700;font-size:11.5px;cursor:pointer;">↩ Undo</button>` : ''}
+      </div>
+    `;
+
+    bar.querySelector('#toby-close-btn')?.addEventListener('click', () => bar.remove());
+    bar.querySelector('#toby-next-role-btn')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      const launch = (target) => {
+        if (!target?.url) {
+          btn.textContent = '🎉 Queue all caught up!';
+          return;
+        }
+        btn.textContent = `🚀 Opening ${target.company}...`;
+        chrome.runtime.sendMessage({ type: 'TOBY_START_JOB', job: target, inCurrentTab: false });
+      };
+      if (nextJob?.url) {
+        launch(nextJob);
+      } else {
+        btn.textContent = '⏳ Finding next role...';
+        chrome.runtime.sendMessage({ type: 'TOBY_GET_NEXT_JOB', excludeRow: job?.row || 0 }, (r) => {
+          launch(r?.nextJob || null);
+        });
+      }
+    });
+    bar.querySelector('#toby-undo-applied-btn')?.addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      btn.textContent = 'Undoing...';
+      chrome.runtime.sendMessage({ type: 'TOBY_RESTORE_JOB', job }, (r) => {
+        if (r?.ok) {
+          try {
+            if (job?.row) sessionStorage.removeItem(`toby_auto_applied_row_${job.row}`);
+          } catch {}
+          showBanner(`↩ Restored ${comp} back to To Apply in your Sheet!`, job, true, 0);
+        } else {
+          btn.textContent = '⚠️ Retry Undo';
+        }
       });
     });
   }
@@ -3363,6 +3465,7 @@
         if (retryCount < 10) scheduleCheck(750, retryCount + 1);
         return;
       }
+      if (prefillWorkdaySignInEmail()) return;
 
       const step = detectWorkdayStep();
       if (!step) return;
@@ -3511,11 +3614,170 @@
     );
   }
 
+  // Auto-Detect Application Confirmation Screens -> Auto-"Mark Applied" + "▶ Next Role" chaining!
+  function detectApplicationConfirmation() {
+    if (/linkedin\.com|joinhandshake\.com/i.test(window.location.hostname)) return false;
+    // Strict guard: never trigger if an active application form is still visible!
+    const activeFormNodes = Array.from(
+      document.querySelectorAll(
+        'input[type="file"], input#first_name, input#_systemfield_name, input[name="resume"], input[data-automation-id="legalNameSection_firstName"], [data-test="personal-information"]',
+      ),
+    ).filter((n) => isVisible(n));
+    if (activeFormNodes.length > 0) return false;
+    if (collectUnfilledFields().length >= 3) return false;
+
+    const explicitNode = document.querySelector(
+      '[data-automation-id="thankYouMessage"], [data-test="confirmation-page"], #application_confirmation, .application-confirmation, .confirmation-page',
+    );
+    if (explicitNode && isVisible(explicitNode)) return true;
+
+    const pathLow = (window.location.pathname || '').toLowerCase();
+    const urlConfirm = /\/(?:confirmation|thanks|thank-you|submitted)\/?$/.test(pathLow);
+    const bodyClone = document.body?.innerText || '';
+    const sample = bodyClone.slice(0, 4500);
+    const strongCopy =
+      /thank\s+you\s+for\s+(?:applying|your\s+application|submitting\s+your\s+application)|your\s+application\s+has\s+been\s+(?:submitted|received)|we\s+(?:have\s+)?received\s+your\s+application|application\s+(?:successfully\s+)?submitted|application\s+sent\b/i.test(
+        sample,
+      );
+    if (strongCopy) return true;
+    if (urlConfirm && /thank\s+you|submitted|received/i.test(sample)) return true;
+    return false;
+  }
+
+  let confirmWatcherStarted = false;
+  let confirmInFlight = false;
+  function startSubmissionConfirmationWatcher() {
+    if (confirmWatcherStarted || window !== window.top) return;
+    if (/linkedin\.com|joinhandshake\.com/i.test(window.location.hostname)) return;
+    confirmWatcherStarted = true;
+    let cTimer = null;
+
+    const checkConfirm = async () => {
+      if (confirmInFlight) return;
+      if (!detectApplicationConfirmation()) return;
+      confirmInFlight = true;
+      try {
+        if (!currentJob) {
+          await ensureJobAndPdfsLoaded(false);
+        }
+        const job = currentJob;
+        if (!job?.row) return;
+        const flagKey = `toby_auto_applied_row_${job.row}`;
+        try {
+          if (sessionStorage.getItem(flagKey) === '1') return;
+        } catch {}
+
+        const resp = await new Promise((resolve) => {
+          chrome.runtime.sendMessage({ type: 'TOBY_MARK_APPLIED', job }, (r) => resolve(r || {}));
+        });
+        if (resp?.ok) {
+          try {
+            sessionStorage.setItem(flagKey, '1');
+          } catch {}
+          showAppliedChainBanner(job, resp.nextJob || null, true, 'applied');
+        }
+      } finally {
+        confirmInFlight = false;
+      }
+    };
+
+    setTimeout(checkConfirm, 900);
+    const obs = new MutationObserver(() => {
+      clearTimeout(cTimer);
+      cTimer = setTimeout(checkConfirm, 800);
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+    window.addEventListener('popstate', () => {
+      clearTimeout(cTimer);
+      cTimer = setTimeout(checkConfirm, 900);
+    });
+  }
+
+  // Workday Sign-In / Create Account Email Prefill (NEVER touches password fields — leaves password to Chrome!)
+  function prefillWorkdaySignInEmail() {
+    if (!isWorkdaySite()) return false;
+    const isAuthView = Boolean(
+      document.querySelector(
+        '[data-automation-id="signInContent"], [data-automation-id="createAccountContent"], [data-automation-id="signInForm"], input[type="password"]',
+      ),
+    );
+    if (!isAuthView) return false;
+    const emailInp =
+      document.querySelector('input[data-automation-id="email"]') ||
+      document.querySelector('[data-automation-id="signInContent"] input[type="text"], [data-automation-id="signInContent"] input[type="email"]') ||
+      document.querySelector('input[type="email"][autocomplete="username"], input[type="email"]');
+    if (!emailInp || emailInp.disabled || emailInp.readOnly || !isVisible(emailInp)) return false;
+    if (!(emailInp.value || '').trim()) {
+      setVal(emailInp, P.email);
+      emailInp.dispatchEvent(new Event('blur', { bubbles: true }));
+      highlightField(emailInp, '#38bdf8');
+      showBanner(
+        '🔐 Workday Sign-In detected — prefilled your email! Sign in with Chrome Password Manager and Toby will auto-fill Step 1 right after.',
+        currentJob,
+        true,
+        0,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  // LinkedIn -> External ATS Handoff: pins the matched Sheet job when you click Apply on linkedin.com/jobs/*
+  // so destination Workday/Greenhouse/Ashby tabs with non-obvious URL slugs still get your exact tailored PDF!
+  let liHandoffStarted = false;
+  function startLinkedInApplyHandoff() {
+    if (liHandoffStarted || !/linkedin\.com$/i.test(window.location.hostname)) return;
+    liHandoffStarted = true;
+    let lastHref = '';
+
+    const syncLinkedInJob = async () => {
+      if (window.location.href === lastHref && currentJob?.row) return;
+      lastHref = window.location.href;
+      await ensureJobAndPdfsLoaded(true);
+    };
+    syncLinkedInJob();
+
+    document.addEventListener(
+      'click',
+      (ev) => {
+        const target = ev.target?.closest?.('button, a');
+        if (!target) return;
+        const txt = `${target.innerText || ''} ${target.getAttribute('aria-label') || ''}`.trim();
+        if (/\bapply\b/i.test(txt) && !/applied/i.test(txt)) {
+          if (currentJob?.row) {
+            chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: currentJob });
+          } else {
+            ensureJobAndPdfsLoaded(true).then((loaded) => {
+              if (loaded?.job?.row) {
+                chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: loaded.job });
+              }
+            });
+          }
+        }
+      },
+      true,
+    );
+
+    const obs = new MutationObserver(() => {
+      if (window.location.href !== lastHref) {
+        setTimeout(syncLinkedInJob, 700);
+      }
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
   // Auto-run smoothly ~1.2s after ATS form renders
   setTimeout(() => {
+    prefillWorkdaySignInEmail();
     runTobyFill(false);
     startWorkdayStepWatcher();
     startSmartRecruitersStepWatcher();
     startAshbyTabWatcher();
+    startSubmissionConfirmationWatcher();
+    startLinkedInApplyHandoff();
   }, 1200);
 })();

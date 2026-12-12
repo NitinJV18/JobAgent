@@ -822,6 +822,143 @@ def _check_single_job_link(
     return {"status": "unknown", "reason": f"Site check inconclusive ({code or 'timeout'})", "checked_at": checked_at}
 
 
+_OUTREACH_DM_CACHE: dict[str, dict[str, Any]] = {}
+_OUTREACH_DM_LOCK = threading.Lock()
+
+
+def _fallback_outreach_dms(company: str, title: str, is_faith: bool = False) -> dict[str, str]:
+    """Warm, human, zero-dash <280 char outreach templates if Gemini is unavailable."""
+    comp = (company or "your team").strip()
+    role = (title or "this role").strip()
+    if is_faith:
+        alumni = (
+            f"Hi! Fellow NC State grad student here (MEM '27). I just applied for the {role} role at {comp} "
+            f"and love how your team pairs great work with real ministry impact. Would love to connect and hear what you enjoy most about working there!"
+        )
+        recruiter = (
+            f"Hi! I am finishing my Master of Engineering Management at NC State (4 yrs SWE and program ops) "
+            f"and just applied for the {role} role at {comp}. Your mission really resonates with my church and campus ministry background, and I would love to connect!"
+        )
+    else:
+        alumni = (
+            f"Hi! Fellow Wolfpack member here finishing my Master of Engineering Management at NC State (May 2027). "
+            f"I just applied for the {role} role at {comp} and would love to connect and hear about your experience on the team!"
+        )
+        recruiter = (
+            f"Hi! I am an NC State Master of Engineering Management candidate (May 2027, 4 yrs SWE and ops background) "
+            f"who just applied for the {role} opening at {comp}. Would love to connect and share a quick project I built that relates closely to the team."
+        )
+    followup = (
+        f"Thanks so much for connecting! I recently applied for the {role} role at {comp} after building several product and operations case studies during my grad program at NC State. "
+        f"If you ever have 10 minutes for a quick chat about what the team looks for, I would really appreciate it."
+    )
+    return {
+        "alumni_note": sanitize_no_dashes(alumni)[:295],
+        "recruiter_note": sanitize_no_dashes(recruiter)[:295],
+        "followup_note": sanitize_no_dashes(followup)[:480],
+    }
+
+
+def _generate_outreach_dms(payload: dict[str, Any]) -> dict[str, Any]:
+    """Generate 1-click <280 char NC State Alumni + Recruiter LinkedIn DMs using Flash-Lite + cached company research."""
+    company = str(payload.get("company") or "").strip()
+    title = str(payload.get("title") or "").strip()
+    track = str(payload.get("track") or "").strip()
+    is_faith = bool(payload.get("is_christian_org"))
+    angle = str(payload.get("angle") or "").strip()[:160]
+    force = bool(payload.get("force"))
+    if not company:
+        return {"ok": False, "error": "Missing company name"}
+
+    cache_key = f"{company.lower()}::{title.lower()}::{angle.lower()}"
+    if not force:
+        with _OUTREACH_DM_LOCK:
+            cached = _OUTREACH_DM_CACHE.get(cache_key)
+            if cached:
+                return {"ok": True, "cached": True, **cached}
+
+    # Pull cached 14-day company research from disk/GitHub cache (fast, $0!) if present
+    research_snippet = ""
+    try:
+        cache_path = ROOT_DIR / "output" / "company_research_cache.json"
+        if cache_path.exists():
+            cdata = json.loads(cache_path.read_text(encoding="utf-8"))
+            ck = re.sub(r"[\s,]+(?:inc|llc|ltd|corp|corporation|plc)\.?\s*$", "", company.lower().split("/")[0].strip())
+            ck = re.sub(r"[^a-z0-9]+", "", ck)
+            entry = cdata.get(ck) if isinstance(cdata, dict) else None
+            if isinstance(entry, dict) and entry.get("summary"):
+                research_snippet = str(entry["summary"])[:600]
+    except Exception:
+        pass
+
+    fallback = _fallback_outreach_dms(company, title, is_faith=is_faith)
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {"ok": True, "source": "template", **fallback}
+
+    faith_hint = (
+        "This is a Christian / faith-based organization: warmly and naturally mention Nitin's Raleigh church/worship/campus ministry involvement without sounding preachy. "
+        if is_faith
+        else ""
+    )
+    angle_hint = f"Extra user angle to include: {angle}\n" if angle else ""
+    prompt = (
+        "Write 3 genuine, warm, casual LinkedIn messages for Nitin Jeremiah Vedanand "
+        "(NC State Master of Engineering Management graduating May 2027, 3.9 GPA; 2 yrs SWE & Agile OKRs at Amdocs; "
+        "Program Manager Assistant at NC State; portfolio at nitinjv.me).\n"
+        f"Target company: {company}\n"
+        f"Target role: {title or 'Product / Operations role'}\n"
+        f"Track: {track or 'Product / Operations'}\n"
+        f"{faith_hint}{angle_hint}"
+        f"Company context (optional hook, use only if natural): {research_snippet or 'None'}\n\n"
+        "STRICT RULES:\n"
+        "1. `alumni_note`: <= 275 characters (LinkedIn connection request limit is 300!). Friendly Wolfpack-to-Wolfpack tone.\n"
+        "2. `recruiter_note`: <= 275 characters. Direct, respectful, grounded, zero fluff.\n"
+        "3. `followup_note`: 2-3 short sentences (<= 420 chars) to send after they accept.\n"
+        "4. Sound 100% human. NEVER use AI buzzwords (delve, leverage, synergy, thrilled, passionate, resonate, spearhead, tapestry).\n"
+        "5. STRICTLY ZERO dashes anywhere (no em dashes, en dashes, or hyphens).\n\n"
+        'Return ONLY valid JSON: {"alumni_note": "...", "recruiter_note": "...", "followup_note": "..."}'
+    )
+    model = os.environ.get("TOBY_GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    try:
+        req_body: dict[str, Any] = {
+            "model": model,
+            "input": prompt,
+            "store": False,
+        }
+        if "flash-lite" in model.lower():
+            req_body["generation_config"] = {"thinking_level": "minimal"}
+        req = urllib.request.Request(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            data=json.dumps(req_body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=18) as resp:
+            raw_json = json.loads(resp.read().decode("utf-8"))
+        out_txt = ""
+        for item in raw_json.get("outputs") or []:
+            if isinstance(item, dict) and item.get("text"):
+                out_txt += str(item["text"])
+        m = re.search(r"\{[\s\S]*\}", out_txt)
+        parsed = json.loads(m.group(0)) if m else {}
+        if isinstance(parsed, dict) and parsed.get("alumni_note") and parsed.get("recruiter_note"):
+            res = {
+                "alumni_note": sanitize_no_dashes(str(parsed["alumni_note"]).strip())[:295],
+                "recruiter_note": sanitize_no_dashes(str(parsed["recruiter_note"]).strip())[:295],
+                "followup_note": sanitize_no_dashes(str(parsed.get("followup_note") or fallback["followup_note"]).strip())[:480],
+                "source": model,
+            }
+            with _OUTREACH_DM_LOCK:
+                if len(_OUTREACH_DM_CACHE) >= 60:
+                    _OUTREACH_DM_CACHE.pop(next(iter(_OUTREACH_DM_CACHE)))
+                _OUTREACH_DM_CACHE[cache_key] = res
+            return {"ok": True, "cached": False, **res}
+    except Exception:
+        pass
+    return {"ok": True, "source": "template", **fallback}
+
+
 def _check_job_links_batch(items: list[dict[str, Any]], force: bool = False) -> dict[str, Any]:
     """Check up to 60 queued job links concurrently with a 30-min bounded in-memory cache."""
     clean_items: list[tuple[str, str]] = []
@@ -2181,6 +2318,16 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 return
             res = _toby_smart_fill_gemini(body)
             self._send_json(200 if res.get("ok") else 502, res)
+            return
+
+        if self.path.startswith("/api/toby/outreach-dm"):
+            try:
+                body = self._read_json_body(max_bytes=50_000) or {}
+            except Exception as exc:
+                self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+                return
+            res = _generate_outreach_dms(body)
+            self._send_json(200 if res.get("ok") else 400, res)
             return
 
         if self.path.startswith("/api/toby/check-links"):

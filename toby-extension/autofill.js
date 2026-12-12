@@ -1274,45 +1274,22 @@
       });
     });
 
-    // 4. Unchecked radio groups
-    const seenRadios = new Set();
-    qsaDeep('input[type=radio]').forEach((rad) => {
-      if (rad.disabled || !rad.name || seenRadios.has(rad.name)) return;
-      seenRadios.add(rad.name);
-      const group = qsaDeep(`input[type=radio][name="${CSS.escape(rad.name)}"]`);
-      if (group.some((r) => r.checked)) return;
-      if (!group.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) return;
-      const wrap = closestDeep(
-        rad,
-        'spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"]',
-      );
-      const label = (wrap?.querySelector('legend,label,h3,h4,spl-typography-label')?.innerText || getRichLabel(rad))
-        .trim()
-        .replace(/\s+/g, ' ')
-        .slice(0, 280);
-      const options = [];
+    // 4. Unchecked radio groups (supports Light DOM, Shadow DOM `spl-radio-group`/`spl-radio` with empty or unique names, and `[role="radio"]`!)
+    collectRadioGroups().forEach((rg) => {
+      if (rg.checkedItem) return;
+      if (!rg.items.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) return;
+      if (!rg.options.length) return;
       const id = `tf_${seq++}`;
-      group.forEach((r) => {
-        r.setAttribute('data-toby-id', id);
-        const optTxt = (
-          closestDeep(r, 'label')?.innerText ||
-          (r.id && getByIdDeep(r.id, r) && (r.getRootNode?.()?.querySelector?.(`label[for="${CSS.escape(r.id)}"]`)?.innerText || document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText)) ||
-          closestDeep(r, 'spl-radio')?.innerText ||
-          r.value ||
-          ''
-        ).trim();
-        if (optTxt) options.push(optTxt);
+      rg.items.forEach((r) => r.setAttribute('data-toby-id', id));
+      fields.push({
+        id,
+        kind: 'radio',
+        section: getSectionHeading(rg.wrap || rg.items[0]),
+        label: rg.label,
+        hint: getFieldHint(rg.wrap || rg.items[0]),
+        options: rg.options,
+        required: rg.required,
       });
-      if (options.length > 0) {
-        fields.push({
-          id,
-          kind: 'radio',
-          section: getSectionHeading(rad),
-          label,
-          options,
-          required: isFieldRequired(rad, label),
-        });
-      }
     });
 
     // 5. Ashby / custom Yes-No & multi-choice pill button groups
@@ -1326,7 +1303,7 @@
 
     const seenBtnGrps = new Set();
     qsaDeep('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], [role="radiogroup"]').forEach((grp) => {
-      if (seenBtnGrps.has(grp) || !isVisible(grp) || qsDeep('input[type=radio]', grp)) return;
+      if (seenBtnGrps.has(grp) || !isVisible(grp) || qsDeep('input[type=radio], [role="radio"], spl-radio', grp)) return;
       seenBtnGrps.add(grp);
       const btns = qsaDeep('button', grp).filter((b) => isVisible(b));
       if (btns.length < 2 || btns.length > 8) return;
@@ -1488,6 +1465,224 @@
     return false;
   }
 
+  function isRadioChecked(r) {
+    if (!r) return false;
+    if (r.checked) return true;
+    if (r.getAttribute?.('aria-checked') === 'true') return true;
+    const splRad = closestDeep(r, 'spl-radio');
+    if (splRad) {
+      if (splRad.checked === true) return true;
+      const chAttr = splRad.getAttribute?.('checked');
+      if (chAttr !== null && chAttr !== undefined && chAttr !== 'false') return true;
+    }
+    return false;
+  }
+
+  function getRadioOptionText(r) {
+    if (!r) return '';
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const splRad = closestDeep(r, 'spl-radio');
+    if (splRad) {
+      const lblAttr = clean(splRad.getAttribute?.('label'));
+      if (lblAttr) return lblAttr;
+      const slotLbl = qsDeep('span[data-test="radio-label"], .c-spl-form-field-label-required-group, label.c-spl-form-field-label, label', splRad);
+      const slotTxt = clean(slotLbl?.innerText || slotLbl?.textContent);
+      if (slotTxt) return slotTxt;
+      const hostTxt = clean(splRad.innerText || splRad.textContent);
+      if (hostTxt) return hostTxt;
+    }
+    const wrapLbl = closestDeep(r, 'label');
+    if (wrapLbl && !qsDeep('spl-radio-group, [role="radiogroup"]', wrapLbl)) {
+      const t = clean(wrapLbl.innerText || wrapLbl.textContent);
+      if (t) return t;
+    }
+    if (r.id) {
+      try {
+        const esc = CSS.escape(r.id);
+        const rn = r.getRootNode?.();
+        const fLbl = rn?.querySelector?.(`label[for="${esc}"]`) || document.querySelector(`label[for="${esc}"]`);
+        const t = clean(fLbl?.innerText || fLbl?.textContent);
+        if (t) return t;
+      } catch {}
+    }
+    const lby = r.getAttribute?.('aria-labelledby');
+    if (lby) {
+      const joined = clean(
+        lby
+          .split(/\s+/)
+          .map((id) => {
+            const n = getByIdDeep(id, r);
+            return n ? n.innerText || n.textContent || '' : '';
+          })
+          .join(' '),
+      );
+      if (joined) return joined;
+    }
+    const ariaLbl = clean(r.getAttribute?.('aria-label'));
+    if (ariaLbl) return ariaLbl;
+    const innerTxt = clean(r.innerText || r.textContent);
+    if (innerTxt) return innerTxt;
+    const val = clean(r.value);
+    if (val && val.toLowerCase() !== 'on') return val;
+    return '';
+  }
+
+  function getRadioGroupLabel(wrap, items) {
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const readContainerLabel = (el) => {
+      if (!el) return '';
+      const attrLbl = clean(el.getAttribute?.('label') || el.getAttribute?.('aria-label'));
+      if (attrLbl) return attrLbl;
+      const lby = el.getAttribute?.('aria-labelledby');
+      if (lby) {
+        const joined = clean(
+          lby
+            .split(/\s+/)
+            .map((id) => {
+              const n = getByIdDeep(id, el);
+              return n ? n.innerText || n.textContent || '' : '';
+            })
+            .join(' '),
+        );
+        if (joined) return joined;
+      }
+      const candidates = qsaDeep(
+        'legend, .c-spl-form-field-label-required-group, label.c-spl-form-field-label, spl-typography-label, [data-test*="question-label"], [class*="question-label"], [class*="question-title"], h3, h4, h5, label',
+        el,
+      );
+      for (const n of candidates) {
+        if (closestDeep(n, 'spl-radio')) continue;
+        if (qsDeep('input[type="radio"], [role="radio"]', n)) continue;
+        const t = clean(n.innerText || n.textContent);
+        if (t && t.length >= 2) return t;
+      }
+      return '';
+    };
+
+    let lbl = readContainerLabel(wrap);
+    if (!lbl && wrap) {
+      let anc = getParentDeep(wrap);
+      for (let d = 0; anc && d < 5 && !lbl; d++) {
+        if (
+          anc.matches?.(
+            'oc-screening-question, oc-question, oc-voluntary-self-identification, oc-eeo, [data-test*="question"], [data-test*="screening"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"], [class*="field"]',
+          )
+        ) {
+          lbl = readContainerLabel(anc);
+        }
+        anc = getParentDeep(anc);
+      }
+    }
+    if (!lbl && items?.length) {
+      lbl = getRichLabel(items[0]);
+    }
+    return clean(lbl).slice(0, 280);
+  }
+
+  function collectRadioGroups() {
+    const groups = [];
+    const claimed = new Set();
+
+    const buildGroup = (wrap, rawItems) => {
+      const items = rawItems.filter((r) => r && !r.disabled && !claimed.has(r));
+      if (items.length < 2) return;
+      items.forEach((r) => claimed.add(r));
+      const options = items.map((r) => getRadioOptionText(r)).filter(Boolean);
+      const checkedItem = items.find((r) => isRadioChecked(r)) || null;
+      const label = getRadioGroupLabel(wrap, items);
+      const required =
+        Boolean(wrap && isFieldRequired(wrap, label)) || items.some((r) => isFieldRequired(r, label));
+      groups.push({ wrap, items, label, options, required, checkedItem });
+    };
+
+    // Pass A: Explicit Web Component / ARIA radio groups (`<spl-radio-group>`, `[role="radiogroup"]`)
+    // Works even when Stencil `<spl-radio>` inner `<input type="radio">` has empty `name=""` or unique per-radio names!
+    qsaDeep('spl-radio-group, [role="radiogroup"]').forEach((grp) => {
+      const nativeRads = qsaDeep('input[type="radio"]', grp);
+      if (nativeRads.length >= 2) {
+        buildGroup(grp, nativeRads);
+        return;
+      }
+      const roleRads = qsaDeep('[role="radio"]', grp);
+      if (roleRads.length >= 2) {
+        buildGroup(grp, roleRads);
+        return;
+      }
+      const splRads = qsaDeep('spl-radio', grp);
+      if (splRads.length >= 2) {
+        buildGroup(grp, splRads);
+      }
+    });
+
+    // Pass B: Remaining native `<input type="radio">` groups (grouped by `name` or enclosing fieldset/question)
+    const byKey = new Map();
+    qsaDeep('input[type="radio"]').forEach((rad) => {
+      if (rad.disabled || claimed.has(rad)) return;
+      const wrap = closestDeep(
+        rad,
+        'spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"]',
+      );
+      const key = rad.name ? `name::${rad.name}` : wrap || null;
+      if (!key) return;
+      if (!byKey.has(key)) byKey.set(key, { wrap, items: [] });
+      byKey.get(key).items.push(rad);
+    });
+    byKey.forEach(({ wrap, items }) => buildGroup(wrap, items));
+
+    return groups;
+  }
+
+  async function clickRadioReliable(r) {
+    if (!r || r.disabled) return false;
+    const splHost = closestDeep(r, 'spl-radio');
+    const lbl = closestDeep(r, 'label, .c-spl-radio, .c-spl-radio-wrapper');
+    const visual = splHost || lbl || r;
+    try {
+      visual.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {}
+
+    const fireClick = (target) => {
+      if (!target) return;
+      try {
+        target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+        target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
+      } catch {}
+      try {
+        target.click();
+      } catch {}
+    };
+
+    fireClick(r);
+    await sleep(90);
+    if (!isRadioChecked(r) && lbl && lbl !== r) {
+      fireClick(lbl);
+      await sleep(90);
+    }
+    if (!isRadioChecked(r) && splHost && splHost !== r) {
+      fireClick(splHost);
+      await sleep(90);
+    }
+    if (!isRadioChecked(r) && r.tagName === 'INPUT') {
+      try {
+        r.checked = true;
+        r.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+        r.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+      } catch {}
+      if (splHost) {
+        try {
+          splHost.checked = true;
+          splHost.dispatchEvent(new CustomEvent('splChange', { bubbles: true, composed: true, detail: r.value ?? true }));
+        } catch {}
+      }
+      await sleep(70);
+    }
+    if (isRadioChecked(r)) {
+      highlightField(visual, '#10b981');
+      return true;
+    }
+    return false;
+  }
+
   function _isNegatedText(txt) {
     return /\b(?:not|no|never|none|neither|do\s+not|don'?t|non-?veteran)\b/i.test(String(txt || ''));
   }
@@ -1504,6 +1699,24 @@
     }
     // 3. Any remaining affirmative veteran phrase
     if (/\b(?:i\s+am\s+a\s+(?:protected\s+)?veteran|disabled\s+veteran|recently\s+separated|active\s+duty|armed\s+forces|medal\s+veteran|protected\s+veteran|yes\b)\b/.test(t)) {
+      return true;
+    }
+    return false;
+  }
+
+  function _isAffirmativeDisabilityOption(txt) {
+    const t = String(txt || '').toLowerCase();
+    if (!t) return false;
+    // Explicit negative or decline options
+    if (
+      /\b(?:no,?\s+i\s+do(?:n'?t|\s+not)\s+have\s+a\s+disability|i\s+do(?:n'?t|\s+not)\s+have\s+a\s+disability|not\s+have\s+a\s+disability|no\s+disability|do\s+not\s+want\s+to\s+answer|do\s+not\s+wish\s+to|decline|prefer\s+not)\b/.test(
+        t,
+      )
+    ) {
+      return false;
+    }
+    // Explicit affirmative disability options
+    if (/\b(?:yes,?\s+i\s+have\s+a\s+disability|i\s+have\s+a\s+disability|have\s+a\s+history\/record\s+of\s+having\s+a\s+disability|have\s+had\s+one\s+in\s+the\s+past|^yes\b)\b/.test(t)) {
       return true;
     }
     return false;
@@ -1528,6 +1741,11 @@
     // 4. Strict Veteran negation guard (NEVER pick an affirmative veteran option for Nitin!)
     if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
       if (_isAffirmativeVeteranOption(t)) return false;
+      if (!_isNegatedText(t)) return false;
+    }
+    // 4b. Strict Disability negation guard (NEVER pick "Yes, I have a disability..." for Nitin!)
+    if (targetLower.includes('disab') && _isNegatedText(targetLower)) {
+      if (_isAffirmativeDisabilityOption(t)) return false;
       if (!_isNegatedText(t)) return false;
     }
     // 5. General negation polarity guard (except "Asian (Not Hispanic or Latino)" where "not" modifies Hispanic)
@@ -1574,6 +1792,19 @@
           );
         });
         if (vetNo) return vetNo;
+      }
+      // Special high-precision Disability negative matcher (handles both "do not" and "don't" OFCCP CC-305 wordings; prefers explicit No over Decline!)
+      if (targetLower.includes('disab') && _isNegatedText(targetLower)) {
+        const disabNo = safeOpts.find((o) => {
+          const t = readTxt(o);
+          return (
+            /\b(?:no,?\s+i\s+do(?:n'?t|\s+not)\s+have\s+a\s+disability|i\s+do(?:n'?t|\s+not)\s+have\s+a\s+disability|no\s+disability)\b/.test(t) &&
+            !t.includes('want to answer') &&
+            !t.includes('wish to answer') &&
+            !t.includes('decline')
+          );
+        });
+        if (disabNo) return disabNo;
       }
       // 1. Exact match (with apostrophe-insensitive fallback so "Master's Degree" == "Masters Degree"!)
       let m = safeOpts.find((o) => readTxt(o) === targetLower);
@@ -2032,9 +2263,10 @@
         if (await clickCheckboxReliable(chk)) filled += 1;
         continue;
       }
-      // Disability CC-305 checkbox -> strictly "No, I do not have a disability"
+      // Disability CC-305 checkbox -> strictly "No, I do not / don't have a disability"
       if (
-        /no,?\s+i\s+do\s+not\s+have\s+a\s+disability|i\s+do\s+not\s+have\s+a\s+disability|no,?\s+i\s+don'?t\s+have\s+a\s+disability/.test(lbl)
+        /(?:no,?\s+)?i\s+do(?:n'?t|\s+not)\s+have\s+a\s+disability/.test(lbl) &&
+        !_isAffirmativeDisabilityOption(lbl)
       ) {
         if (await clickCheckboxReliable(chk)) filled += 1;
         continue;
@@ -2050,6 +2282,56 @@
       }
     }
 
+    // 1b. Radio groups for EEO / Disability / Veteran (handles Shadow DOM `<spl-radio-group>` + repairs wrong affirmative Disability/Veteran!)
+    for (const rg of collectRadioGroups()) {
+      if (!rg.items.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) continue;
+      const lbl = `${getSectionHeading(rg.wrap || rg.items[0])} ${rg.label}`.toLowerCase();
+      const curTxt = rg.checkedItem ? getRadioOptionText(rg.checkedItem) : '';
+      const optWraps = rg.items.map((r) => ({ rad: r, innerText: getRadioOptionText(r) }));
+
+      let cands = null;
+      let needsRepair = false;
+      if (/disab|cc-?305|physical\s+or\s+mental\s+impairment/.test(lbl) || optWraps.some((o) => /have\s+a\s+disability/i.test(o.innerText))) {
+        needsRepair = Boolean(curTxt && _isAffirmativeDisabilityOption(curTxt));
+        if (!rg.checkedItem || needsRepair) {
+          cands = [
+            'No, I do not have a disability and have not had one in the past',
+            "No, I don't have a disability, or a history/record of having a disability",
+            'No, I do not have a disability',
+            "No, I don't have a disability",
+            'I do not have a disability',
+            'No',
+          ];
+        }
+      } else if (/veteran/.test(lbl) || optWraps.some((o) => /protected\s+veteran|am\s+not\s+a\s+veteran/i.test(o.innerText))) {
+        needsRepair = Boolean(curTxt && _isAffirmativeVeteranOption(curTxt));
+        if (!rg.checkedItem || needsRepair) {
+          cands = [
+            'No, I am not a veteran or active member',
+            'I am not a veteran',
+            'Not a veteran',
+            'I am not a protected veteran',
+            'No, I am not a protected veteran',
+            'Not a protected veteran',
+            'No',
+          ];
+        }
+      } else if (!rg.checkedItem && /hispanic|latino/.test(lbl) && !/\brace\b/.test(lbl)) {
+        cands = ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'];
+      } else if (!rg.checkedItem && (/\brace\b|ethnic/.test(lbl))) {
+        cands = ['South Asian', 'Asian (Not Hispanic or Latino)', 'Asian (United States of America)', 'Asian'];
+      } else if (!rg.checkedItem && /\bgender\b|\bsex\b/.test(lbl) && !/transgender|orientation/.test(lbl)) {
+        cands = ['Male', 'Man'];
+      }
+
+      if (cands) {
+        const matchedOpt = _matchOptionElement(optWraps, cands);
+        if (matchedOpt?.rad && (await clickRadioReliable(matchedOpt.rad))) {
+          filled += 1;
+        }
+      }
+    }
+
     // 2. Workday & SmartRecruiters `spl-select` Listbox dropdown buttons: Veteran (also repairs wrong affirmative selection!), Gender, Hispanic, Race, Disability
     const lbButtons = qsaDeep(
       'button[aria-haspopup="listbox"], button.c-spl-select-field, button[data-automation-id*="dropdown"], button[data-automation-id*="veteran"], button[data-automation-id*="gender"], button[data-automation-id*="ethnicity"], button[data-automation-id*="hispanic"]',
@@ -2058,7 +2340,8 @@
     for (const btn of lbButtons) {
       const lbl = getRichLabel(btn).toLowerCase();
       const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
-      const isUnselected = !txt || /^select(\s+one)?$|^choose(\s+one)?$|^--+$|^please\s+select/i.test(txt);
+      const isUnselected =
+        !txt || /^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one|\s+an?\s+option)?$|^--+$|^please\s+select/i.test(txt);
 
       if (/veteran/.test(lbl)) {
         // Fix if unselected OR if mistakenly set to an affirmative veteran option (including "I identify as a veteran, just not a protected veteran"!)
@@ -2082,16 +2365,21 @@
         }
       } else if (isUnselected && /\bgender\b|\bsex\b/.test(lbl) && !/transgender|orientation/.test(lbl)) {
         if (await selectListboxButtonOption(btn, ['Male', 'Man'])) filled += 1;
-      } else if (isUnselected && /disab/.test(lbl)) {
-        if (
-          await selectListboxButtonOption(btn, [
-            'No, I do not have a disability',
-            'I do not have a disability',
-            'No, I do not have a disability and have not had one in the past',
-            'No',
-          ])
-        ) {
-          filled += 1;
+      } else if (/disab/.test(lbl)) {
+        // Fill if unselected OR repair if mistakenly set to "Yes, I have a disability..."!
+        if (isUnselected || _isAffirmativeDisabilityOption(txt)) {
+          if (
+            await selectListboxButtonOption(btn, [
+              'No, I do not have a disability and have not had one in the past',
+              "No, I don't have a disability, or a history/record of having a disability",
+              'No, I do not have a disability',
+              "No, I don't have a disability",
+              'I do not have a disability',
+              'No',
+            ])
+          ) {
+            filled += 1;
+          }
         }
       }
     }
@@ -2167,7 +2455,14 @@
           if (
             await selectComboboxOption(
               cb,
-              ['No, I do not have a disability', 'I do not have a disability', 'No'],
+              [
+                'No, I do not have a disability and have not had one in the past',
+                "No, I don't have a disability, or a history/record of having a disability",
+                'No, I do not have a disability',
+                "No, I don't have a disability",
+                'I do not have a disability',
+                'No',
+              ],
               { openFirst: true },
             )
           ) {
@@ -3193,30 +3488,23 @@
             if (ok) count += 1;
           }
         } else if (act.action === 'click' && val) {
+          const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
           const targetLower = val.toLowerCase();
-          if (el.type === 'radio') {
-            const matchRad = nodes.find((r) => {
-              const t = (
-                r.closest('label')?.innerText ||
-                (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText) ||
-                r.value ||
-                ''
-              )
-                .trim()
-                .toLowerCase();
-              return t === targetLower || t.startsWith(targetLower) || t.includes(targetLower);
-            });
-            if (matchRad) {
-              matchRad.click();
-              highlightField(matchRad.closest('label') || matchRad, '#10b981');
+          const isRadioNode =
+            el.type === 'radio' ||
+            (el.getAttribute?.('role') || '').toLowerCase() === 'radio' ||
+            el.tagName === 'SPL-RADIO';
+          if (isRadioNode) {
+            const optWraps = nodes.map((r) => ({ rad: r, innerText: getRadioOptionText(r) }));
+            const matchedOpt = _matchOptionElement(optWraps, cands);
+            if (matchedOpt?.rad && (await clickRadioReliable(matchedOpt.rad))) {
               count += 1;
             }
           } else {
-            const btns = Array.from(el.querySelectorAll('button')).filter((b) => isVisible(b));
+            const btns = qsaDeep('button', el).filter((b) => isVisible(b));
             const matchBtn =
-              btns.find((b) => (b.innerText || '').trim().toLowerCase() === targetLower) ||
-              btns.find((b) => (b.innerText || '').trim().toLowerCase().startsWith(targetLower)) ||
-              btns.find((b) => (b.innerText || '').trim().toLowerCase().includes(targetLower));
+              _matchOptionElement(btns, cands) ||
+              btns.find((b) => (b.innerText || '').trim().toLowerCase() === targetLower);
             if (matchBtn) {
               matchBtn.click();
               highlightField(matchBtn, '#10b981');
@@ -3322,6 +3610,30 @@
       });
 
     const _offlineScreeningCandidates = (h) => {
+      // Check EEO / Disability / Veteran / Demographics FIRST so verbose Form CC-305 helper paragraphs
+      // (which mention "selecting 'Yes'" or "acknowledge" or "qualified") NEVER override Disability -> "No"!
+      if (/disab|cc-?305|physical\s+or\s+mental\s+impairment/.test(h)) {
+        return [
+          'No, I do not have a disability and have not had one in the past',
+          "No, I don't have a disability, or a history/record of having a disability",
+          'No, I do not have a disability',
+          "No, I don't have a disability",
+          'I do not have a disability',
+          'No',
+        ];
+      }
+      if (/veteran/.test(h)) {
+        return ['No, I am not a veteran or active member', 'I am not a veteran', 'Not a veteran', 'I am not a protected veteran', 'No'];
+      }
+      if (/hispanic|latino/.test(h) && !/\brace\b/.test(h)) {
+        return ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'];
+      }
+      if (/\brace\b|ethnic/.test(h)) {
+        return ['South Asian', 'Asian (Not Hispanic or Latino)', 'Asian (United States of America)', 'Asian'];
+      }
+      if (/\bgender\b|\bsex\b/.test(h) && !/transgender|orientation/.test(h)) {
+        return ['Male', 'Man'];
+      }
       if (/how\s+did\s+you\s+(?:learn|hear|find)|referral\s+source/.test(h)) {
         return ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
       }
@@ -3355,21 +3667,6 @@
       if (/pronoun/.test(h)) {
         return ['He/Him', 'He / Him', 'He/Him/His'];
       }
-      if (/veteran/.test(h)) {
-        return ['No, I am not a veteran or active member', 'I am not a veteran', 'Not a veteran', 'I am not a protected veteran', 'No'];
-      }
-      if (/hispanic|latino/.test(h) && !/\brace\b/.test(h)) {
-        return ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'];
-      }
-      if (/\brace\b|ethnic/.test(h)) {
-        return ['South Asian', 'Asian (Not Hispanic or Latino)', 'Asian (United States of America)', 'Asian'];
-      }
-      if (/\bgender\b|\bsex\b/.test(h) && !/transgender|orientation/.test(h)) {
-        return ['Male', 'Man'];
-      }
-      if (/disab/.test(h)) {
-        return ['No, I do not have a disability', 'I do not have a disability', 'No'];
-      }
       return null;
     };
 
@@ -3379,7 +3676,8 @@
       const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
       const lbl = `${getRichLabel(sel)} ${getFieldHint(sel)}`.toLowerCase();
       const needsVetRepair = /veteran/.test(lbl) && _isAffirmativeVeteranOption(curTxt);
-      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt) && !needsVetRepair) return;
+      const needsDisabRepair = /disab/.test(lbl) && _isAffirmativeDisabilityOption(curTxt);
+      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt) && !needsVetRepair && !needsDisabRepair) return;
       const cands = _offlineScreeningCandidates(lbl);
       if (!cands) return;
       const chosen = _matchOptionElement(Array.from(sel.options || []), cands);
@@ -3422,40 +3720,16 @@
       }
     }
 
-    // Native <input type="radio"> screening & EEO groups ($0 local pass for Lever/Ashby/Workday/SmartRecruiters!)
-    const seenRadNames = new Set();
-    for (const rad of qsaDeep('input[type=radio]')) {
-      if (rad.disabled || !rad.name || seenRadNames.has(rad.name)) continue;
-      seenRadNames.add(rad.name);
-      const group = qsaDeep(`input[type=radio][name="${CSS.escape(rad.name)}"]`);
-      if (group.some((r) => r.checked)) continue;
-      if (!group.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) continue;
-      const wrap = closestDeep(
-        rad,
-        'spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="_fieldEntry_"], [class*="question"]',
-      );
-      const lblEl = wrap
-        ? Array.from(wrap.querySelectorAll('legend, label, h3, h4, spl-typography-label, [class*="_label_"]')).find(
-            (n) => !qsDeep('input[type=radio]', n) && (n.innerText || '').trim().length > 0,
-          )
-        : null;
-      const lbl = `${lblEl?.innerText || getRichLabel(rad)} ${getFieldHint(rad)}`.toLowerCase();
+    // Native & Shadow-DOM radio screening & EEO groups ($0 local pass for Lever/Ashby/Workday/SmartRecruiters!)
+    for (const rg of collectRadioGroups()) {
+      if (rg.checkedItem) continue;
+      if (!rg.items.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) continue;
+      const lbl = `${rg.label} ${getFieldHint(rg.wrap || rg.items[0])}`.toLowerCase();
       const cands = _offlineScreeningCandidates(lbl);
       if (!cands) continue;
-      const optWraps = group.map((r) => ({
-        rad: r,
-        innerText: (
-          closestDeep(r, 'label')?.innerText ||
-          (r.id && (r.getRootNode?.()?.querySelector?.(`label[for="${CSS.escape(r.id)}"]`)?.innerText || document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText)) ||
-          closestDeep(r, 'spl-radio')?.innerText ||
-          r.value ||
-          ''
-        ).trim(),
-      }));
+      const optWraps = rg.items.map((r) => ({ rad: r, innerText: getRadioOptionText(r) }));
       const matchedOpt = _matchOptionElement(optWraps, cands);
-      if (matchedOpt?.rad) {
-        matchedOpt.rad.click();
-        highlightField(closestDeep(matchedOpt.rad, 'label, spl-radio') || matchedOpt.rad, '#10b981');
+      if (matchedOpt?.rad && (await clickRadioReliable(matchedOpt.rad))) {
         count += 1;
         await sleep(80);
       }
@@ -3581,8 +3855,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.2 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.3 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -3757,7 +4031,7 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.2 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.3 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
           <div>${headline}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>

@@ -96,6 +96,9 @@ function scrapeActiveJobPage() {
       '[data-hook="jobs-card-detail-title"]',
       '[data-automation-id="jobPostingHeader"]',
       'p[data-test="topbar-job-title"]',
+      '.app-header__current-page-title [data-bind*="jobTitle"]',
+      '.app-header__current-page-title',
+      '.job-details__title',
       '.posting-headline h2',
       '.app-title',
       'h1',
@@ -114,7 +117,7 @@ function scrapeActiveJobPage() {
     }
     if (!company) {
       const ogSite = document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || '';
-      if (ogSite && !/linkedin|handshake|greenhouse|workday|lever|ashby|smartrecruiters/i.test(ogSite)) {
+      if (ogSite && !/linkedin|handshake|greenhouse|workday|lever|ashby|smartrecruiters|oracle/i.test(ogSite)) {
         company = ogSite.trim();
       }
     }

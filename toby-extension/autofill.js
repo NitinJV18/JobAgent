@@ -232,7 +232,28 @@
 
   function isOracleCloudSite() {
     if (/\.oraclecloud\.com$/i.test(window.location.hostname)) return true;
-    return Boolean(document.querySelector('.apply-flow-page, [data-qa="applyFlow"], oj-input-text, .apply-flow-section'));
+    return Boolean(
+      document.querySelector(
+        '.apply-flow-page, .apply-flow__content, .apply-flow-section, .apply-flow-dialog__header, quick-email-verification-form, apply-flow-header, [data-qa="applyFlow"], oj-input-text, cx-select',
+      ),
+    );
+  }
+
+  function isOracleEmailGatePage() {
+    if (!isOracleCloudSite()) return false;
+    return (
+      /\/apply\/email\b/i.test(window.location.pathname || '') ||
+      Boolean(document.querySelector('quick-email-verification-form, input#primary-email-0, input[name="primary-email"]'))
+    );
+  }
+
+  function isOracleJobDetailPage() {
+    if (!isOracleCloudSite()) return false;
+    if (/\/apply\//i.test(window.location.pathname || '')) return false;
+    return Boolean(
+      /\/(?:job|requisitions\/preview)\/\d+\b/i.test(window.location.pathname || '') &&
+        Array.from(document.querySelectorAll('button, a')).some((el) => /^apply\s+now$/i.test((el.innerText || '').trim())),
+    );
   }
 
   function isWorkdaySite() {
@@ -336,8 +357,9 @@
 
   function getBestPageTitleForMatch() {
     const wdTitle = (
-      document.querySelector('[data-automation-id="jobPostingHeader"], [data-automation-id="applyFlowPage"] h1, [data-automation-id="applyFlowPage"] h2, p[data-test="topbar-job-title"], h1')
-        ?.innerText || ''
+      document.querySelector(
+        '[data-automation-id="jobPostingHeader"], [data-automation-id="applyFlowPage"] h1, [data-automation-id="applyFlowPage"] h2, p[data-test="topbar-job-title"], .app-header__current-page-title [data-bind*="jobTitle"], .app-header__current-page-title, .job-details__title, h1',
+      )?.innerText || ''
     )
       .replace(/\s+/g, ' ')
       .trim();
@@ -522,6 +544,9 @@
     // BambooHR / iCIMS / Oracle Cloud: prioritize explicit resume input & only attach Cover Letter if an explicit Cover Letter file input exists
     if ((bambooMode || icimsMode || oracleMode) && cachedResumeFile) {
       const explicitRes =
+        (oracleMode &&
+          (qsDeep('.apply-flow-profile-import input[type="file"], [class*="resume" i] input[type="file"], oj-file-picker input[type="file"]') ||
+            rawInputs.find((fi) => /resume|cv|curriculum|profile-?import/i.test(`${fi.id} ${fi.name} ${getSectionHeading(fi)} ${getRichLabel(fi)}`)))) ||
         rawInputs.find((fi) => /resume|cv|curriculum/i.test(`${fi.id} ${fi.name} ${getRichLabel(fi)}`)) ||
         rawInputs[0];
       if (explicitRes) {
@@ -529,21 +554,38 @@
           if (await attachFileToInput(explicitRes, cachedResumeFile)) {
             explicitRes.dataset.tobyPdfAttached = '1';
             attachedRes = true;
-            highlightField(explicitRes.parentElement || explicitRes, '#10b981');
-            if (oracleMode || icimsMode) await sleep(1000);
+            highlightField(closestDeep(explicitRes, '.apply-flow-profile-import, .file-upload, .input-row, oj-file-picker') || explicitRes.parentElement || explicitRes, '#10b981');
+            if (oracleMode) {
+              // Let Oracle Cloud HCM resume import/parse finish before filling Contact Info & Cascading Address!
+              for (let w = 0; w < 12; w++) {
+                await sleep(250);
+                if (
+                  qsDeep(
+                    '.attachment-item, .file-upload__file, .apply-flow-profile-import__file, [class*="uploaded-file"], [data-qa*="attachment"]',
+                  )
+                ) {
+                  await sleep(450);
+                  break;
+                }
+              }
+            } else if (icimsMode) {
+              await sleep(1000);
+            }
           }
         } else {
           attachedRes = true;
         }
         if (cachedClFile) {
           const explicitCl = rawInputs.find(
-            (fi) => fi !== explicitRes && /cover\s*letter/i.test(`${fi.id} ${fi.name} ${getSectionHeading(fi)} ${getRichLabel(fi)}`),
+            (fi) =>
+              fi !== explicitRes &&
+              /cover\s*letter|supporting\s+document|additional\s+attachment/i.test(`${fi.id} ${fi.name} ${getSectionHeading(fi)} ${getRichLabel(fi)}`),
           );
           if (explicitCl && (forceRetry || explicitCl.dataset.tobyPdfAttached !== '1')) {
             if (await attachFileToInput(explicitCl, cachedClFile)) {
               explicitCl.dataset.tobyPdfAttached = '1';
               attachedCl = true;
-              highlightField(explicitCl.parentElement || explicitCl, '#10b981');
+              highlightField(closestDeep(explicitCl, '.file-upload, .input-row') || explicitCl.parentElement || explicitCl, '#10b981');
             }
           }
         }
@@ -850,10 +892,10 @@
 
   function getComboboxContainer(cb) {
     return (
-      closestDeep(cb, 'spl-autocomplete, spl-select') ||
+      closestDeep(cb, 'spl-autocomplete, spl-select, cx-select, .cx-select-container, .cx-select, .search-select') ||
       closestDeep(
         cb,
-        'spl-dropdown, .select__container, .select-shell, .select__control, .select, [class*="select__container"], [class*="_combobox_"], [class*="_locationInput_"], [class*="_select_"], .ashby-application-form-field-entry',
+        'spl-dropdown, .select__container, .select-shell, .select__control, .select, .input-row, [class*="select__container"], [class*="_combobox_"], [class*="_locationInput_"], [class*="_select_"], .ashby-application-form-field-entry',
       ) ||
       getParentDeep(cb) ||
       null
@@ -863,7 +905,12 @@
   function isSplStaticCombobox(cb) {
     if (!cb) return false;
     if (closestDeep(cb, 'spl-autocomplete[data-test="location-autocomplete"]')) return false;
-    return Boolean(closestDeep(cb, 'spl-autocomplete, spl-select'));
+    if (closestDeep(cb, 'spl-autocomplete, spl-select')) return true;
+    if (isOracleCloudSite() && closestDeep(cb, 'cx-select, .cx-select-container, .cx-select, .search-select, .input-row')) {
+      const lbl = getRichLabel(cb).toLowerCase();
+      return !/\bcity\b|\bpostal\b|\bzip\b|\bschool\b|\buniversity\b/.test(lbl);
+    }
+    return false;
   }
 
   function isComboboxVisible(cb) {
@@ -877,21 +924,23 @@
     const container = getComboboxContainer(cb);
     if (!container) return false;
     const existingVal = qsDeep(
-      '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"]',
+      '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"], .cx-select-input__value, .cx-select-selected, .search-select__selected-value, .oj-select-chosen',
       container,
     );
     if (existingVal && (existingVal.innerText || '').trim()) return true;
     if (qsDeep('button[aria-label^="Remove "]', container)) return true;
-    // SmartRecruiters `spl-autocomplete` / `spl-select` & Ashby comboboxes commit selection directly into `input.value` + show a Clear (×) button!
-    if (closestDeep(cb, 'spl-autocomplete, spl-select') || isSmartRecruitersSite() || isAshbySite()) {
+    // SmartRecruiters `spl-autocomplete` / `spl-select`, Oracle Cloud `cx-select` & Ashby comboboxes commit selection into `input.value`!
+    if (closestDeep(cb, 'spl-autocomplete, spl-select, cx-select, .cx-select-container, .search-select') || isSmartRecruitersSite() || isOracleCloudSite() || isAshbySite()) {
       const v = (cb.value || (typeof container.value === 'string' ? container.value : '') || '').trim();
       const hasClearBtn = Boolean(
         qsDeep(
-          'button[aria-label^="Clear "], button[aria-label*="Clear" i], button[data-sr-id*="clear" i], .c-spl-clear-button, .c-spl-input-clear',
+          'button[aria-label^="Clear "], button[aria-label*="Clear" i], button[data-sr-id*="clear" i], .c-spl-clear-button, .c-spl-input-clear, .cx-select-clear',
           container,
         ),
       );
-      if (v && (hasClearBtn || cb.getAttribute('aria-expanded') !== 'true')) return true;
+      if (v && !/^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose/i.test(v) && (hasClearBtn || cb.getAttribute('aria-expanded') !== 'true')) {
+        return true;
+      }
     }
     return false;
   }
@@ -900,7 +949,7 @@
     const container = getComboboxContainer(cb);
     if (!container) return null;
     const explicit = qsDeep(
-      'button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator',
+      'button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator, .cx-select-input__arrow, .cx-select-arrow, .search-select__arrow',
       container,
     );
     if (explicit) return explicit;
@@ -923,8 +972,14 @@
       if (lb && isVisible(lb)) return lb;
     }
     const container = getComboboxContainer(cb);
-    const innerLb = container ? qsDeep('[role="listbox"], .select__menu-list', container) : null;
+    const innerLb = container
+      ? qsDeep('[role="listbox"], .select__menu-list, .cx-select-dropdown, .search-select-dropdown, .oj-listbox-results', container)
+      : null;
     if (innerLb && isVisible(innerLb)) return innerLb;
+    if (isOracleCloudSite()) {
+      const portalLb = qsaDeep('.cx-select-dropdown, .search-select-dropdown, .oj-listbox-results, ul[role="listbox"]').find((el) => isVisible(el));
+      if (portalLb) return portalLb;
+    }
     return null;
   }
 
@@ -970,7 +1025,7 @@
     const lb = getComboboxListbox(cb);
     if (lb) {
       const scoped = qsaDeep(
-        '[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item, [class*="_option_"]',
+        '[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item, .cx-select-dropdown-option, .cx-select-option, .search-select__option, .oj-listbox-result, [data-qa*="selectOption"], [class*="_option_"]',
         lb,
       ).filter(filterOpt);
       if (scoped.length > 0) return scoped;
@@ -978,7 +1033,7 @@
       return [];
     }
     return qsaDeep(
-      '.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], [role="option"], [class*="_listbox_"] [class*="_option_"], [class*="_dropdown_"] [class*="_option_"]',
+      '.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], .cx-select-dropdown-option, .cx-select-option, .search-select__option, .oj-listbox-result, [data-qa*="selectOption"], [role="option"], [class*="_listbox_"] [class*="_option_"], [class*="_dropdown_"] [class*="_option_"]',
     ).filter((o) => {
       if (!filterOpt(o)) return false;
       if (cb?.id) {
@@ -1063,7 +1118,7 @@
     for (let depth = 0; cur && depth < 12; depth++) {
       if (!heading && cur.querySelector) {
         const h = cur.querySelector(
-          ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > legend, :scope > .section-header, :scope > spl-typography-title, :scope > [data-automation-id="educationSectionHeader"]',
+          ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > legend, :scope > .section-header, :scope > .apply-flow-section__title, :scope > .apply-flow-block__title, :scope > .apply-flow-block__header, :scope > .apply-flow-dialog__header, :scope > spl-typography-title, :scope > [data-automation-id="educationSectionHeader"]',
         );
         if (h && (h.innerText || '').trim()) {
           heading = (h.innerText || '').trim().slice(0, 70);
@@ -1134,10 +1189,10 @@
     if (parts.length === 0) {
       const wrap = closestDeep(
         el,
-        '.application-question,.ashby-application-form-field-entry,.file-upload,fieldset,.field,[class*="field"],[class*="question"],[data-automation-id*="formField"]',
+        '.input-row,.apply-flow-input,.apply-flow-block,.application-question,.ashby-application-form-field-entry,.file-upload,fieldset,.field,[class*="field"],[class*="question"],[data-automation-id*="formField"]',
       );
       if (wrap) {
-        const qEls = qsaDeep('legend,label,h3,h4,[class*="label"],[data-automation-id*="label"]', wrap);
+        const qEls = qsaDeep('legend,label.input-row__label,span[id^="labelText-"],label,h3,h4,[class*="label"],[data-automation-id*="label"]', wrap);
         const qEl = qEls.find((n) => {
           const forAttr = n.getAttribute && n.getAttribute('for');
           return !forAttr || !el.id || forAttr === el.id;
@@ -1163,12 +1218,12 @@
     }
     const wrap = closestDeep(
       el,
-      '.application-question, .field-wrapper, .ashby-application-form-field-entry, .field, [class*="field"], [class*="question"], [data-automation-id*="formField"]',
+      '.input-row, .apply-flow-input, .application-question, .field-wrapper, .ashby-application-form-field-entry, .field, [class*="field"], [class*="question"], [data-automation-id*="formField"]',
     );
     if (wrap) {
       wrap
         .querySelectorAll(
-          '.field-description, .helper-text, .hint, [class*="description"], [class*="helper"], [class*="hint"], [class*="sublabel"], p, small',
+          '.input-row__note, .input-row__instructions, span[id^="instructionsText-"], .field-description, .helper-text, .hint, [class*="description"], [class*="helper"], [class*="hint"], [class*="sublabel"], p, small',
         )
         .forEach((n) => {
           if (n === el || n.contains(el) || !isVisible(n)) return;
@@ -1190,6 +1245,8 @@
     if (el.required || el.getAttribute('aria-required') === 'true') return true;
     const splHost = closestDeep(el, 'spl-input, spl-textarea, spl-autocomplete, spl-select, spl-phone-field, spl-checkbox');
     if (splHost && (splHost.hasAttribute('required') && splHost.getAttribute('required') !== 'false')) return true;
+    const orcRow = closestDeep(el, '.input-row, legal-disclaimer, .apply-flow-input');
+    if (orcRow && qsDeep('.input-row__label--required, .apply-flow-input-checkbox__label--required', orcRow)) return true;
     return /\*/.test(labelTxt);
   }
 
@@ -1339,7 +1396,7 @@
     };
 
     const seenBtnGrps = new Set();
-    qsaDeep('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], [role="radiogroup"]').forEach((grp) => {
+    qsaDeep('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], cx-select-pills, .cx-select-pills, [role="radiogroup"]').forEach((grp) => {
       if (seenBtnGrps.has(grp) || !isVisible(grp) || qsDeep('input[type=radio], [role="radio"], spl-radio', grp)) return;
       seenBtnGrps.add(grp);
       const btns = qsaDeep('button', grp).filter((b) => isVisible(b));
@@ -1463,8 +1520,17 @@
 
   function getCheckboxVisualTarget(chk) {
     if (!chk) return null;
+    // Oracle Cloud HCM hides native `<input class="input-row__hidden-control" type="checkbox">` (0x0 bbox) behind
+    // `span.apply-flow-input-checkbox__button` inside `label.legal-disclaimer-container` (clicking the button avoids popping the Terms modal link!)
+    if (chk.classList?.contains('input-row__hidden-control') || isOracleCloudSite()) {
+      const orcWrap =
+        closestDeep(chk, 'label, .legal-disclaimer-container, .input-row') ||
+        (chk.id ? document.querySelector(`label[for="${CSS.escape(chk.id)}"]`) : null);
+      const orcBtn = orcWrap ? qsDeep('.apply-flow-input-checkbox__button, .apply-flow-input-checkbox', orcWrap) : null;
+      if (orcBtn && isVisible(orcBtn)) return orcBtn;
+    }
     if (isVisible(chk)) return chk;
-    const panel = closestDeep(chk, '[data-automation-id="checkboxPanel"], [data-automation-id="checkbox"], spl-checkbox, label');
+    const panel = closestDeep(chk, '[data-automation-id="checkboxPanel"], [data-automation-id="checkbox"], .apply-flow-input-checkbox__button, .apply-flow-input-checkbox, spl-checkbox, label');
     if (panel && isVisible(panel)) return panel;
     if (chk.id) {
       try {
@@ -1656,9 +1722,9 @@
       groups.push({ wrap, items, label, options, required, checkedItem });
     };
 
-    // Pass A: Explicit Web Component / ARIA radio groups (`<spl-radio-group>`, `[role="radiogroup"]`)
+    // Pass A: Explicit Web Component / ARIA radio groups (`<spl-radio-group>`, Oracle `cx-select-pills`, `[role="radiogroup"]`)
     // Works even when Stencil `<spl-radio>` / `<spl-radio-button>` inner `<input type="radio">` has empty `name=""` or unique per-radio names!
-    qsaDeep('spl-radio-group, [role="radiogroup"]').forEach((grp) => {
+    qsaDeep('spl-radio-group, cx-select-pills, .cx-select-pills, .apply-flow-input-radio, [role="radiogroup"]').forEach((grp) => {
       const nativeRads = qsaDeep('input[type="radio"]', grp);
       if (nativeRads.length >= 2) {
         buildGroup(grp, nativeRads);
@@ -3304,9 +3370,11 @@
   }
 
   /**
-   * Dedicated Oracle Cloud HCM Recruiting Filler (`*.oraclecloud.com`):
-   * - Prefills Oracle Email Verification gate + checks required legal/terms agreement
-   * - Fills standard Oracle JET Contact Info, Address, LinkedIn/Website, and triggers EEO/CC-305 handlers!
+   * Dedicated Oracle Cloud HCM Recruiting Filler (`*.fa.*.oraclecloud.com/hcmUI/CandidateExperience/...`):
+   * - Stage A (`/apply/email`): prefills `#primary-email-0` / `name="primary-email"` + checks hidden `0x0` `#legal-disclaimer-checkbox`
+   *   via `.apply-flow-input-checkbox__button` (without triggering the Terms modal link!)
+   * - Stage B (`/apply/section/<N>`): fills Contact Info, STRICT TOP-DOWN Cascading Address (Country -> Street -> State -> City -> ZIP
+   *   so Oracle's geo-lookup never overwrites City/State!), Websites, E-Signature + Today's Date, and required consent checkboxes!
    */
   async function fillOracleCloudApplication() {
     if (!isOracleCloudSite()) return 0;
@@ -3314,10 +3382,13 @@
 
     const fillOrc = (selectors, val) => {
       for (const sel of selectors) {
-        const el = document.querySelector(sel);
+        const el = qsDeep(sel);
         if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) continue;
+        if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') continue;
+        el.focus();
         setVal(el, val);
-        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+        el.dispatchEvent(new Event('focusout', { bubbles: true, composed: true }));
         highlightField(el, '#10b981');
         filled += 1;
         return true;
@@ -3325,29 +3396,131 @@
       return false;
     };
 
-    fillOrc(['input[name="email"]', 'input[id*="email" i][type="email"]', 'input[data-qa="emailInput"]'], P.email);
-    fillOrc(['input[name="firstName"]', 'input[id*="first-name" i]', 'input[id*="firstName" i]'], P.first);
-    fillOrc(['input[name="lastName"]', 'input[id*="last-name" i]', 'input[id*="lastName" i]'], P.last);
-    fillOrc(['input[name="phoneNumber"]', 'input[id*="phone-number" i]', 'input[type="tel"]'], P.phoneLocal);
-    fillOrc(['input[name="addressLine1"]', 'input[id*="address-line-1" i]'], P.address1);
-    fillOrc(['input[name="addressLine2"]', 'input[id*="address-line-2" i]'], P.address2);
-    fillOrc(['input[name="city"]', 'input[id*="city" i]'], P.city);
-    fillOrc(['input[name="postalCode"]', 'input[id*="postal-code" i]', 'input[id*="zip" i]'], P.zip);
-    fillOrc(['input[id*="linkedin" i]'], P.linkedin);
-    fillOrc(['input[id*="website" i]', 'input[id*="portfolio" i]'], P.portfolio);
+    const fillOrcDropdownByLabel = async (labelRx, excludeRx, candidates, searchQueries = []) => {
+      const cbs = qsaDeep('input[role="combobox"]').filter((cb) => {
+        if (cb.disabled || !isComboboxVisible(cb) || hasComboboxValue(cb)) return false;
+        const lbl = `${cb.id} ${cb.name} ${getRichLabel(cb)}`.toLowerCase();
+        return labelRx.test(lbl) && (!excludeRx || !excludeRx.test(lbl));
+      });
+      for (const cb of cbs) {
+        if (await selectComboboxOption(cb, candidates, { search: searchQueries, openFirst: true })) {
+          filled += 1;
+          return true;
+        }
+      }
+      const sels = qsaDeep('select').filter((s) => {
+        if (s.disabled || !isVisible(s)) return false;
+        const curTxt = (s.options[s.selectedIndex]?.text || '').trim().toLowerCase();
+        if (s.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt)) return false;
+        const lbl = `${s.id} ${s.name} ${getRichLabel(s)}`.toLowerCase();
+        return labelRx.test(lbl) && (!excludeRx || !excludeRx.test(lbl));
+      });
+      for (const sel of sels) {
+        const chosen = _matchOptionElement(Array.from(sel.options || []), candidates);
+        if (chosen) {
+          sel.value = chosen.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          highlightField(sel, '#10b981');
+          filled += 1;
+          return true;
+        }
+      }
+      return false;
+    };
 
-    // Oracle legal / privacy terms checkbox (email verification & submit flow)
-    document.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
-      if (chk.disabled || chk.checked) return;
-      const lbl = getRichLabel(chk);
-      if (/terms|privacy|agree|acknowledge|legal\s+disclaimer|consent/i.test(lbl) && !/marketing|sms|opt-?out/i.test(lbl)) {
-        chk.click();
-        if (chk.checked) {
-          highlightField(chk.closest('label') || chk, '#10b981');
+    // 1. Email Gate + Contact Info
+    fillOrc(
+      [
+        'input#primary-email-0',
+        'input[name="primary-email"]',
+        'input[name="email"]',
+        'input[id*="email" i][type="email"]',
+        'input[data-qa="emailInput"]',
+      ],
+      P.email,
+    );
+    fillOrc(['input[name="firstName"]', 'input[name="first-name"]', 'input[id*="first-name" i]', 'input[id*="firstName" i]'], P.first);
+    fillOrc(['input[name="lastName"]', 'input[name="last-name"]', 'input[id*="last-name" i]', 'input[id*="lastName" i]'], P.last);
+
+    // Phone country code / type / number
+    await fillOrcDropdownByLabel(/phone.*type|device\s*type/, null, ['Mobile', 'Cell', 'Home Mobile', 'Personal'], ['Mobile']);
+    fillOrc(
+      ['input[name="phoneNumber"]', 'input[name="phone-number"]', 'input[id*="phone-number" i]', 'input[id*="phoneNumber" i]', 'input[type="tel"]'],
+      hasCountryCodeDropdown() ? P.phoneLocal : P.phone,
+    );
+
+    // 2. STRICT TOP-DOWN CASCADING ADDRESS (Country -> Street -> State -> City -> ZIP)
+    // Filling ZIP or City first triggers Oracle Recruiting Cloud's geo-lookup which resets dependent fields!
+    const pickedCountry = await fillOrcDropdownByLabel(
+      /\bcountry\b/,
+      /citizenship|phone|code|birth/,
+      ['United States', 'United States of America', 'USA'],
+      ['United States'],
+    );
+    if (pickedCountry) await sleep(400);
+
+    fillOrc(
+      ['input[name="addressLine1"]', 'input[name="address-line-1"]', 'input[id*="address-line-1" i]', 'input[id*="addressLine1" i]'],
+      P.address1,
+    );
+    fillOrc(
+      ['input[name="addressLine2"]', 'input[name="address-line-2"]', 'input[id*="address-line-2" i]', 'input[id*="addressLine2" i]'],
+      P.address2,
+    );
+
+    const pickedState = await fillOrcDropdownByLabel(/\bstate\b|province|region/, /united\s+states/, ['North Carolina', 'NC'], ['North Carolina']);
+    if (pickedState) await sleep(350);
+
+    const pickedCity = await fillOrcDropdownByLabel(/\bcity\b|town/, null, ['Raleigh', 'Raleigh, NC'], ['Raleigh']);
+    if (pickedCity) {
+      await sleep(250);
+    } else {
+      fillOrc(['input[name="city"]', 'input[id*="city" i]'], P.city);
+    }
+
+    // ZIP / Postal Code LAST after Country/State/City have settled!
+    const pickedZip = await fillOrcDropdownByLabel(/postal|zip/, null, [P.zip], [P.zip]);
+    if (!pickedZip) {
+      fillOrc(['input[name="postalCode"]', 'input[name="postal-code"]', 'input[id*="postal-code" i]', 'input[id*="postalCode" i]', 'input[id*="zip" i]'], P.zip);
+    }
+
+    // 3. Websites / Profiles
+    fillOrc(['input[id*="linkedin" i]', 'input[name*="linkedin" i]'], P.linkedin);
+    fillOrc(['input[id*="website" i]', 'input[id*="portfolio" i]', 'input[name*="website" i]'], P.portfolio);
+    fillOrc(['input[id*="github" i]', 'input[name*="github" i]'], P.github);
+
+    // 4. Oracle E-Signature (Full Name + Today's Date)
+    const now = new Date();
+    const todayUs = `${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}/${now.getFullYear()}`;
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    qsaDeep('input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])').forEach((inp) => {
+      if (inp.disabled || inp.readOnly || !isVisible(inp) || (inp.value || '').trim()) return;
+      const ctx = `${getSectionHeading(inp)} ${getRichLabel(inp)}`.toLowerCase();
+      if (/e-?signature|electronic\s+signature/.test(ctx)) {
+        if (/\bdate\b/.test(ctx)) {
+          setVal(inp, inp.type === 'date' ? todayIso : todayUs);
+          inp.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+          highlightField(inp, '#10b981');
+          filled += 1;
+        } else if (/full\s*name|legal\s*name|signature|\bname\b/.test(ctx)) {
+          setVal(inp, P.full);
+          inp.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+          highlightField(inp, '#10b981');
           filled += 1;
         }
       }
     });
+
+    // 5. Oracle Cloud legal / terms / privacy checkboxes (uses clickCheckboxReliable so hidden 0x0 `.input-row__hidden-control` clicks `.apply-flow-input-checkbox__button`!)
+    for (const chk of qsaDeep('input[type="checkbox"]')) {
+      if (chk.disabled || chk.checked) continue;
+      const lbl = `${chk.id} ${getRichLabel(chk)}`;
+      if (/legal-disclaimer|terms|privacy|agree|acknowledge|legal\s+disclaimer|consent/i.test(lbl) && !/marketing|newsletter|opt-?out/i.test(lbl)) {
+        if (await clickCheckboxReliable(chk)) {
+          filled += 1;
+        }
+      }
+    }
 
     return filled;
   }
@@ -3920,8 +4093,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.4 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.0 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.0 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -4096,7 +4269,7 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.4 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.0 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
           <div>${headline}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>
@@ -4320,9 +4493,10 @@
 
   async function runTobyFill(force = false) {
     const srListing = isSmartRecruitersListingPage();
+    const orcDetail = isOracleJobDetailPage();
     const hasFormInputs =
       document.querySelectorAll(
-        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[data-ui="firstname"], input[name="firstName"], input[id^="rcf"], input[role="combobox"], spl-input, spl-dropzone, [data-test="personal-information"], .ashby-application-form-root, .apply-flow-page, form',
+        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[data-ui="firstname"], input[name="firstName"], input[name="primary-email"], input#primary-email-0, input[id^="rcf"], input[role="combobox"], spl-input, spl-dropzone, [data-test="personal-information"], .ashby-application-form-root, .apply-flow-page, .apply-flow__content, .apply-flow-section, form',
       ).length > 0;
     const hasOverviewApplyBtn =
       (isAshbySite() || isBambooHrSite() || isWorkableSite()) &&
@@ -4332,11 +4506,34 @@
             /^application$|^apply for this job$|^apply now$/i.test((el.innerText || '').trim()),
           ),
       );
-    if (!hasFormInputs && !hasOverviewApplyBtn && !srListing && !force) return;
+    if (!hasFormInputs && !hasOverviewApplyBtn && !srListing && !orcDetail && !force) return;
     if (runInFlight) return;
     runInFlight = true;
 
     try {
+      // Oracle Cloud Job Detail Page (`.../job/<id>` before `/apply/email`): load matched job & show banner (pinning job on Apply Now click!)
+      if (orcDetail && !hasFormInputs) {
+        showBanner('📋 Checking your Live Sheet for this Oracle Cloud role...', currentJob, false);
+        const loadedOrc = await ensureJobAndPdfsLoaded(true);
+        const orcJob = loadedOrc.job || null;
+        if (orcJob?.row) {
+          chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: orcJob });
+          showBanner(
+            `✅ Matched ${orcJob.company} (Row ${orcJob.row}) — click "Apply Now" and Toby will fill the email gate & full application!`,
+            orcJob,
+            true,
+            0,
+          );
+        } else {
+          showBanner(
+            '📋 Oracle Cloud role — click ✨ Tailor This Page here (full JD!) or click "Apply Now" to autofill.',
+            null,
+            true,
+            0,
+          );
+        }
+        return;
+      }
       // SmartRecruiters Job Listing Page (`jobs.smartrecruiters.com/<Company>/<PostingId>-...`):
       // Pin the matched Sheet job before clicking "I'm interested" (`#st-apply`) so OneClick UI always loads the exact PDF!
       if (srListing && !hasFormInputs) {
@@ -4408,6 +4605,20 @@
           showBanner('🎉 Final Workday Review step! Double-check everything, click Submit, then tap ✅ Mark Applied.', job, true, 0);
           return;
         }
+      }
+
+      if (isOracleEmailGatePage()) {
+        const emailFilled = await fillOracleCloudApplication();
+        const missEmail = findMissingRequiredNodes().length;
+        showBanner(
+          emailFilled > 0
+            ? '🔐 Oracle Cloud Email Gate ready (email filled & terms checked)! Click Next, enter your verification code, and Toby will auto-fill the full form.'
+            : '🔐 Oracle Cloud Email Gate — click Next and enter your verification code; Toby will auto-fill the full application right after.',
+          job,
+          true,
+          missEmail,
+        );
+        return;
       }
 
       // 1. Attach Resume PDF & Cover Letter PDF (with Workday React setter + Dropzone fallback)
@@ -4727,8 +4938,10 @@
   // Auto-Detect Application Confirmation Screens -> Auto-"Mark Applied" + "▶ Next Role" chaining!
   function detectApplicationConfirmation() {
     if (/linkedin\.com|joinhandshake\.com/i.test(window.location.hostname)) return false;
-    // Never fire on a SmartRecruiters job listing page or while OneClick UI Angular app is still loading its spinner!
+    // Never fire on a SmartRecruiters / Oracle Cloud job listing or email verification gate!
     if (isSmartRecruitersListingPage()) return false;
+    if (typeof isOracleEmailGatePage === 'function' && isOracleEmailGatePage()) return false;
+    if (typeof isOracleJobDetailPage === 'function' && isOracleJobDetailPage()) return false;
     if (isSmartRecruitersSite() && document.querySelector('oc-app-root') && !document.querySelector('[data-test="confirmation-page"], oc-confirmation-page')) {
       const hasBodyText = (document.body?.innerText || '').trim().length >= 30;
       if (!hasBodyText) return false;
@@ -4749,7 +4962,7 @@
     if (collectUnfilledFields().length >= 3) return false;
 
     const explicitNode = document.querySelector(
-      '[data-automation-id="thankYouMessage"], [data-test="confirmation-page"], [data-ui="application-confirmation"], .iCIMS_SuccessMessage, .apply-flow-confirmation, #application_confirmation, .application-confirmation, .confirmation-page',
+      '[data-automation-id="thankYouMessage"], [data-test="confirmation-page"], [data-ui="application-confirmation"], [data-qa="applicationConfirmation"], .apply-flow-confirmation, .apply-flow__confirmation, .iCIMS_SuccessMessage, #application_confirmation, .application-confirmation, .confirmation-page',
     );
     if (explicitNode && isVisible(explicitNode)) return true;
 
@@ -4892,9 +5105,12 @@
     }
   }
 
-  // Oracle Cloud HCM & BambooHR / Workable SPA Step Watcher: catches dynamically mounted apply steps after Email Gate / Next!
+  // Oracle Cloud HCM & BambooHR / Workable SPA Step Watcher:
+  // Catches slow KnockoutJS hydration (~4.6s on Oracle Cloud!), Job Detail -> Email Gate -> `/apply/section/1` -> `/section/2` transitions,
+  // and pins matched Sheet jobs whenever the user clicks "Apply Now" on an Oracle Cloud job page!
   let extAtsWatcherStarted = false;
   let lastExtStepSig = '';
+  let lastExtPath = '';
   function startOracleAndExtendedStepWatcher() {
     if (extAtsWatcherStarted || (!isOracleCloudSite() && !isBambooHrSite() && !isWorkableSite())) return;
     extAtsWatcherStarted = true;
@@ -4902,16 +5118,50 @@
 
     const checkExtStep = () => {
       if (runInFlight) return;
+      const curPath = window.location.pathname || '';
+
+      // Catch late-hydrating Oracle Cloud job detail page (~4.6s!)
+      if (isOracleJobDetailPage()) {
+        if (lastExtPath !== curPath && !document.getElementById('toby-ext-banner')) {
+          lastExtPath = curPath;
+          runTobyFill(false);
+        }
+        return;
+      }
+
       const fields = collectUnfilledFields();
-      if (!fields.length) return;
-      const sig = `${window.location.pathname}::${fields
+      const hasFileInp = Boolean(qsaDeep('input[type="file"]').length);
+      if (!fields.length && !hasFileInp) return;
+
+      const sig = `${curPath}::${fields
         .slice(0, 5)
         .map((f) => f.label)
         .join('|')}`;
       if (!sig || sig === lastExtStepSig) return;
       lastExtStepSig = sig;
-      runAiScreenFill(currentJob, false);
+      const pathChanged = curPath !== lastExtPath;
+      lastExtPath = curPath;
+
+      // On Oracle Cloud entering `/apply/email` or `/apply/section/<N>` (or when file input mounts), run full `runTobyFill(true)`
+      // so Resume PDF + cascading Address + EEO + AI fill ALL run cleanly!
+      if (isOracleCloudSite() && (pathChanged || hasFileInp || isOracleEmailGatePage())) {
+        runTobyFill(true);
+      } else {
+        runAiScreenFill(currentJob, false);
+      }
     };
+
+    // Startup poll for slow Oracle Cloud KnockoutJS hydration (~4.6s after navigation)
+    if (isOracleCloudSite()) {
+      let orcPolls = 0;
+      const orcPollInterval = setInterval(() => {
+        orcPolls += 1;
+        checkExtStep();
+        if (lastExtStepSig || orcPolls >= 26) {
+          clearInterval(orcPollInterval);
+        }
+      }, 700);
+    }
 
     const obs = new MutationObserver(() => {
       clearTimeout(extTimer);
@@ -4920,6 +5170,32 @@
     if (document.body) {
       obs.observe(document.body, { childList: true, subtree: true });
     }
+    document.addEventListener(
+      'click',
+      (ev) => {
+        if (!isOracleCloudSite()) return;
+        const btn = ev.target?.closest?.('button, a');
+        if (!btn) return;
+        const txt = `${btn.innerText || ''} ${btn.getAttribute('aria-label') || ''}`.trim();
+        if (/^apply\s+now$/i.test(txt)) {
+          if (currentJob?.row) {
+            chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: currentJob });
+          } else {
+            ensureJobAndPdfsLoaded(true).then((loaded) => {
+              if (loaded?.job?.row) {
+                chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: loaded.job });
+              }
+            });
+          }
+          clearTimeout(extTimer);
+          extTimer = setTimeout(checkExtStep, 1700);
+        } else if (/^next$|^continue$|^save\s+and\s+continue$/i.test(txt)) {
+          clearTimeout(extTimer);
+          extTimer = setTimeout(checkExtStep, 1700);
+        }
+      },
+      true,
+    );
     window.addEventListener('popstate', () => {
       clearTimeout(extTimer);
       extTimer = setTimeout(checkExtStep, 1100);

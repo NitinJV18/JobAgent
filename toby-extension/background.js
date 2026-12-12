@@ -233,7 +233,10 @@ function companyMatchesPage(companyName, pageUrl, pageTitle = '') {
   const coClean = norm(
     String(companyName || '')
       .split('/')[0]
-      .replace(/\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|technologies|international|foundation|group|solutions|services)\b/gi, ' '),
+      .replace(
+        /\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|healthcare|health|technologies|technology|international|foundation|group|solutions|services|systems|financial|holdings|partners|global)\b/gi,
+        ' ',
+      ),
   );
   if (coClean.length < 3) return false;
   try {

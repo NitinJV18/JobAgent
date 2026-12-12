@@ -2275,6 +2275,40 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                             if ov > best_overlap:
                                 best_overlap = ov
                                 matched = j
+            # Universal cross-source matcher (e.g. LinkedIn Sheet row -> Oracle Cloud `hckd.fa.us2.oraclecloud.com`, iCIMS, custom ATS)
+            # Requires BOTH company stem match in target_title/target_url AND strong role-title token overlap!
+            if not matched and target_title:
+                _CORP_STOP = re.compile(
+                    r"\b(inc\.?|corp\.?|corporation|llc|ltd\.?|limited|co\.?|company|healthcare|health|technologies|technology|international|foundation|group|solutions|services|systems|financial|holdings|partners|global|usa|america|careers|talent|acquisition)\b",
+                    re.I,
+                )
+                _TITLE_STOP = {"senior", "junior", "associate", "intern", "internship", "summer", "fall", "spring", "2026", "2027", "hybrid", "remote", "united", "states", "manager", "engineer", "analyst", "specialist", "coordinator", "lead"}
+                t_norm = re.sub(r"[^a-z0-9\s]", " ", target_title.lower())
+                u_norm = re.sub(r"[^a-z0-9]", "", (target_url or "").lower())
+                best_score = (0, 0)
+                for j in candidates:
+                    raw_co = (j.get("company") or "").split("/")[0].strip()
+                    co_stripped = _CORP_STOP.sub(" ", raw_co.lower())
+                    co_words = [w for w in re.findall(r"[a-z0-9]+", co_stripped) if len(w) >= 4]
+                    co_compact = re.sub(r"[^a-z0-9]", "", co_stripped)
+                    if not co_words and len(co_compact) < 4:
+                        continue
+                    co_hit = (co_compact and len(co_compact) >= 4 and (co_compact in re.sub(r"[^a-z0-9]", "", t_norm) or co_compact in u_norm)) or (
+                        bool(co_words) and any(re.search(rf"\b{re.escape(cw)}\b", t_norm) or cw in u_norm for cw in co_words)
+                    )
+                    if not co_hit:
+                        continue
+                    jt_words = [w for w in re.findall(r"[a-z0-9]+", (j.get("title") or "").lower()) if len(w) >= 3]
+                    if not jt_words:
+                        continue
+                    all_ov = sum(1 for w in jt_words if re.search(rf"\b{re.escape(w)}\b", t_norm))
+                    distinct_ov = sum(1 for w in jt_words if len(w) >= 4 and w not in _TITLE_STOP and re.search(rf"\b{re.escape(w)}\b", t_norm))
+                    # Match if >= 2 title tokens match AND (at least 1 distinctive word matches OR >= 3 total title words match)
+                    if (all_ov >= 2 and distinct_ov >= 1) or all_ov >= 3 or (len(jt_words) <= 2 and all_ov == len(jt_words)):
+                        sc = (distinct_ov, all_ov)
+                        if sc > best_score:
+                            best_score = sc
+                            matched = j
             self._send_json(200, {"ok": bool(matched), "job": matched})
             return
 

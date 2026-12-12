@@ -8,8 +8,14 @@ services:
     envVars:
       - key: RENDER
         value: "true"
-      - key: GEMINI_MODEL
-        value: "gemini-4-hydrogen"
+      - key: GEMINI_TAILOR_MODEL
+        value: "auto"
+      - key: GEMINI_FAST_MODEL
+        value: "gemini-3.5-flash-lite"
+      - key: TOBY_VISION_MODEL
+        value: "gemini-3.5-flash-lite"
+      - key: TOBY_GEMINI_MODEL
+        value: "gemini-3.5-flash-lite"
       - key: RECIPIENT_EMAIL
         value: "nitinjvedanand@gmail.com"
       - key: GMAIL_USER

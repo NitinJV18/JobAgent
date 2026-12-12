@@ -46,6 +46,33 @@ OFFICE_DIR = ROOT_DIR / "office"
 LOG_FILE = ROOT_DIR / "output" / "last_ondemand_run.log"
 DEFAULT_SHEET_ID = os.environ.get("TRACKER_SHEET_ID", "1pS5CTUamZGqecYftqtcIKLPTjB28dezVFGYNpk5Clfg")
 
+
+def _enforce_flash_model(raw_model: str, fallback: str = "gemini-3.5-flash-lite") -> str:
+    """Guarantee only cost-efficient Gemini Flash / Flash-Lite models run in daily production."""
+    m = (raw_model or "").strip()
+    if not m or m.lower() == "auto":
+        return fallback
+    if os.environ.get("ALLOW_NON_FLASH_MODELS", "").strip() in ("1", "true", "yes"):
+        return m
+    if "flash" not in m.lower():
+        return fallback
+    return m
+
+
+def _get_active_flash_models(today: dt.date | None = None) -> dict[str, Any]:
+    d = today or dt.date.today()
+    auto_tailor = "gemini-3.8-flash" if d <= dt.date(2026, 12, 31) else "gemini-3.5-flash-lite"
+    return {
+        "flash_only_enforced": os.environ.get("ALLOW_NON_FLASH_MODELS", "").strip() not in ("1", "true", "yes"),
+        "lauren_tailor": _enforce_flash_model(os.environ.get("GEMINI_TAILOR_MODEL", "auto"), auto_tailor),
+        "lauren_fast": _enforce_flash_model(os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"), "gemini-3.5-flash-lite"),
+        "toby_vision": _enforce_flash_model(
+            os.environ.get("TOBY_VISION_MODEL", os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")),
+            "gemini-3.5-flash-lite",
+        ),
+        "toby_dm": _enforce_flash_model(os.environ.get("TOBY_GEMINI_MODEL", "gemini-3.5-flash-lite"), "gemini-3.5-flash-lite"),
+    }
+
 # When launched silently via pythonw.exe on Windows, sys.stdout/sys.stderr are None.
 if sys.stdout is None or sys.stderr is None:
     _bridge_log = ROOT_DIR / "output" / "loft_bridge.log"
@@ -1064,7 +1091,7 @@ def _generate_outreach_dms(payload: dict[str, Any]) -> dict[str, Any]:
         "5. STRICTLY ZERO dashes anywhere (no em dashes, en dashes, or hyphens).\n\n"
         'Return ONLY valid JSON: {"alumni_note": "...", "recruiter_note": "...", "followup_note": "..."}'
     )
-    model = os.environ.get("TOBY_GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    model = _enforce_flash_model(os.environ.get("TOBY_GEMINI_MODEL", "gemini-3.5-flash-lite"), "gemini-3.5-flash-lite")
     try:
         req_body: dict[str, Any] = {
             "model": model,
@@ -1607,10 +1634,10 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         # Low media resolution cuts vision input tokens by ~70% while keeping layout & section headers crisp!
         inputs.append({"type": "image", "data": shot, "mime_type": "image/jpeg", "resolution": "low"})
 
-    # Default to `gemini-3.5-flash-lite` ($0.30/$2.50 + minimal thinking = ~90% cheaper per application!)
-    model = (
-        os.environ.get("TOBY_VISION_MODEL", os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")).strip()
-        or "gemini-3.5-flash-lite"
+    # Strictly Flash-only: default to `gemini-3.5-flash-lite` ($0.30/$2.50 + minimal thinking = ~90% cheaper per application!)
+    model = _enforce_flash_model(
+        os.environ.get("TOBY_VISION_MODEL", os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")),
+        "gemini-3.5-flash-lite",
     )
     m_low = model.lower()
     t_level = "minimal" if ("flash-lite" in m_low or "3.6-flash" in m_low or "3-flash" in m_low) else "low"
@@ -2026,6 +2053,7 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                 "drive_sheets_enabled": bool(os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()),
                 "github_pdf_storage": bool(os.environ.get("GITHUB_TOKEN", "").strip()),
                 "server_rss_mb": _get_process_rss_mb(),
+                "ai_models": _get_active_flash_models(),
                 "lauren": RUN_STATE.to_dict(),
             })
             return

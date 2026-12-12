@@ -4,7 +4,8 @@ Lauren Cloud Worker — 100% self-contained cloud execution for Render (and loca
 Runs the full Daily JobAgent v2.0 workflow without requiring a local PC or Antigravity desktop:
   1. 6-source live 24h US + Raleigh/NC ATS discovery (Greenhouse, Ashby, Lever, Workday,
      SmartRecruiters, SimplifyJobs) with YoE & no-sponsorship auto-filtering.
-  2. Gemini API (`google-genai` Interactions API, model `gemini-4-hydrogen`) scoring &
+  2. Gemini API (`google-genai` Interactions API, strictly Flash-only: `gemini-3.5-flash-lite` +
+     `gemini-3.8-flash` promo w/ Jan 2027 auto-switch to Flash-Lite) scoring &
      live company research via Google Search Grounding (`tools=[{"type": "google_search"}]`).
   3. Parallel tailoring of strictly truthful 1-page ATS resumes (with unique per-project
      portfolio URLs) + human, witty, casual, zero-dash cover letters + Top-5 LinkedIn DMs.
@@ -74,11 +75,33 @@ from jobagent import (  # noqa: E402
 )
 from telemetry import emit_lauren_state  # noqa: E402
 
-# Tiered Flash architecture (~75-85% lower Gemini API spend with top-tier Resume & Cover Letter quality):
-# - DEFAULT_GEMINI_MODEL (Resume & Cover Letter tailoring): `gemini-3.8-flash` ($0.75/$3.75 vs $1.50/$7.50 on gemini-4-hydrogen)
+# Strict Flash-only tiered architecture (max cost savings + crisp Resume & Cover Letter quality):
 # - FAST_GEMINI_MODEL (bulk job scoring, Google Search company research, CL polish): `gemini-3.5-flash-lite` ($0.30/$2.50 + minimal thinking)
-DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_TAILOR_MODEL", "gemini-3.8-flash").strip() or "gemini-3.8-flash"
-FAST_GEMINI_MODEL = os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+# - Tailor model (Resume & Cover Letter tailoring): `gemini-3.8-flash` during 50%-off intro promo ($0.75/$3.75 through Dec 31, 2026),
+#   then AUTOMATICALLY switches to `gemini-3.5-flash-lite` ($0.30/$2.50, thinking=low) on Jan 1, 2027 so daily cost never doubles!
+# - Non-Flash models (pro / hydrogen / neon / argon / carbon) are blocked by `_enforce_flash_model` unless ALLOW_NON_FLASH_MODELS=1.
+def _enforce_flash_model(raw_model: str, fallback: str) -> str:
+    """Guarantee only cost-efficient Gemini Flash / Flash-Lite models run in daily production."""
+    m = (raw_model or "").strip()
+    if not m or m.lower() == "auto":
+        return fallback
+    if os.environ.get("ALLOW_NON_FLASH_MODELS", "").strip() in ("1", "true", "yes"):
+        return m
+    if "flash" not in m.lower():
+        return fallback
+    return m
+
+
+def _resolve_tailor_model(today: dt.date | None = None) -> str:
+    """Pick the best-value Flash model for Resume & Cover Letter tailoring (promo-cliff safe)."""
+    d = today or dt.date.today()
+    auto_default = "gemini-3.8-flash" if d <= dt.date(2026, 12, 31) else "gemini-3.5-flash-lite"
+    env_val = os.environ.get("GEMINI_TAILOR_MODEL", "auto").strip()
+    return _enforce_flash_model(env_val, auto_default)
+
+
+DEFAULT_GEMINI_MODEL = _resolve_tailor_model()
+FAST_GEMINI_MODEL = _enforce_flash_model(os.environ.get("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite"), "gemini-3.5-flash-lite")
 
 
 def _thinking_level_for(model: str, prefer_minimal: bool = False) -> str:
@@ -163,15 +186,15 @@ class _RunCostTracker:
 
     def to_dict(self, today: dt.date | None = None) -> dict[str, Any]:
         d = today or dt.date.today()
+        active_tailor = _resolve_tailor_model(d)
         with self._lock:
             cache_pct = round((self.cached_tokens / self.input_tokens) * 100) if self.input_tokens > 0 else 0
             pricing_notice = ""
-            if "3.8-flash" in DEFAULT_GEMINI_MODEL.lower() and dt.date(2026, 12, 20) <= d <= dt.date(2026, 12, 31):
+            if "3.8-flash" in active_tailor.lower() and dt.date(2026, 12, 20) <= d <= dt.date(2026, 12, 31):
                 days_left = (dt.date(2027, 1, 1) - d).days
                 pricing_notice = (
                     f"Heads up: gemini-3.8-flash promo pricing ($0.75/$3.75) ends in {days_left} day"
-                    f"{'s' if days_left != 1 else ''} (Jan 1, 2027 -> $1.50/$7.50). "
-                    "You can set GEMINI_TAILOR_MODEL=gemini-3.5-flash-lite ($0.30/$2.50) anytime."
+                    f"{'s' if days_left != 1 else ''} — Lauren will auto-switch tailoring to gemini-3.5-flash-lite ($0.30/$2.50) on Jan 1, 2027."
                 )
             return {
                 "calls": self.calls,
@@ -182,8 +205,9 @@ class _RunCostTracker:
                 "cost_usd": round(self.cost_usd, 4),
                 "polish_triggered": self.polish_triggered,
                 "polish_skipped": self.polish_skipped,
-                "tailor_model": DEFAULT_GEMINI_MODEL,
+                "tailor_model": active_tailor,
                 "fast_model": FAST_GEMINI_MODEL,
+                "flash_only_enforced": True,
                 "pricing_notice": pricing_notice,
             }
 
@@ -471,7 +495,14 @@ Jobs to evaluate:
             if "spending cap" in err_s.lower() or "RESOURCE_EXHAUSTED" in err_s:
                 raise RuntimeError("Gemini API monthly spending cap reached — raise it at https://ai.studio/spend and click Run Now.") from exc
             try:
-                inter = client.interactions.create(model=FAST_GEMINI_MODEL, input=prompt, store=False)
+                inter = client.interactions.create(
+                    model=FAST_GEMINI_MODEL,
+                    input=prompt,
+                    generation_config={"thinking_level": _thinking_level_for(FAST_GEMINI_MODEL, prefer_minimal=True)},
+                    store=False,
+                )
+                if cost_tracker:
+                    cost_tracker.record(FAST_GEMINI_MODEL, inter, len(prompt), len(inter.output_text or ""))
                 ranked_chunk = _extract_json_block(inter.output_text)
                 if isinstance(ranked_chunk, list):
                     ranked_all.extend(ranked_chunk)
@@ -838,18 +869,19 @@ def _tailor_one_job(
     )
     last_err: Exception | None = None
     parsed: dict[str, Any] = {}
+    tailor_model = _resolve_tailor_model()
     for attempt in range(2):
         try:
             inter = client.interactions.create(
-                model=DEFAULT_GEMINI_MODEL,
+                model=tailor_model,
                 system_instruction=system_inst,
                 input=prompt,
-                generation_config={"thinking_level": _thinking_level_for(DEFAULT_GEMINI_MODEL, prefer_minimal=False)},
+                generation_config={"thinking_level": _thinking_level_for(tailor_model, prefer_minimal=False)},
                 store=False,
             )
             if cost_tracker:
                 cost_tracker.record(
-                    DEFAULT_GEMINI_MODEL,
+                    tailor_model,
                     inter,
                     len(system_inst) + len(prompt),
                     len(inter.output_text or ""),
@@ -1781,7 +1813,7 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
         selected = _score_and_select_jobs(client, candidates, ctx, feedback_summary=feedback_summary, cost_tracker=cost_tracker)
         del fetched, candidates
         gc.collect()
-        _log(f"[2/6] Selected {len(selected)} strong matches via {DEFAULT_GEMINI_MODEL}")
+        _log(f"[2/6] Selected {len(selected)} strong matches via {FAST_GEMINI_MODEL}")
         if not selected:
             emit_lauren_state("idle", "Checked today's listings — nothing strong enough to send over yet.", progress=1.0)
             return {"ok": True, "jobs_count": 0, "message": "No strong matches found."}
@@ -1832,7 +1864,8 @@ def run_lauren_cloud(hours: int = 24, include_seen_fallback: bool = False) -> di
                 _save_company_research_cache(research_cache, cache_sha)
 
         # 3. Tailoring + Low-Memory WeasyPrint 1-Page PDF Generation
-        _log(f"[4/6] Tailoring & rendering {len(selected)} roles via {DEFAULT_GEMINI_MODEL} (cache-warmed)")
+        active_tailor_model = _resolve_tailor_model()
+        _log(f"[4/6] Tailoring & rendering {len(selected)} roles via {active_tailor_model} (cache-warmed, Flash-only)")
         emit_lauren_state(
             "tailoring",
             f"Drafting tailored resumes and cover letters for {len(selected)} roles...",

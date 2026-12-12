@@ -65,6 +65,7 @@
   let workdayWatcherStarted = false;
   let lastWorkdayStepKey = '';
   const filledWorkdaySteps = new Set();
+  const filledExtPaths = new Set();
   let srWatcherStarted = false;
   let srListingHandled = false;
   let srStep1Filled = false;
@@ -947,7 +948,7 @@
       const v = (cb.value || (typeof container.value === 'string' ? container.value : '') || '').trim();
       const hasClearBtn = Boolean(
         qsDeep(
-          'button[aria-label^="Clear "], button[aria-label*="Clear" i], button[data-sr-id*="clear" i], .c-spl-clear-button, .c-spl-input-clear, .cx-select-clear',
+          'button.icon-clear, .icon-clear, button[aria-label^="Clear "], button[aria-label*="Clear" i], button[data-sr-id*="clear" i], .c-spl-clear-button, .c-spl-input-clear, .cx-select-clear',
           container,
         ),
       );
@@ -962,14 +963,19 @@
   }
 
   function getComboboxToggleBtn(cb) {
+    if (cb?.id) {
+      const byId = getByIdDeep(`${cb.id}-toggle-button`, cb);
+      if (byId && isVisible(byId)) return byId;
+    }
     const container = getComboboxContainer(cb);
     if (!container) return null;
     const explicit = qsDeep(
-      'button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator, .cx-select__arrow, .cx-select-input__arrow, .search-select__arrow',
+      'button.icon-dropdown-arrow, button[id$="-toggle-button"], button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator, .cx-select__arrow, .cx-select-input__arrow, .search-select__arrow',
       container,
     );
     if (explicit) return explicit;
     const btns = qsaDeep('button', container).filter((b) => {
+      if (b.classList?.contains('icon-clear')) return false;
       const al = (b.getAttribute('aria-label') || '').toLowerCase();
       return !/clear|remove/.test(al);
     });
@@ -1046,8 +1052,9 @@
     };
     const lb = getComboboxListbox(cb);
     if (lb) {
+      if (lb.getAttribute?.('aria-busy') === 'true') return [];
       const scoped = qsaDeep(
-        '[role="option"], .cx-select__list-item, .cx-select-single__item, .select__option, [class*="select__option"], .c-spl-dropdown-item, .oj-listbox-result, [data-qa*="selectOption"], [class*="_option_"]',
+        '[role="gridcell"].cx-select__list-item, [role="grid"] .cx-select__list-item, [role="option"], .cx-select__list-item, .cx-select-single__item, .select__option, [class*="select__option"], .c-spl-dropdown-item, .oj-listbox-result, [data-qa*="selectOption"], [class*="_option_"]',
         lb,
       ).filter(filterOpt);
       if (scoped.length > 0) return scoped;
@@ -1125,8 +1132,27 @@
 
   async function closeComboboxMenu(cb) {
     if (!cb) return;
+    const isOrcCb = isOracleCloudSite() || cb.classList?.contains('cx-select-input');
     const isStillOpen = () => Boolean(getComboboxListbox(cb)) || cb.getAttribute('aria-expanded') === 'true';
     if (!isStillOpen()) return;
+    // CRITICAL for Oracle Cloud Preact `cx-select`: pressing Escape when `!optionsVisible && selectedOption`
+    // calls `resetInput()` (`Qe()`) and WIPES the selected value! Prefer toggle-arrow or blur on Oracle!
+    if (isOrcCb) {
+      const openArrow = getComboboxToggleBtn(cb);
+      if (openArrow && (openArrow.classList?.contains('icon-dropdown-arrow__open') || openArrow.getAttribute('aria-expanded') === 'true')) {
+        try {
+          openArrow.click();
+        } catch {}
+        await sleep(90);
+      }
+      if (isStillOpen()) {
+        try {
+          cb.blur();
+        } catch {}
+        await sleep(90);
+      }
+      return;
+    }
     try {
       cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
@@ -1147,6 +1173,8 @@
   function getSectionHeading(el) {
     let heading = '';
     let schoolCtx = '';
+    let employerCtx = '';
+    let titleCtx = '';
     let cur = getParentDeep(el);
     for (let depth = 0; cur && depth < 12; depth++) {
       if (!heading && cur.querySelector) {
@@ -1157,28 +1185,56 @@
           heading = (h.innerText || '').trim().slice(0, 70);
         }
       }
-      if (!schoolCtx && cur.querySelectorAll) {
-        const schoolInp = Array.from(cur.querySelectorAll('input[type="text"], input:not([type])')).find((inp) => {
-          if (inp === el || !isVisible(inp)) return false;
-          const v = (inp.value || '').trim();
-          if (!v) return false;
-          const lbl = getRichLabel(inp).toLowerCase();
-          return /school|university|institution/.test(lbl);
-        });
-        if (schoolInp) {
-          schoolCtx = (schoolInp.value || '').trim().slice(0, 60);
+      if ((!schoolCtx || !employerCtx || !titleCtx) && cur.querySelectorAll) {
+        const textInps = Array.from(cur.querySelectorAll('input[type="text"], input:not([type])')).filter(
+          (inp) => inp !== el && isVisible(inp) && (inp.value || '').trim().length > 0,
+        );
+        if (!schoolCtx) {
+          const schoolInps = textInps.filter((inp) => /school|university|institution/.test(getRichLabel(inp).toLowerCase()));
+          if (schoolInps.length === 1) schoolCtx = (schoolInps[0].value || '').trim().slice(0, 60);
+        }
+        if (!employerCtx) {
+          const empInps = textInps.filter((inp) => /\bemployer\b|\bcompany\b|organization/.test(getRichLabel(inp).toLowerCase()));
+          if (empInps.length === 1) employerCtx = (empInps[0].value || '').trim().slice(0, 60);
+        }
+        if (!titleCtx) {
+          const ttlInps = textInps.filter((inp) => /job\s*title|^title\b|\bposition\b|\brole\b/.test(getRichLabel(inp).toLowerCase()));
+          if (ttlInps.length === 1) titleCtx = (ttlInps[0].value || '').trim().slice(0, 60);
         }
       }
-      if (heading && schoolCtx) break;
+      if (heading && (schoolCtx || (employerCtx && titleCtx))) break;
       cur = getParentDeep(cur);
     }
-    if (heading && schoolCtx) return `${heading} | School: ${schoolCtx}`;
-    if (schoolCtx) return `Education | School: ${schoolCtx}`;
+    const ctxParts = [];
+    if (heading) ctxParts.push(heading);
+    if (schoolCtx) ctxParts.push(`School: ${schoolCtx}`);
+    if (employerCtx) ctxParts.push(`Employer: ${employerCtx}`);
+    if (titleCtx) ctxParts.push(`Title: ${titleCtx}`);
+    if (ctxParts.length) return ctxParts.join(' | ');
     return heading;
   }
 
   function getRichLabel(el) {
     const parts = [];
+    // Oracle Cloud HCM composite datepicker (`.datepicker-row[aria-label="Start Date"]` -> Month / Year inputs):
+    // ALWAYS prepend parent "Start Date" / "End Date" so Experience & Education dates NEVER degrade to bare "Month" / "Year"!
+    const dpRow = closestDeep(el, '.datepicker-row, .quick-apply-flow-datepicker-row');
+    if (dpRow) {
+      const dpTitle = (
+        dpRow.getAttribute?.('aria-label') ||
+        qsDeep('.input-row__label, label, legend', dpRow)?.innerText ||
+        ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (dpTitle) parts.push(dpTitle);
+      const dpPart = closestDeep(el, '.datepicker-row__input--month, .datepicker-row__input--year, .datepicker-row__input--day');
+      if (dpPart) {
+        if (dpPart.classList?.contains('datepicker-row__input--month')) parts.push('Month');
+        else if (dpPart.classList?.contains('datepicker-row__input--year')) parts.push('Year');
+        else if (dpPart.classList?.contains('datepicker-row__input--day')) parts.push('Day');
+      }
+    }
     const lby = el.getAttribute('aria-labelledby');
     if (lby) {
       lby.split(/\s+/).forEach((id) => {
@@ -1222,7 +1278,7 @@
     if (parts.length === 0) {
       const wrap = closestDeep(
         el,
-        '.input-row,.apply-flow-input,.apply-flow-block,.application-question,.ashby-application-form-field-entry,.file-upload,fieldset,.field,[class*="field"],[class*="question"],[data-automation-id*="formField"]',
+        '.input-row__control-item,.input-row,.apply-flow-input,.apply-flow-block,.application-question,.ashby-application-form-field-entry,.file-upload,fieldset,.field,[class*="field"],[class*="question"],[data-automation-id*="formField"]',
       );
       if (wrap) {
         const qEls = qsaDeep('legend,label.input-row__label,span[id^="labelText-"],label,h3,h4,[class*="label"],[data-automation-id*="label"]', wrap);
@@ -1704,13 +1760,30 @@
   function getCheckboxVisualTarget(chk) {
     if (!chk) return null;
     // Oracle Cloud HCM hides native `<input class="input-row__hidden-control" type="checkbox">` (0x0 bbox) behind
-    // `span.apply-flow-input-checkbox__button` inside `label.legal-disclaimer-container` (clicking the button avoids popping the Terms modal link!)
+    // `span.apply-flow-input-checkbox__button` inside `<label class="apply-flow-input-checkbox" for="...">`!
+    // CRITICAL: Match `label[for="<id>"]` / `.input-row__control-item` FIRST — NEVER climb to a multi-checkbox `.input-row`
+    // (otherwise clicking "Asian" clicks the FIRST checkbox in the race list, "American Indian or Alaska Native"!).
     if (chk.classList?.contains('input-row__hidden-control') || isOracleCloudSite()) {
-      const orcWrap =
-        closestDeep(chk, 'label, .legal-disclaimer-container, .input-row') ||
-        (chk.id ? document.querySelector(`label[for="${CSS.escape(chk.id)}"]`) : null);
-      const orcBtn = orcWrap ? qsDeep('.apply-flow-input-checkbox__button, .apply-flow-input-checkbox', orcWrap) : null;
+      let ownWrap = null;
+      if (chk.id) {
+        try {
+          const esc = CSS.escape(chk.id);
+          const rn = chk.getRootNode?.();
+          ownWrap = rn?.querySelector?.(`label[for="${esc}"]`) || document.querySelector(`label[for="${esc}"]`);
+        } catch {}
+      }
+      if (!ownWrap) {
+        ownWrap = closestDeep(chk, 'label.apply-flow-input-checkbox, label.legal-disclaimer-container, label, .input-row__control-item');
+      }
+      if (!ownWrap) {
+        const singleRow = closestDeep(chk, '.legal-disclaimer-container, .input-row');
+        if (singleRow && qsaDeep('input[type="checkbox"]', singleRow).length === 1) {
+          ownWrap = singleRow;
+        }
+      }
+      const orcBtn = ownWrap ? qsDeep('.apply-flow-input-checkbox__button, .apply-flow-input-checkbox', ownWrap) : null;
       if (orcBtn && isVisible(orcBtn)) return orcBtn;
+      if (ownWrap && isVisible(ownWrap)) return ownWrap;
     }
     if (isVisible(chk)) return chk;
     const panel = closestDeep(chk, '[data-automation-id="checkboxPanel"], [data-automation-id="checkbox"], .apply-flow-input-checkbox__button, .apply-flow-input-checkbox, spl-checkbox, label');
@@ -1726,6 +1799,53 @@
     const parent = getParentDeep(chk);
     if (parent && isVisible(parent) && parent.getBoundingClientRect().height <= 80) return parent;
     return null;
+  }
+
+  function _isForbiddenDemographicCheckbox(lblRaw, secRaw = '') {
+    const lbl = String(lblRaw || '').toLowerCase();
+    const sec = String(secRaw || '').toLowerCase();
+    // 1. NEVER check "I am Hispanic or Latino." (unless explicitly negated like "Not Hispanic or Latino")
+    if (/(?:hispanic|latino)/.test(lbl) && !/\b(?:not|no|non-?hispanic|neither)\b/.test(lbl)) {
+      return true;
+    }
+    // 2. NEVER check non-Asian race checkboxes (American Indian, Black, Native Hawaiian, White, Two or more, Prefer Not to Disclose in Race section!)
+    if (/\b(?:american\s+indian|alaska\s+native|black\s+or\s+african|african\s+american|native\s+hawaiian|pacific\s+islander|two\s+or\s+more\s+races|white\b|caucasian)\b/.test(lbl)) {
+      return true;
+    }
+    if (
+      /\b(?:prefer\s+not\s+to\s+(?:disclose|answer|self-?identif)|decline\s+to\s+(?:disclose|answer|self-?identif)|do\s+not\s+wish\s+to)\b/.test(lbl) &&
+      /\brace\b|ethnic|divers|equal\s+employ|self-?identif|hispanic/.test(`${sec} ${lbl}`)
+    ) {
+      return true;
+    }
+    // 3. NEVER check affirmative Disability or affirmative Veteran checkboxes!
+    if (/disab/.test(`${sec} ${lbl}`) && _isAffirmativeDisabilityOption(lbl)) return true;
+    if (/veteran/.test(`${sec} ${lbl}`) && _isAffirmativeVeteranOption(lbl)) return true;
+    return false;
+  }
+
+  async function uncheckCheckboxReliable(chk) {
+    if (!chk || chk.disabled || !chk.checked) return false;
+    const visual = getCheckboxVisualTarget(chk);
+    if (!visual) return false;
+    if (visual !== chk) {
+      visual.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      visual.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      visual.click();
+      await sleep(120);
+    }
+    if (chk.checked) {
+      chk.click();
+      await sleep(100);
+    }
+    if (!chk.checked) {
+      try {
+        const target = visual.closest?.('.select__control, [class*="control"]') || visual;
+        target.style.boxShadow = '';
+      } catch {}
+      return true;
+    }
+    return false;
   }
 
   async function clickCheckboxReliable(chk) {
@@ -2589,16 +2709,31 @@
   async function fillWorkdayVoluntarySelfId() {
     let filled = 0;
 
-    // 1. Checkboxes: Race/Ethnicity ("Asian") & Disability ("No, I do not have a disability") & Veteran ("not a veteran")
-    const allCheckboxes = qsaDeep('input[type=checkbox]').filter(
-      (chk) => !chk.disabled && !chk.checked && Boolean(getCheckboxVisualTarget(chk)),
+    // 1. Checkboxes: Race/Ethnicity (ONLY "Asian", NEVER Hispanic or other races!) & Disability ("No, I do not have a disability") & Veteran ("not a veteran")
+    const allVisCheckboxes = qsaDeep('input[type=checkbox]').filter(
+      (chk) => !chk.disabled && Boolean(getCheckboxVisualTarget(chk)),
     );
-    for (const chk of allCheckboxes) {
+    const hasAsianCheckboxOnPage = allVisCheckboxes.some((chk) => {
+      const l = getRichLabel(chk).toLowerCase();
+      return /\basian\b/.test(l) && !/pacific|hawaiian|two\s+or\s+more|white|black|african|american\s+indian|alaska/.test(l);
+    });
+    for (const chk of allVisCheckboxes) {
       const lbl = getRichLabel(chk).toLowerCase();
       const sec = getSectionHeading(chk).toLowerCase();
       const fullCtx = `${sec} ${lbl}`;
 
-      // Race / Ethnicity checkbox -> Asian (including "Asian (United States of America)" & "Asian (Not Hispanic or Latino)")
+      // Repair mistakenly checked Hispanic / non-Asian race / Prefer Not to Disclose checkboxes!
+      if (chk.checked) {
+        const isWrongRaceOrHispanic =
+          _isForbiddenDemographicCheckbox(lbl, sec) ||
+          (hasAsianCheckboxOnPage && /\bprefer\s+not\s+to\s+(?:disclose|answer)\b/.test(lbl));
+        if (isWrongRaceOrHispanic) {
+          if (await uncheckCheckboxReliable(chk)) filled += 1;
+        }
+        continue;
+      }
+
+      // Race / Ethnicity checkbox -> ONLY Asian (including "Asian (United States of America)" & "Asian (Not Hispanic or Latino)")
       if (
         /\basian\b/.test(lbl) &&
         !/pacific|hawaiian|two\s+or\s+more|white|black|african|american\s+indian|alaska|native\s+hawaiian|decline|prefer\s+not/.test(lbl)
@@ -3665,44 +3800,152 @@
       hasCountryCodeDropdown() ? P.phoneLocal : P.phone,
     );
 
-    // 2. STRICT TOP-DOWN CASCADING ADDRESS (Country -> Street -> State -> City -> ZIP)
-    // Filling ZIP or City first triggers Oracle Recruiting Cloud's geo-lookup which resets dependent fields!
-    const pickedCountry = await fillOrcDropdownByLabel(
-      /\bcountry\b/,
-      /citizenship|phone|code|birth/,
-      ['United States', 'United States of America', 'USA'],
-      ['United States'],
-    );
-    if (pickedCountry) await sleep(400);
+    // 2. ORACLE CLOUD `address-form-v2` + `geo-hierarchy` ADDRESS ENGINE
+    // Uses Oracle's exact `Vx` autocomplete attributes (`country-name`, `address-line1`, `address-line2`, `address-level1`, `address-level2`, `postal-code`),
+    // Oracle Maps auto-suggest (`geo-hierarchy-oracle-maps-element`), and `geo-hierarchy-search-form-element-v2` (`setParentFormElements` via ZIP 27606)
+    // WITHOUT triggering `clearChildFormElements()` on already-populated fields!
+    const findOrcAddrCb = (autoCompleteVal, labelRx, excludeRx = null) =>
+      qsaDeep('input[role="combobox"], input.cx-select-input').find((cb) => {
+        if (cb.disabled || !isComboboxVisible(cb) || hasComboboxValue(cb)) return false;
+        const ac = (cb.getAttribute('autocomplete') || '').toLowerCase();
+        if (autoCompleteVal && ac === autoCompleteVal) return true;
+        const lbl = `${cb.id} ${cb.name} ${ac} ${getRichLabel(cb)}`.toLowerCase();
+        return labelRx.test(lbl) && (!excludeRx || !excludeRx.test(lbl));
+      }) || null;
 
+    // 2a. Country first (so Oracle renders US address hierarchy!)
+    const countryCb = findOrcAddrCb('country-name', /\bcountry\b/, /citizenship|phone|code|birth/);
+    let pickedCountry = false;
+    if (countryCb) {
+      pickedCountry = await selectComboboxOption(countryCb, ['United States', 'United States of America', 'USA'], {
+        search: ['United States'],
+        openFirst: true,
+      });
+      if (pickedCountry) {
+        filled += 1;
+        await sleep(500);
+      }
+    } else {
+      pickedCountry = await fillOrcDropdownByLabel(
+        /\bcountry\b/,
+        /citizenship|phone|code|birth/,
+        ['United States', 'United States of America', 'USA'],
+        ['United States'],
+      );
+      if (pickedCountry) await sleep(500);
+    }
+
+    // 2b. Address Line 1: handle BOTH `geo-hierarchy-oracle-maps-element` (`cx-select-input--auto-suggest`) AND plain text input!
+    const addr1Cb = findOrcAddrCb('address-line1', /address\s*(?:line\s*)?1|street\s*address/);
+    if (addr1Cb) {
+      const pickedMaps = await selectComboboxOption(
+        addr1Cb,
+        ['1511 Graduate Ln, Raleigh, NC 27606', '1511 Graduate Ln, Raleigh, NC', '1511 Graduate Ln'],
+        {
+          search: ['1511 Graduate Ln, Raleigh, NC 27606', '1511 Graduate Ln, Raleigh'],
+          isAsync: true,
+          openFirst: false,
+        },
+      );
+      if (pickedMaps) {
+        filled += 1;
+        // Wait cleanly for Oracle Maps `addressPopulateCallback` to auto-populate State, County, City & ZIP!
+        await sleep(1100);
+      } else if (!(addr1Cb.value || '').trim()) {
+        addr1Cb.focus();
+        setVal(addr1Cb, P.address1);
+        addr1Cb.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+        highlightField(addr1Cb, '#10b981');
+        filled += 1;
+      }
+    } else {
+      fillOrc(
+        [
+          'input[autocomplete="address-line1"]',
+          'input[name="addressLine1"]',
+          'input[name="address-line-1"]',
+          'input[id*="address-line-1" i]',
+          'input[id*="addressLine1" i]',
+        ],
+        P.address1,
+      );
+    }
+
+    // 2c. Address Line 2
     fillOrc(
-      ['input[name="addressLine1"]', 'input[name="address-line-1"]', 'input[id*="address-line-1" i]', 'input[id*="addressLine1" i]'],
-      P.address1,
-    );
-    fillOrc(
-      ['input[name="addressLine2"]', 'input[name="address-line-2"]', 'input[id*="address-line-2" i]', 'input[id*="addressLine2" i]'],
+      [
+        'input[autocomplete="address-line2"]',
+        'input[name="addressLine2"]',
+        'input[name="address-line-2"]',
+        'input[id*="address-line-2" i]',
+        'input[id*="addressLine2" i]',
+      ],
       P.address2,
     );
 
-    const pickedState = await fillOrcDropdownByLabel(
-      /\bstate\b|province|region/,
-      /united\s+states/,
-      ['North Carolina', 'NC'],
-      ['NC', 'North Carolina'],
-    );
-    if (pickedState) await sleep(350);
-
-    const pickedCity = await fillOrcDropdownByLabel(/\bcity\b|town/, null, ['Raleigh', 'Raleigh, NC'], ['Raleigh']);
-    if (pickedCity) {
-      await sleep(250);
-    } else {
-      fillOrc(['input[name="city"]', 'input[id*="city" i]'], P.city);
+    // 2d. Try Postal Code (`27606`) combobox FIRST if empty: Oracle's `geo-hierarchy-search-form-element-v2` `onChange`
+    // calls `setParentFormElements()` and auto-populates State (`NC`), County (`Wake`), and City (`Raleigh`) in one clean shot!
+    const zipCbFirst = findOrcAddrCb('postal-code', /postal|zip/);
+    if (zipCbFirst) {
+      const pickedZipEarly = await selectComboboxOption(zipCbFirst, [P.zip], {
+        search: [P.zip],
+        isAsync: true,
+        openFirst: false,
+      });
+      if (pickedZipEarly) {
+        filled += 1;
+        await sleep(900);
+      }
     }
 
-    // ZIP / Postal Code LAST after Country/State/City have settled!
-    const pickedZip = await fillOrcDropdownByLabel(/postal|zip/, null, [P.zip], [P.zip]);
-    if (!pickedZip) {
-      fillOrc(['input[name="postalCode"]', 'input[name="postal-code"]', 'input[id*="postal-code" i]', 'input[id*="postalCode" i]', 'input[id*="zip" i]'], P.zip);
+    // 2e. Fill ONLY whichever of State (`NC`) -> County (`Wake`) -> City (`Raleigh`) -> ZIP (`27606`) is STILL empty
+    // (skipping already-populated fields so Oracle's `clearChildFormElements()` NEVER wipes child fields!)
+    const stateCb = findOrcAddrCb('address-level1', /\bstate\b|province|\bregion2\b/, /united\s+states/);
+    if (stateCb) {
+      if (await selectComboboxOption(stateCb, ['NC', 'North Carolina'], { search: ['NC', 'North Carolina'], isAsync: true, openFirst: true })) {
+        filled += 1;
+        await sleep(450);
+      }
+    } else {
+      const pickedStateSel = await fillOrcDropdownByLabel(/\bstate\b|province|\bregion2\b/, /united\s+states/, ['NC', 'North Carolina'], ['NC', 'North Carolina']);
+      if (pickedStateSel) await sleep(450);
+    }
+
+    const countyCb = findOrcAddrCb(null, /\bcounty\b|\bregion1\b/);
+    if (countyCb) {
+      if (await selectComboboxOption(countyCb, ['Wake', 'Wake County'], { search: ['Wake'], isAsync: true, openFirst: true })) {
+        filled += 1;
+        await sleep(350);
+      }
+    }
+
+    const cityCb = findOrcAddrCb('address-level2', /\bcity\b|town/);
+    if (cityCb) {
+      if (await selectComboboxOption(cityCb, ['Raleigh', 'Raleigh, NC'], { search: ['Raleigh'], isAsync: true, openFirst: false })) {
+        filled += 1;
+        await sleep(350);
+      }
+    } else {
+      fillOrc(['input[autocomplete="address-level2"]', 'input[name="city"]', 'input[id*="city" i]'], P.city);
+    }
+
+    const zipCbLate = findOrcAddrCb('postal-code', /postal|zip/);
+    if (zipCbLate) {
+      if (await selectComboboxOption(zipCbLate, [P.zip], { search: [P.zip], isAsync: true, openFirst: false })) {
+        filled += 1;
+      }
+    } else {
+      fillOrc(
+        [
+          'input[autocomplete="postal-code"]',
+          'input[name="postalCode"]',
+          'input[name="postal-code"]',
+          'input[id*="postal-code" i]',
+          'input[id*="postalCode" i]',
+          'input[id*="zip" i]',
+        ],
+        P.zip,
+      );
     }
 
     // 3. Websites / Profiles
@@ -3743,6 +3986,187 @@
       }
     }
 
+    return filled;
+  }
+
+  /**
+   * Deterministic Work Experience Date Filler & Repair (Oracle Cloud HCM, Workday, Greenhouse, SmartRecruiters):
+   * Matches each parsed Experience card strictly by its Employer/Company name against Nitin's real resume dates,
+   * filling blank Start/End Month+Year/Date inputs AND repairing any Start Dates previously polluted with `2027` / `May 11, 2027`!
+   */
+  async function fillKnownExperienceDates() {
+    let filled = 0;
+    const KNOWN_EXPS = [
+      {
+        rx: /carmichael|nc\s*state|north\s*carolina\s*state/i,
+        startMonth: 'August',
+        startMonthShort: 'Aug',
+        startMonthNum: '08',
+        startYear: '2025',
+        current: true,
+      },
+      {
+        rx: /\bamdocs\b/i,
+        startMonth: 'August',
+        startMonthShort: 'Aug',
+        startMonthNum: '08',
+        startYear: '2023',
+        endMonth: 'July',
+        endMonthShort: 'Jul',
+        endMonthNum: '07',
+        endYear: '2025',
+        current: false,
+      },
+      {
+        rx: /\becbee\b/i,
+        startMonth: 'November',
+        startMonthShort: 'Nov',
+        startMonthNum: '11',
+        startYear: '2022',
+        endMonth: 'May',
+        endMonthShort: 'May',
+        endMonthNum: '05',
+        endYear: '2023',
+        current: false,
+      },
+      {
+        rx: /dreams?\s*clues/i,
+        startMonth: 'April',
+        startMonthShort: 'Apr',
+        startMonthNum: '04',
+        startYear: '2022',
+        endMonth: 'May',
+        endMonthShort: 'May',
+        endMonthNum: '05',
+        endYear: '2022',
+        current: false,
+      },
+    ];
+
+    const isEmployerInput = (inp) => {
+      if (!inp || inp.disabled || !isVisible(inp)) return false;
+      const lbl = getRichLabel(inp).toLowerCase();
+      return /\bemployer\b|\bcompany\b|organization|employer\s*name/.test(lbl) && !/school|university|institution|degree/.test(lbl);
+    };
+
+    const empInputs = qsaDeep('input[type="text"], input:not([type])').filter(
+      (inp) => isEmployerInput(inp) && (inp.value || '').trim().length > 0,
+    );
+
+    const setMonthOrYearField = async (el, candidates, rawTextVal, repairPolluted = false) => {
+      if (!el || el.disabled || el.readOnly) return false;
+      const isCb = (el.getAttribute('role') || '').toLowerCase() === 'combobox' || el.classList?.contains('cx-select-input');
+      const curVal = (el.value || '').trim();
+      const isPolluted = repairPolluted && /2027|may\s+11/i.test(curVal);
+      if (isCb) {
+        if (!isComboboxVisible(el)) return false;
+        if (hasComboboxValue(el) && !isPolluted) return false;
+        if (isPolluted) {
+          const clr = qsDeep('button.icon-clear, .icon-clear, button[aria-label*="Clear" i]', getComboboxContainer(el));
+          if (clr) {
+            clr.click();
+            await sleep(120);
+          }
+        }
+        return await selectComboboxOption(el, candidates, { search: [candidates[0]], openFirst: true });
+      }
+      if (el.tagName === 'SELECT') {
+        if (!isVisible(el)) return false;
+        const curTxt = (el.options[el.selectedIndex]?.text || '').trim();
+        if (el.value && curTxt && !/^select|^choose|^--|^please/i.test(curTxt) && !(repairPolluted && /2027/i.test(curTxt))) return false;
+        const chosen = _matchOptionElement(Array.from(el.options || []), candidates);
+        if (chosen) {
+          el.value = chosen.value;
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          highlightField(el, '#10b981');
+          return true;
+        }
+        return false;
+      }
+      if (!isVisible(el)) return false;
+      if (curVal && !isPolluted) return false;
+      setVal(el, rawTextVal);
+      el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+      highlightField(el, '#10b981');
+      return true;
+    };
+
+    for (const empInp of empInputs) {
+      const empVal = (empInp.value || '').trim();
+      const match = KNOWN_EXPS.find((k) => k.rx.test(empVal));
+      if (!match) continue;
+
+      // Walk up to the tightest Experience card wrapping THIS employer + its date fields (and NEVER a second employer!)
+      let card = getParentDeep(empInp);
+      let bestCard = null;
+      for (let d = 0; card && d < 9; d++) {
+        const innerEmps = qsaDeep('input[type="text"], input:not([type])', card).filter(isEmployerInput);
+        if (innerEmps.length > 1) break;
+        const hasDates = qsaDeep('.datepicker-row, input, select', card).some((n) => {
+          const l = `${n.getAttribute?.('aria-label') || ''} ${getRichLabel(n)}`.toLowerCase();
+          return /start\s*date|end\s*date|from\s*date|to\s*date/.test(l);
+        });
+        if (hasDates && innerEmps.length === 1) bestCard = card;
+        card = getParentDeep(card);
+      }
+      if (!bestCard) continue;
+      // Never touch an Education card that happens to mention NC State
+      if (qsaDeep('input, select, button', bestCard).some((n) => /\bdegree\b|\bgpa\b|\bschool\b/i.test(getRichLabel(n)))) continue;
+
+      // If current role (NC State Carmichael), ensure "I currently work here" / "Current Job" checkbox is checked
+      if (match.current) {
+        for (const chk of qsaDeep('input[type="checkbox"]', bestCard)) {
+          if (!chk.disabled && !chk.checked && /current|present|still\s+work/i.test(getRichLabel(chk))) {
+            if (await clickCheckboxReliable(chk)) {
+              filled += 1;
+              await sleep(160);
+            }
+          }
+        }
+      }
+
+      // Fill / repair Start Date and End Date controls inside this single Experience card
+      const dateControls = qsaDeep(
+        'input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button]), select',
+        bestCard,
+      );
+      for (const ctrl of dateControls) {
+        const lbl = getRichLabel(ctrl).toLowerCase();
+        const isStart = /\bstart\s*date\b|\bfrom\s*date\b|^from\b/.test(lbl);
+        const isEnd = !isStart && /\bend\s*date\b|\bto\s*date\b|^to\b/.test(lbl);
+        if (!isStart && !isEnd) continue;
+        if (isEnd && match.current) continue;
+
+        const mName = isStart ? match.startMonth : match.endMonth;
+        const mShort = isStart ? match.startMonthShort : match.endMonthShort;
+        const mNum = isStart ? match.startMonthNum : match.endMonthNum;
+        const yr = isStart ? match.startYear : match.endYear;
+        if (!mName || !yr) continue;
+
+        const isMonthPart = /\bmonth\b/.test(lbl) || Boolean(closestDeep(ctrl, '.datepicker-row__input--month'));
+        const isYearPart = /\byear\b/.test(lbl) || Boolean(closestDeep(ctrl, '.datepicker-row__input--year'));
+        const isDayPart = /\bday\b/.test(lbl) || Boolean(closestDeep(ctrl, '.datepicker-row__input--day'));
+
+        if (isMonthPart) {
+          if (await setMonthOrYearField(ctrl, [mName, mShort, mNum, String(Number(mNum))], mNum, true)) filled += 1;
+        } else if (isYearPart) {
+          if (await setMonthOrYearField(ctrl, [yr], yr, true)) filled += 1;
+        } else if (isDayPart) {
+          if (await setMonthOrYearField(ctrl, ['01', '1'], '01', true)) filled += 1;
+        } else {
+          const ph = (ctrl.getAttribute('placeholder') || '').toLowerCase();
+          const formatted =
+            ctrl.type === 'date'
+              ? `${yr}-${mNum}-01`
+              : ctrl.type === 'month'
+                ? `${yr}-${mNum}`
+                : /dd/.test(ph)
+                  ? `${mNum}/01/${yr}`
+                  : `${mNum}/${yr}`;
+          if (await setMonthOrYearField(ctrl, [formatted], formatted, true)) filled += 1;
+        }
+      }
+    }
     return filled;
   }
 
@@ -3833,8 +4257,10 @@
       if (selectedOk) {
         highlightField(cb, '#10b981');
       }
-      // Close menu cleanly (critical for multi-selects with closeMenuOnSelect=false so options never bleed into the next dropdown!)
-      await closeComboboxMenu(cb);
+      // Close menu cleanly ONLY if still open (critical for Oracle Preact `cx-select`, where Escape when closed WIPES the value!)
+      if (getComboboxListbox(cb) || cb.getAttribute('aria-expanded') === 'true') {
+        await closeComboboxMenu(cb);
+      }
       return selectedOk;
     };
 
@@ -3871,7 +4297,15 @@
       if (!isLocationCb && !getComboboxListbox(cb)) await openComboboxMenu(cb);
       await typeIntoCombobox(cb, q);
 
-      const maxPolls = isAsyncOnly || /raleigh|north carolina|university|college|school|institute|united states/i.test(q) ? 14 : 6;
+      // Oracle `geo-hierarchy` debounces async API lookups by 500ms before fetching, so poll up to ~3.3s!
+      const maxPolls =
+        isAsyncOnly ||
+        (isOracleCloudSite() &&
+          (cb.classList?.contains('cx-select-input--auto-suggest') ||
+            /address|postal|zip|city|state|county|country|raleigh|27606|graduate|wake|\bnc\b/i.test(`${cbLabelLow} ${q}`))) ||
+        /raleigh|north carolina|university|college|school|institute|united states/i.test(q)
+          ? 14
+          : 6;
       let opts = [];
       for (let p = 0; p < maxPolls; p++) {
         await sleep(240);
@@ -3990,6 +4424,7 @@
             }
           }
         } else if (act.action === 'check' && el.type === 'checkbox' && !el.checked) {
+          if (_isForbiddenDemographicCheckbox(getRichLabel(el), getSectionHeading(el))) continue;
           if (await clickCheckboxReliable(el)) count += 1;
         }
       } catch {}
@@ -4073,7 +4508,16 @@
         else if (/\bstate\b|province/.test(h)) val = P.state;
         else if (/pronoun/.test(h)) val = P.pronouns;
         else if (/citizenship|country\s+of\s+citizenship/.test(h)) val = P.citizenship;
-        else if (/start\s*date|available\s+to\s+start|earliest\s+start/.test(h)) val = el.type === 'date' ? P.startDateIso : P.startDate;
+        else if (
+          /available\s+to\s+start|earliest\s+(?:possible\s+|available\s+)?start|when\s+can\s+you\s+start|desired\s+start\s*date|anticipated\s+start\s*date|preferred\s+start\s*date/.test(h) ||
+          (/start\s*date/.test(h) &&
+            !/experien|employ|work\s+history|educat|school|job\s+history|career|position\s+held|previous\s+role/.test(
+              getSectionHeading(el).toLowerCase(),
+            ) &&
+            !closestDeep(el, 'experience-form, education-form, .datepicker-row, [data-automation-id*="workExperience"], [data-automation-id*="education"]'))
+        ) {
+          val = el.type === 'date' ? P.startDateIso : P.startDate;
+        }
         else if (/minimum\s+(?:salary|compensation|pay|base)/.test(h)) val = P.salaryMin;
         else if (includeSalary && /salary|compensation|desired\s+pay/.test(h)) val = el.type === 'number' ? P.salaryNum : P.salaryRange;
         if (val) {
@@ -4411,8 +4855,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.2 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.3 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -4733,6 +5177,7 @@
       const wkFilled = await fillWorkableApplication();
       const icFilled = await fillIcimsApplication();
       const orcFilled = await fillOracleCloudApplication();
+      const expDatesFilled = await fillKnownExperienceDates();
       const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
@@ -4751,6 +5196,7 @@
         wkFilled +
         icFilled +
         orcFilled +
+        expDatesFilled +
         wdStdFilled +
         wdEduFilled +
         wdSelfIdFilled +
@@ -4774,12 +5220,14 @@
         return;
       }
 
-      // Dynamic follow-up pass: catch newly revealed conditional fields (required OR optional, like Greenhouse #race!)
+      // Dynamic follow-up pass: ONLY check genuinely newly revealed conditional fields (never re-loop on already-seen required fields!)
       if (!res.skippedAi) {
         await sleep(450);
         total += await fillWorkdayVoluntarySelfId();
         const afterFields = collectUnfilledFields();
-        const newlyRevealed = afterFields.filter((f) => f.required || (!isIgnorableOptionalField(f) && !seenKeysBefore.has(`${f.kind}::${f.label}`)));
+        const newlyRevealed = afterFields.filter(
+          (f) => !seenKeysBefore.has(`${f.kind}::${f.label}`) && (f.required || !isIgnorableOptionalField(f)),
+        );
         if (newlyRevealed.length > 0 && newlyRevealed.length <= 12 && total > 0) {
           showBanner(`🧠 Filled ${total} fields — checking ${newlyRevealed.length} newly revealed fields...`, job, false);
           const res2 = await runAiPassOnce(job);
@@ -4926,6 +5374,7 @@
       }
 
       if (isOracleEmailGatePage()) {
+        filledExtPaths.add(window.location.pathname || '');
         const emailFilled = await fillOracleCloudApplication();
         const missEmail = findMissingRequiredNodes().length;
         showBanner(
@@ -4937,6 +5386,9 @@
           missEmail,
         );
         return;
+      }
+      if (isOracleCloudSite() || isBambooHrSite() || isWorkableSite()) {
+        filledExtPaths.add(window.location.pathname || '');
       }
 
       // 1. Attach Resume PDF & Cover Letter PDF (with Workday React setter + Dropzone fallback)
@@ -4956,6 +5408,7 @@
       const wkFilled = await fillWorkableApplication();
       const icFilled = await fillIcimsApplication();
       const orcFilled = await fillOracleCloudApplication();
+      const expDatesFilled = await fillKnownExperienceDates();
       const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
@@ -4973,6 +5426,7 @@
         wkFilled +
         icFilled +
         orcFilled +
+        expDatesFilled +
         wdStdFilled +
         wdEduFilled +
         wdSelfIdFilled +
@@ -4984,11 +5438,13 @@
         filled += fallbackFilled;
       } else {
         if (!aiRes.skippedAi) {
-          // Dynamic follow-up pass for newly revealed conditional fields (required OR optional like #race!)
+          // Dynamic follow-up pass: ONLY check genuinely newly revealed conditional fields (never re-loop on already-seen required fields!)
           await sleep(500);
           filled += await fillWorkdayVoluntarySelfId();
           const remainingAfter = collectUnfilledFields();
-          const newlyRevealed = remainingAfter.filter((f) => f.required || (!isIgnorableOptionalField(f) && !seenKeysBefore.has(`${f.kind}::${f.label}`)));
+          const newlyRevealed = remainingAfter.filter(
+            (f) => !seenKeysBefore.has(`${f.kind}::${f.label}`) && (f.required || !isIgnorableOptionalField(f)),
+          );
           if (newlyRevealed.length > 0 && newlyRevealed.length <= 12) {
             showBanner(`🧠 Checking ${newlyRevealed.length} newly revealed fields...`, job, false);
             const aiRes2 = await runAiPassOnce(job);
@@ -5425,9 +5881,8 @@
 
   // Oracle Cloud HCM & BambooHR / Workable SPA Step Watcher:
   // Catches slow KnockoutJS hydration (~4.6s on Oracle Cloud!), Job Detail -> Email Gate -> `/apply/section/1` -> `/section/2` transitions,
-  // and pins matched Sheet jobs whenever the user clicks "Apply Now" on an Oracle Cloud job page!
+  // and runs STRICTLY ONCE per URL pathname (`filledExtPaths`) so Toby NEVER loops on the same step!
   let extAtsWatcherStarted = false;
-  let lastExtStepSig = '';
   let lastExtPath = '';
   function startOracleAndExtendedStepWatcher() {
     if (extAtsWatcherStarted || (!isOracleCloudSite() && !isBambooHrSite() && !isWorkableSite())) return;
@@ -5437,11 +5892,13 @@
     const checkExtStep = () => {
       if (runInFlight) return;
       const curPath = window.location.pathname || '';
+      if (filledExtPaths.has(curPath)) return;
 
       // Catch late-hydrating Oracle Cloud job detail page (~4.6s!)
       if (isOracleJobDetailPage()) {
         if (lastExtPath !== curPath && !document.getElementById('toby-ext-banner')) {
           lastExtPath = curPath;
+          filledExtPaths.add(curPath);
           runTobyFill(false);
         }
         return;
@@ -5451,17 +5908,11 @@
       const hasFileInp = Boolean(qsaDeep('input[type="file"]').length);
       if (!fields.length && !hasFileInp) return;
 
-      const sig = `${curPath}::${fields
-        .slice(0, 5)
-        .map((f) => f.label)
-        .join('|')}`;
-      if (!sig || sig === lastExtStepSig) return;
-      lastExtStepSig = sig;
+      // Mark this pathname as handled BEFORE invoking so MutationObserver / banner edits NEVER re-trigger a second loop!
+      filledExtPaths.add(curPath);
       const pathChanged = curPath !== lastExtPath;
       lastExtPath = curPath;
 
-      // On Oracle Cloud entering `/apply/email` or `/apply/section/<N>` (or when file input mounts), run full `runTobyFill(true)`
-      // so Resume PDF + cascading Address + EEO + AI fill ALL run cleanly!
       if (isOracleCloudSite() && (pathChanged || hasFileInp || isOracleEmailGatePage())) {
         runTobyFill(true);
       } else {
@@ -5469,13 +5920,13 @@
       }
     };
 
-    // Startup poll for slow Oracle Cloud KnockoutJS hydration (~4.6s after navigation)
+    // Startup poll for slow Oracle Cloud KnockoutJS hydration (~4.6s after navigation) — stops as soon as handled once!
     if (isOracleCloudSite()) {
       let orcPolls = 0;
       const orcPollInterval = setInterval(() => {
         orcPolls += 1;
         checkExtStep();
-        if (lastExtStepSig || orcPolls >= 26) {
+        if (filledExtPaths.has(window.location.pathname || '') || orcPolls >= 26) {
           clearInterval(orcPollInterval);
         }
       }, 700);

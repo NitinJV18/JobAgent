@@ -1502,10 +1502,14 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
     page_context = str(payload.get("page_context") or "").strip()[:2000]
     has_country_dropdown = bool(payload.get("has_country_dropdown"))
 
-    # Detect whether this page actually needs full Resume + Portfolio + Cover Letter prose (only when essay/free-text boxes exist!)
+    # Detect whether this page needs full Resume + Portfolio + Cover Letter prose (essays, or Experience/Education date fields!)
     has_essay_fields = any(
         f.get("kind") == "textarea"
         or (f.get("kind") in ("text", "search") and len(str(f.get("label") or "")) > 48)
+        for f in fields
+    )
+    needs_full_resume = has_essay_fields or any(
+        re.search(r"experien|employer|educat|start\s*date|end\s*date|\bmonth\b|\byear\b", f"{f.get('section', '')} {f.get('label', '')}", re.I)
         for f in fields
     )
 
@@ -1539,8 +1543,8 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "    - Gender / Gender Identity = 'Male' or 'Man' (NEVER Female or Woman). Pronouns = 'He/Him'.\n"
         "    - Sexual Orientation = 'Heterosexual' (or 'Straight' if listed).\n"
         "    - Transgender (not specified in Candidate Context) = 'I don\\'t wish to answer' / 'Decline To Self Identify'.\n"
-        "    - Hispanic or Latino = 'No' / 'Not Hispanic or Latino'.\n"
-        "    - Race/Ethnicity = If options split Asian into East/South/Southeast Asian, choose 'South Asian'. Otherwise choose 'Asian' / 'Asian (United States of America)' / 'Asian (Not Hispanic or Latino)'. If Race/Ethnicity is a set of CHECKBOXES, set action='check' ONLY on the Asian checkbox and leave every other race checkbox unchecked.\n"
+        "    - Hispanic or Latino = 'No' / 'Not Hispanic or Latino'. CRITICAL: If 'I am Hispanic or Latino.' is a standalone CHECKBOX, LEAVE IT UNCHECKED (never emit action='check' on it!).\n"
+        "    - Race/Ethnicity = If options split Asian into East/South/Southeast Asian, choose 'South Asian'. Otherwise choose 'Asian' / 'Asian (United States of America)' / 'Asian (Not Hispanic or Latino)'. If Race/Ethnicity is a set of CHECKBOXES, emit action='check' ONLY on the 'Asian' checkbox and NEVER check 'American Indian or Alaska Native', 'Black or African American', 'Native Hawaiian or other Pacific Islander', 'White', 'Two or more races', or 'Prefer Not to Disclose'.\n"
         "    - Protected Veteran / Veteran or Active Member = Nitin is NOT a veteran at all! Prefer 'No, I am not a veteran or active member' or 'I am not a veteran' FIRST; only use 'I am not a protected veteran' if neither is an option. STRICTLY NEVER pick 'I identify as a veteran, just not a protected veteran' or 'I identify as one or more of the classifications of protected veterans' or any affirmative veteran option!\n"
         "    - Disability = 'No, I do not have a disability' or 'No' (if checkboxes/radios, check ONLY 'No, I do not have a disability'). For Disability / Voluntary Self-ID (Form CC-305) signature fields: Name = 'Nitin Jeremiah Vedanand', and Date / Date Signed / Today's Date MUST ALWAYS be TODAY'S DATE (provided below — NEVER use graduation date or start date!).\n"
         "7. SCREENING, COMPLIANCE & COMPANY HISTORY:\n"
@@ -1552,9 +1556,13 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "8. EDUCATION, EXPERIENCE & ADDRESS FACTS:\n"
         "    - Education 1 (NCSU / North Carolina State University): Degree dropdown = 'Master\\'s' / 'Master\\'s Degree' (or 'Master of Engineering Management' if listed). Field of Study / Discipline STRICT PRIORITY ORDER: 1st = 'Engineering Management', 2nd = 'Engineering', 3rd = closely related engineering/operations management ('Industrial Engineering', 'Systems Engineering', 'Operations Research & Strategy', 'Operations Management', 'Technology Management'), and ONLY as a last resort = 'Business Administration' / 'Business Management' / 'Management' (include 'fallbacks': ['Engineering', 'Industrial Engineering', 'Operations Research & Strategy', 'Business Administration', 'Business Management', 'Management']). GPA = '3.9', Start = 'August' / '2025' (Aug 2025), End / Expected = 'May' / '2027' (May 2027 — NEVER leave as 2025).\n"
         "    - Education 2 (VIT / Vellore Institute of Technology): Degree dropdown = 'Bachelor\\'s' / 'Bachelor\\'s Degree' (or 'Bachelor of Technology' if listed), Field of Study / Discipline = 'Computer Engineering' (fallbacks: ['Computer Science and Engineering', 'Computer Science']). GPA = '3.4', Start = 'August' / '2019', End = 'August' / '2023'.\n"
-        "    - Always check each field's 'section' to distinguish Education 1 (NCSU) vs Education 2 (VIT)!\n"
-        "    - Work Experience: Prior full-time employer = 'Amdocs' (Software Engineering Associate, Aug 2023 to Jul 2025, ~2 years full-time + internships). Current on-campus role = Program Manager Assistant at NC State Carmichael Facility (Aug 2025 to Present).\n"
-        "    - Address & Location: Street / Address Line 1 = '1511 Graduate Ln', Address Line 2 / Apt = 'Apt 003' (if only ONE street address box exists with no Line 2/Apt field, use '1511 Graduate Ln, Apt 003'), City = 'Raleigh', State = 'North Carolina' ('NC'), Postal/ZIP = '27606', Full Address = '1511 Graduate Ln, Apt 003, Raleigh, NC 27606'. For async Location (City) autocomplete dropdowns (e.g. Greenhouse #candidate-location), set action='select', value='Raleigh, North Carolina, United States', and search='Raleigh, North Carolina'.\n"
+        "    - Always check each field's 'section' to distinguish Education 1 (NCSU) vs Education 2 (VIT) and each Work Experience card by Employer/Title!\n"
+        "    - Work Experience EXACT DATES (NEVER put Nitin's May 11, 2027 full-time availability start date into Work Experience or Education Start Date fields! Match each card's Employer/Title):\n"
+        "      1) NC State Carmichael Facility (Program Manager Assistant, Raleigh, NC): Start = August 2025 ('08/2025'), End = Present / Current Job (check 'I currently work here', leave End Date blank).\n"
+        "      2) Amdocs (Software Engineering Associate, Pune, India): Start = August 2023 ('08/2023'), End = July 2025 ('07/2025').\n"
+        "      3) ECBEE Innovations Pvt Ltd (Software Developer Intern, Chennai, India): Start = November 2022 ('11/2022'), End = May 2023 ('05/2023').\n"
+        "      4) Dreams Clues (Data Analysis Intern, Delhi, India): Start = April 2022 ('04/2022'), End = May 2022 ('05/2022').\n"
+        "    - Address & Location: Street / Address Line 1 = '1511 Graduate Ln', Address Line 2 / Apt = 'Apt 003' (if only ONE street address box exists with no Line 2/Apt field, use '1511 Graduate Ln, Apt 003'), City = 'Raleigh', County = 'Wake', State = 'NC' / 'North Carolina', Postal/ZIP = '27606', Country = 'United States', Full Address = '1511 Graduate Ln, Apt 003, Raleigh, NC 27606'. For async Location (City) autocomplete dropdowns (e.g. Greenhouse #candidate-location), set action='select', value='Raleigh, North Carolina, United States', and search='Raleigh, North Carolina'.\n"
         "9. CHECKBOXES (CONSENT + SELF-ID): Set action='check' for required privacy/truthful-application acknowledgment checkboxes, SMS/WhatsApp recruiting opt-in checkboxes, AND for Race/Ethnicity ('Asian') or Disability ('No, I do not have a disability') checkboxes.\n"
         "10. OPTIONS & WORKDAY WIDGET MATCHING: Whenever a field provides an 'options' list, choose the EXACT string from 'options'. For 'kind': 'listbox_button', 'workday_prompt', or searchable 'combobox' without pre-listed options, set action='select', value='<primary target>', search='<short search query>', and optional 'fallbacks': ['<fallback 1>', '<fallback 2>'].\n"
         "11. GENUINE HUMAN VOICE FOR ALL FREE-TEXT & ESSAY ANSWERS (CRITICAL):\n"
@@ -1566,7 +1574,7 @@ def _toby_smart_fill_gemini(payload: dict) -> dict:
         "    - USE THE TAILORED COVER LETTER FOR 'WHY <COMPANY>?' / ESSAY QUESTIONS (CRITICAL): Whenever a TAILORED COVER LETTER FOR THIS ROLE is provided and a textarea or text field asks 'Why <Company>?', 'Why do you want to work here?', 'Why this role?', 'What excites you about this opportunity?', 'Cover Letter', 'Additional Information', or 'Tell us about yourself', ALWAYS fill it directly by adapting the tailored Cover Letter's company-specific insights, motivation, and real project connections to answer the exact question! Strip any salutation ('Hi team,', 'Dear Hiring Team,') and sign-off ('Cheers, Nitin') so it reads like a natural essay answer.\n"
         "    - RESPECT WORD COUNT HINTS & MATCH FIELD SIZE: Read each field's 'hint' and 'label'! If a field specifies a target length (e.g. '200-400 words' on 'Why Anthropic?'), write cleanly inside that target range (230 to 300 genuine words across 2 to 3 crisp paragraphs). If no word count is given: single-line text boxes = 2 to 14 words; textareas = 3 to 4 crisp sentences (65 to 120 words).\n"
         "12. Return 'needs_user' ONLY for fields that genuinely cannot be answered from Candidate Context or the Tailored Cover Letter (e.g. specific employee referral name, custom file upload, CAPTCHA). NEVER put 'Why <Company>?', 'Why this role?', 'Cover letter', motivation essays, or salary fields in 'needs_user' — ALWAYS fill them!\n\n"
-        f"{_get_candidate_ai_context(lean=not has_essay_fields)}\n\n"
+        f"{_get_candidate_ai_context(lean=not needs_full_resume)}\n\n"
         "Return ONLY valid JSON matching this exact schema (no prose outside JSON):\n"
         '{"actions": [{"id": "tf_0", "action": "type" | "select" | "click" | "check", "value": "string", "search": "optional search query", "fallbacks": ["optional ordered fallback options"]}], "needs_user": ["tf_9"]}'
     )

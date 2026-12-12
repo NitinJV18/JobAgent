@@ -31,6 +31,7 @@
     streetFull: '1511 Graduate Ln, Apt 003',
     fullAddress: '1511 Graduate Ln, Apt 003, Raleigh, NC 27606',
     city: 'Raleigh',
+    county: 'Wake',
     state: 'North Carolina',
     stateAbbr: 'NC',
     loc: 'Raleigh, NC',
@@ -2253,6 +2254,17 @@
         return false;
       }
     }
+    // 3c. Strict Race/Ethnicity guard:
+    // - NEVER match American Indian / Black / Native Hawaiian / White / Two or More when picking Asian OR "Not Hispanic or Latino"!
+    //   (Workday's combined Ethnicity dropdown lists "American Indian or Alaskan Native (Not Hispanic or Latino)" FIRST!)
+    const nonAsianRaceRx =
+      /\b(?:american\s+indian|alaska(?:n)?\s+native|black|african\s+american|native\s+hawaiian|pacific\s+islander|white\b|caucasian|two\s+or\s+more)\b/i;
+    if (targetLower.includes('asian') && (nonAsianRaceRx.test(t) || /\b(?:decline|prefer\s+not|do\s+not\s+wish)\b/i.test(t))) {
+      return false;
+    }
+    if (targetLower.includes('hispanic') && _isNegatedText(targetLower) && nonAsianRaceRx.test(t)) {
+      return false;
+    }
     // 4. Strict Veteran negation guard (NEVER pick an affirmative veteran option for Nitin!)
     if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
       if (_isAffirmativeVeteranOption(t)) return false;
@@ -2265,7 +2277,7 @@
     }
     // 5. General negation polarity guard (except "Asian (Not Hispanic or Latino)" where "not" modifies Hispanic)
     const targetNeg = _isNegatedText(targetLower) && !targetLower.includes('asian');
-    const optNeg = _isNegatedText(t) && !t.includes('not hispanic');
+    const optNeg = _isNegatedText(t) && (targetLower.includes('hispanic') || !t.includes('not hispanic'));
     if (targetNeg && !optNeg) return false;
     if (!targetNeg && !targetLower.includes('asian') && optNeg && (targetLower === 'yes' || targetLower.startsWith('yes'))) return false;
     return true;
@@ -2588,6 +2600,158 @@
   }
 
   /**
+   * Universal "+ Add Website" / Portfolio Filler (Workday `websiteSection`, Oracle Cloud Links, SmartRecruiters, Ashby, etc.):
+   * If a page has a Websites/Portfolio/Links section with a `+` / `Add` / `Add Website` button and `nitinjv.me` is not yet entered,
+   * clicks `+ Add` ONCE, waits cleanly for the new URL input (and optional Type dropdown) to mount, and fills `https://nitinjv.me/`!
+   */
+  async function addAndFillPortfolioWebsite() {
+    let filled = 0;
+    const WEBSITE_SEC_RX = /\b(?:websites?|web\s*links?|portfolio|personal\s+links?|external\s+links?|other\s+links?|social\s+(?:links|profiles))\b/i;
+    const EXCLUDE_SEC_RX =
+      /\b(?:experience|education|school|language|certif|license|skill|resume|cover\s*letter|attachment|document|file|phone|address|reference|publication|award|patent)\b/i;
+
+    const hasPortfolioAlready = (scope) =>
+      qsaDeep('input[type="text"], input[type="url"], input:not([type])', scope).some((inp) =>
+        /nitinjv\.me/i.test(inp.value || ''),
+      );
+
+    const findEmptyWebsiteInput = (scope) =>
+      qsaDeep('input[type="text"], input[type="url"], input:not([type])', scope).find((inp) => {
+        if (inp.disabled || inp.readOnly || !isVisible(inp) || (inp.value || '').trim()) return false;
+        if ((inp.getAttribute('role') || '').toLowerCase() === 'combobox' || inp.classList?.contains('cx-select-input')) return false;
+        const h = `${inp.id} ${inp.name} ${inp.getAttribute('data-automation-id') || ''} ${getRichLabel(inp)}`.toLowerCase();
+        if (/linkedin|github|twitter|\bx\b|facebook|instagram|tiktok/.test(h)) return false;
+        return /website|\burl\b|portfolio|\blink\b|web\s*address/.test(h) || inp.type === 'url' || scope.getAttribute?.('data-automation-id') === 'websiteSection';
+      }) || null;
+
+    const fillWebsiteTypeDropdown = async (scope) => {
+      const typeSels = qsaDeep('select', scope).filter((s) => !s.disabled && isVisible(s));
+      for (const sel of typeSels) {
+        const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
+        if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt)) continue;
+        const lbl = `${sel.id} ${sel.name} ${getRichLabel(sel)}`.toLowerCase();
+        if (/type|category|website|link|label/.test(lbl)) {
+          const chosen = _matchOptionElement(Array.from(sel.options || []), ['Portfolio', 'Personal Website', 'Personal', 'Website', 'Other']);
+          if (chosen) {
+            sel.value = chosen.value;
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            highlightField(sel, '#10b981');
+            filled += 1;
+            return;
+          }
+        }
+      }
+      const typeBtns = qsaDeep('button[aria-haspopup="listbox"], button.c-spl-select-field', scope).filter(
+        (b) => !b.disabled && isVisible(b) && /^$|^select(?:\.{3}|\s+one)?$|^choose/i.test((b.innerText || '').trim()),
+      );
+      for (const btn of typeBtns) {
+        if (/type|category|website|link|label/i.test(getRichLabel(btn))) {
+          if (await selectListboxButtonOption(btn, ['Portfolio', 'Personal Website', 'Personal', 'Website', 'Other'])) {
+            filled += 1;
+            return;
+          }
+        }
+      }
+      const typeCbs = qsaDeep('input[role="combobox"], input.cx-select-input', scope).filter(
+        (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb),
+      );
+      for (const cb of typeCbs) {
+        if (/type|category|website|link|label/i.test(getRichLabel(cb))) {
+          if (await selectComboboxOption(cb, ['Portfolio', 'Personal Website', 'Personal', 'Website', 'Other'], { openFirst: true })) {
+            filled += 1;
+            return;
+          }
+        }
+      }
+    };
+
+    const fillOneWebsiteScope = async (scope, addBtn = null) => {
+      if (!scope || hasPortfolioAlready(scope)) return false;
+      let inp = findEmptyWebsiteInput(scope);
+      if (!inp && addBtn && !addBtn.disabled && scope.dataset?.tobyWebsiteAdded !== '1') {
+        if (scope.dataset) scope.dataset.tobyWebsiteAdded = '1';
+        try {
+          addBtn.scrollIntoView({ behavior: 'instant', block: 'center' });
+        } catch {}
+        addBtn.click();
+        await sleep(450);
+        inp = findEmptyWebsiteInput(scope);
+      }
+      if (inp) {
+        if (closestDeep(inp, 'spl-input')) {
+          setSrVal(inp, P.portfolio);
+        } else {
+          setVal(inp, P.portfolio);
+          inp.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+        }
+        highlightField(inp, '#10b981');
+        filled += 1;
+        await fillWebsiteTypeDropdown(scope);
+        return true;
+      }
+      return false;
+    };
+
+    // 1. Workday explicit `[data-automation-id="websiteSection"]` (e.g. My Experience -> Websites -> `+ Add`)
+    const wdWebSec = document.querySelector('[data-automation-id="websiteSection"]');
+    if (wdWebSec && isVisible(wdWebSec)) {
+      const wdAddBtn =
+        wdWebSec.querySelector('button[data-automation-id="add-button"], button[data-automation-id="Add"]') ||
+        Array.from(wdWebSec.querySelectorAll('button')).find(
+          (b) => isVisible(b) && /^(?:\+\s*)?add(?:\s+(?:another|website|a\s+website))?$/i.test((b.innerText || b.getAttribute('aria-label') || '').trim()),
+        );
+      if (await fillOneWebsiteScope(wdWebSec, wdAddBtn)) return filled;
+    }
+
+    // 2. Universal ATS: explicit "Add Website" / "Add Link" / "Add Portfolio" button OR `+` / `Add` button inside a Websites section
+    const seenScopes = new Set(wdWebSec ? [wdWebSec] : []);
+    const allBtns = qsaDeep('button, a[role="button"]').filter((b) => !b.disabled && isVisible(b) && !closestDeep(b, '#toby-ext-banner'));
+    for (const btn of allBtns) {
+      const btnText = (btn.innerText || '').replace(/\s+/g, ' ').trim();
+      const btnAria = (btn.getAttribute('aria-label') || btn.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      const btnCombined = `${btnText} ${btnAria}`.trim();
+      const isExplicitWebAdd =
+        /^(?:\+\s*)?add\s+(?:a\s+|another\s+)?(?:website|web\s*link|portfolio|personal\s+link|link|url)\b/i.test(btnText) ||
+        /\badd\s+(?:a\s+|another\s+)?(?:website|web\s*link|portfolio|personal\s+link)\b/i.test(btnAria);
+      const isGenericPlusAdd =
+        /^(?:\+|(?:\+\s*)?add(?:\s+another)?)$/i.test(btnText) ||
+        btn.getAttribute('data-automation-id') === 'add-button' ||
+        /^(?:add|add another|\+)$/i.test(btnAria);
+      if (!isExplicitWebAdd && !isGenericPlusAdd) continue;
+
+      let scope = null;
+      if (isExplicitWebAdd) {
+        scope =
+          closestDeep(btn, '[data-automation-id*="website" i], .apply-flow-block, .apply-flow-section, section, fieldset, [class*="website" i], [class*="links" i]') ||
+          btn.parentElement;
+      } else {
+        // Walk up strictly to the tightest section whose own heading is Websites / Portfolio / Links (and NOT Experience/Education/etc.!)
+        let cur = getParentDeep(btn);
+        for (let d = 0; cur && d < 6; d++) {
+          const headings = Array.from(
+            cur.querySelectorAll(':scope > h2, :scope > h3, :scope > h4, :scope > h5, :scope > legend, :scope > .section-header, :scope > .apply-flow-block__title, :scope > .apply-flow-block__header, :scope > [data-automation-id*="Header"], :scope > div > h2, :scope > div > h3, :scope > div > h4'),
+          )
+            .map((h) => (h.innerText || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          if (headings.length > 0) {
+            const hJoined = headings.join(' ');
+            if (WEBSITE_SEC_RX.test(hJoined) && !EXCLUDE_SEC_RX.test(hJoined)) {
+              scope = cur;
+            }
+            break;
+          }
+          cur = getParentDeep(cur);
+        }
+      }
+      if (!scope || seenScopes.has(scope)) continue;
+      seenScopes.add(scope);
+      if (await fillOneWebsiteScope(scope, btn)) break;
+    }
+
+    return filled;
+  }
+
+  /**
    * Dedicated Workday Step 1 (My Information), Step 2 (Websites/LinkedIn) & Disclosures Local Filler ($0!):
    * Handles Workday `data-automation-id` selectors deterministically so Steps 1, 2, 4, and 5 auto-fill in ~1s with 0 AI calls.
    */
@@ -2611,17 +2775,63 @@
     // Step 1: My Information
     fillWdText('input[data-automation-id="legalNameSection_firstName"]', P.first);
     fillWdText('input[data-automation-id="legalNameSection_lastName"]', P.last);
-    fillWdText('input[data-automation-id="addressSection_addressLine1"]', P.address1);
-    fillWdText('input[data-automation-id="addressSection_addressLine2"]', P.address2);
-    fillWdText('input[data-automation-id="addressSection_city"]', P.city);
-    fillWdText('input[data-automation-id="addressSection_postalCode"]', P.zip);
+    fillWdText('input[data-automation-id="addressSection_addressLine1"], input[id="address--addressLine1"], input[name="addressLine1"]', P.address1);
+    fillWdText('input[data-automation-id="addressSection_addressLine2"], input[id="address--addressLine2"], input[name="addressLine2"]', P.address2);
+    fillWdText('input[data-automation-id="addressSection_city"], input[id="address--city"], input[name="city"]', P.city);
+    // Repair Postal Code if an older fill mistakenly put street address ("1511 Graduate Ln") into Postal Code!
+    const wdZipEl = document.querySelector(
+      'input[data-automation-id="addressSection_postalCode"], input[id="address--postalCode"], input[name="postalCode"]',
+    );
+    if (wdZipEl && !wdZipEl.disabled && !wdZipEl.readOnly && isVisible(wdZipEl)) {
+      const curZip = (wdZipEl.value || '').trim();
+      if (!curZip || /graduate|1511|apt|raleigh/i.test(curZip)) {
+        setVal(wdZipEl, P.zip);
+        wdZipEl.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(wdZipEl, '#10b981');
+        filled += 1;
+      }
+    }
     fillWdText('input[data-automation-id="phone-number"]', P.phoneLocal);
 
-    const stateBtn = document.querySelector('button[data-automation-id="addressSection_countryRegion"]');
+    const stateBtn = document.querySelector('button[data-automation-id="addressSection_countryRegion"], button[id="address--countryRegion"]');
     if (stateBtn && !stateBtn.disabled && isVisible(stateBtn)) {
       const t = (stateBtn.innerText || '').trim();
       if (!t || /^select(\s+one)?$/i.test(t)) {
-        if (await selectListboxButtonOption(stateBtn, ['North Carolina', 'NC'])) filled += 1;
+        if (await selectListboxButtonOption(stateBtn, ['North Carolina', 'NC'])) {
+          filled += 1;
+          await sleep(250);
+        }
+      }
+    }
+
+    // County -> Wake (handles text input, listbox dropdown button, OR Workday prompt searchBox!)
+    const filledCountyText = fillWdText(
+      'input[data-automation-id="addressSection_county"], input[data-automation-id*="county" i]:not([role="combobox"]), input[id="address--county"], input[name="county"]',
+      P.county,
+    );
+    if (!filledCountyText) {
+      const countyBtn = Array.from(
+        document.querySelectorAll(
+          'button[data-automation-id*="county" i], button[data-automation-id*="Subdivision" i], button[aria-haspopup="listbox"]',
+        ),
+      ).find((b) => {
+        if (b.disabled || !isVisible(b)) return false;
+        const lbl = `${b.getAttribute('data-automation-id') || ''} ${getRichLabel(b)}`.toLowerCase();
+        const t = (b.innerText || '').trim();
+        return /\bcounty\b|subdivision/.test(lbl) && !/\bcountry\b/.test(lbl) && (!t || /^select(\s+one)?$/i.test(t));
+      });
+      if (countyBtn) {
+        if (await selectListboxButtonOption(countyBtn, ['Wake', 'Wake County'])) filled += 1;
+      } else {
+        const countyPrompt = Array.from(document.querySelectorAll('input[data-automation-id="searchBox"]')).find(
+          (inp) => isVisible(inp) && /\bcounty\b/i.test(getRichLabel(inp)) && !/\bcountry\b/i.test(getRichLabel(inp)),
+        );
+        if (countyPrompt) {
+          const pCont = countyPrompt.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]');
+          if (!pCont?.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li')) {
+            if (await selectWorkdayPromptOption(countyPrompt, ['Wake', 'Wake County'])) filled += 1;
+          }
+        }
       }
     }
 
@@ -2668,15 +2878,9 @@
       }
     }
 
-    // Step 2: My Experience — LinkedIn & Portfolio website fields
+    // Step 2: My Experience — LinkedIn & Portfolio website fields (clicks "+ Add" in Websites section if needed!)
     fillWdText('input[data-automation-id="linkedinQuestion"], input[data-automation-id*="linkedin" i]', P.linkedin);
-    const webInp = document.querySelector('[data-automation-id="websiteSection"] input[data-automation-id="website"], input[data-automation-id="website"]');
-    if (webInp && !webInp.disabled && isVisible(webInp) && !(webInp.value || '').trim()) {
-      setVal(webInp, P.portfolio);
-      webInp.dispatchEvent(new Event('blur', { bubbles: true }));
-      highlightField(webInp, '#10b981');
-      filled += 1;
-    }
+    filled += await addAndFillPortfolioWebsite();
 
     // Voluntary Disclosures / Terms Agreement Checkbox
     const agreeChk = document.querySelector('input[type="checkbox"][data-automation-id="agreementCheckbox"]');
@@ -2934,7 +3138,7 @@
             'No',
           ];
         }
-      } else if (!rg.checkedItem && /hispanic|latino/.test(lbl) && !/\brace\b/.test(lbl)) {
+      } else if (!rg.checkedItem && /hispanic|latino/.test(lbl) && !/\brace\b|ethnic/.test(lbl)) {
         cands = ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'];
       } else if (!rg.checkedItem && (/\brace\b|ethnic/.test(lbl))) {
         cands = ['South Asian', 'Asian (Not Hispanic or Latino)', 'Asian (United States of America)', 'Asian'];
@@ -2950,16 +3154,26 @@
       }
     }
 
-    // 2. Workday & SmartRecruiters `spl-select` Listbox dropdown buttons: Veteran (also repairs wrong affirmative selection!), Gender, Hispanic, Race, Disability
+    // 2. Workday & SmartRecruiters `spl-select` Listbox dropdown buttons: Veteran (also repairs wrong affirmative selection!), Gender, Hispanic, Race/Ethnicity (repairs wrong non-Asian race!), Disability
     const lbButtons = qsaDeep(
       'button[aria-haspopup="listbox"], button.c-spl-select-field, button[data-automation-id*="dropdown"], button[data-automation-id*="veteran"], button[data-automation-id*="gender"], button[data-automation-id*="ethnicity"], button[data-automation-id*="hispanic"]',
     ).filter((b) => !b.disabled && isVisible(b) && !closestDeep(b, '#toby-ext-banner'));
 
     for (const btn of lbButtons) {
-      const lbl = getRichLabel(btn).toLowerCase();
+      const autoId = (btn.getAttribute('data-automation-id') || '').toLowerCase();
+      const lbl = `${autoId} ${getRichLabel(btn)}`.toLowerCase();
       const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
       const isUnselected =
         !txt || /^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one|\s+an?\s+option)?$|^--+$|^please\s+select/i.test(txt);
+
+      const isEthnicityBtn = autoId.includes('ethnicity') || (/\brace\b|ethnic/.test(lbl) && !/are\s+you\s+hispanic/.test(lbl));
+      const isHispanicBtn = !isEthnicityBtn && (autoId.includes('hispanic') || /hispanic|latino/.test(lbl));
+      const isWrongRaceSelected =
+        !isUnselected &&
+        !/\basian\b/i.test(txt) &&
+        /\b(?:american\s+indian|alaska(?:n)?\s+native|black|african\s+american|native\s+hawaiian|pacific\s+islander|white\b|caucasian|two\s+or\s+more|hispanic|latino)\b/i.test(
+          txt,
+        );
 
       if (/veteran/.test(lbl)) {
         // Fix if unselected OR if mistakenly set to an affirmative veteran option (including "I identify as a veteran, just not a protected veteran"!)
@@ -2975,12 +3189,12 @@
           ]);
           if (ok) filled += 1;
         }
-      } else if (isUnselected && /hispanic|latino/.test(lbl)) {
-        if (await selectListboxButtonOption(btn, ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'])) filled += 1;
-      } else if (isUnselected && /race|ethnic/.test(lbl)) {
-        if (await selectListboxButtonOption(btn, ['South Asian', 'Asian (United States of America)', 'Asian (Not Hispanic or Latino)', 'Asian'])) {
+      } else if (isEthnicityBtn && (isUnselected || isWrongRaceSelected)) {
+        if (await selectListboxButtonOption(btn, ['South Asian', 'Asian (Not Hispanic or Latino)', 'Asian (United States of America)', 'Asian'])) {
           filled += 1;
         }
+      } else if (isUnselected && isHispanicBtn) {
+        if (await selectListboxButtonOption(btn, ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'])) filled += 1;
       } else if (isUnselected && /\bgender\b|\bsex\b/.test(lbl) && !/transgender|orientation/.test(lbl)) {
         if (await selectListboxButtonOption(btn, ['Male', 'Man'])) filled += 1;
       } else if (/disab/.test(lbl)) {
@@ -3013,7 +3227,7 @@
         const idLow = (cb.id || '').toLowerCase();
         const lbl = getRichLabel(cb).toLowerCase();
         const inDemo = Boolean(cb.closest('.eeoc__container, #demographic-section, .demographic--container, [class*="eeoc"], [class*="demographic"]'));
-        const isHispanic = idLow === 'hispanic_ethnicity' || (/hispanic|latino/.test(lbl) && !/\brace\b|\bracial\b/.test(lbl));
+        const isHispanic = idLow === 'hispanic_ethnicity' || (/hispanic|latino/.test(lbl) && !/\brace\b|\bracial\b|ethnic/.test(lbl));
         const isRace = !isHispanic && (idLow === 'race' || /racial|ethnic|\brace\b/.test(lbl));
 
         if (onlyRace) {
@@ -4629,11 +4843,19 @@
         else if (/linkedin/.test(h)) val = P.linkedin;
         else if (/github/.test(h)) val = P.github;
         else if (/portfolio|website|personal site|\burl\b/.test(h) && !/facebook|twitter|\bx\s*\(fka/i.test(h)) val = P.portfolio;
-        else if (/address\s*(?:line\s*)?2|apt|apartment|suite|unit\b/.test(h)) val = P.address2;
-        else if (/address\s*(?:line\s*)?1|street\s*address|mailing\s*address|home\s*address|\baddress\b/.test(h)) val = P.address1;
+        // CRITICAL ORDER: Check Postal/ZIP, County, City, State BEFORE generic `\baddress\b`!
+        // (Workday IDs like `address--postalCode` contain `\baddress\b` due to `--` and previously got street address!)
         else if (/postal|zip/.test(h)) val = P.zip;
+        else if (/\bcounty\b/.test(h) && !/\bcountry\b/.test(h)) val = P.county;
         else if (/\bcity\b/.test(h)) val = P.city;
-        else if (/\bstate\b|province/.test(h)) val = P.state;
+        else if (/\bstate\b|province/.test(h) && !/united\s+states/.test(h)) val = P.state;
+        else if (/address\s*(?:line\s*)?2|apt|apartment|suite|unit\b/.test(h)) val = P.address2;
+        else if (
+          /address\s*(?:line\s*)?1|street\s*address|mailing\s*address|home\s*address|\baddress\b/.test(h) &&
+          !/postal|zip|city|county|state|province|country|email/.test(h)
+        ) {
+          val = P.address1;
+        }
         else if (/pronoun/.test(h)) val = P.pronouns;
         else if (/citizenship|country\s+of\s+citizenship/.test(h)) val = P.citizenship;
         else if (
@@ -4695,7 +4917,7 @@
       if (/veteran/.test(h)) {
         return ['No, I am not a veteran or active member', 'I am not a veteran', 'Not a veteran', 'I am not a protected veteran', 'No'];
       }
-      if (/hispanic|latino/.test(h) && !/\brace\b/.test(h)) {
+      if (/hispanic|latino/.test(h) && !/\brace\b|ethnic/.test(h)) {
         return ['No', 'No, not Hispanic or Latino', 'Not Hispanic or Latino'];
       }
       if (/\brace\b|ethnic/.test(h)) {
@@ -4757,6 +4979,9 @@
       }
       if (/citizenship/.test(h)) {
         return ['India'];
+      }
+      if (/\bcounty\b/.test(h) && !/\bcountry\b/.test(h)) {
+        return ['Wake', 'Wake County'];
       }
       if (/pronoun/.test(h)) {
         return ['He/Him', 'He / Him', 'He/Him/His'];
@@ -4983,8 +5208,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.4 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.5 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.5 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -5305,6 +5530,7 @@
       const wkFilled = await fillWorkableApplication();
       const icFilled = await fillIcimsApplication();
       const orcFilled = await fillOracleCloudApplication();
+      const webAddFilled = !isWorkdaySite() ? await addAndFillPortfolioWebsite() : 0;
       const expDatesFilled = await fillKnownExperienceDates();
       const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
@@ -5324,6 +5550,7 @@
         wkFilled +
         icFilled +
         orcFilled +
+        webAddFilled +
         expDatesFilled +
         wdStdFilled +
         wdEduFilled +
@@ -5536,6 +5763,7 @@
       const wkFilled = await fillWorkableApplication();
       const icFilled = await fillIcimsApplication();
       const orcFilled = await fillOracleCloudApplication();
+      const webAddFilled = !isWorkdaySite() ? await addAndFillPortfolioWebsite() : 0;
       const expDatesFilled = await fillKnownExperienceDates();
       const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
@@ -5554,6 +5782,7 @@
         wkFilled +
         icFilled +
         orcFilled +
+        webAddFilled +
         expDatesFilled +
         wdStdFilled +
         wdEduFilled +

@@ -228,6 +228,12 @@ def _detect_ats_platform_meta(raw_url: str) -> tuple[str, str]:
         return ("handshake", "🤝 Handshake")
     if "bamboohr.com" in u:
         return ("bamboohr", "🏢 BambooHR")
+    if "workable.com" in u:
+        return ("workable", "🧩 Workable")
+    if "icims.com" in u:
+        return ("icims", "🏛️ iCIMS")
+    if "oraclecloud.com" in u:
+        return ("oracle", "☁️ Oracle")
     return ("other", "🌐 Other")
 
 
@@ -869,6 +875,37 @@ def _check_single_job_link(
                     return {"status": "closed", "reason": "SmartRecruiters posting archived", "checked_at": checked_at}
                 if '"id"' in body:
                     return {"status": "open", "reason": "Active on SmartRecruiters", "checked_at": checked_at}
+
+    # 5b. BambooHR (public JSON careers list API)
+    if "bamboohr.com" in host:
+        bm = re.match(r"^/careers/(\d+)\b", path, re.I)
+        if bm:
+            jid = bm.group(1)
+            code, body = _http_probe(f"https://{host}/careers/list", accept="application/json", max_bytes=262144)
+            if code == 200 and body:
+                try:
+                    bdata = json.loads(body)
+                    if isinstance(bdata, dict) and isinstance(bdata.get("result"), list):
+                        active_ids = {str(it.get("id") or "") for it in bdata["result"] if isinstance(it, dict)}
+                        if jid in active_ids:
+                            return {"status": "open", "reason": "Active on BambooHR", "checked_at": checked_at}
+                        return {"status": "closed", "reason": "Removed from BambooHR careers", "checked_at": checked_at}
+                except Exception:
+                    pass
+
+    # 5c. Workable (public shortcode widget API)
+    if "workable.com" in host:
+        wm = re.match(r"^/([^/]+)/j/([a-z0-9]+)\b", path, re.I)
+        if wm:
+            co, sc = wm.group(1), wm.group(2)
+            code, body = _http_probe(
+                f"https://apply.workable.com/api/v2/accounts/{urllib.parse.quote(co)}/jobs/{urllib.parse.quote(sc)}",
+                accept="application/json",
+            )
+            if code in (404, 410):
+                return {"status": "closed", "reason": "Workable posting closed (404)", "checked_at": checked_at}
+            if code == 200 and '"shortcode"' in body:
+                return {"status": "open", "reason": "Active on Workable", "checked_at": checked_at}
 
     # 6. Workday (public CXS job JSON endpoint -> conservative on 403/429/timeout)
     if "myworkdayjobs.com" in host or "myworkday.com" in host:
@@ -2084,6 +2121,44 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                     for j in candidates:
                         ju = (j.get("url") or "").strip()
                         if ju and _ats_uuid(ju) == t_uid:
+                            matched = j
+                            break
+            # BambooHR / Workable / iCIMS / Oracle Cloud HCM exact job-ID matchers
+            if not matched and target_url and any(
+                k in target_url.lower() for k in ("bamboohr.com", "workable.com", "icims.com", "oraclecloud.com")
+            ):
+                def _ext_ats_key(u: str) -> str:
+                    try:
+                        sp = urllib.parse.urlsplit(u)
+                        h = (sp.netloc or "").lower()
+                        p = sp.path or ""
+                        if "bamboohr.com" in h:
+                            m = re.search(r"/careers/(\d+)\b", p, re.I)
+                            if m:
+                                return f"bamboohr:{h.split('.')[0]}:{m.group(1)}"
+                        if "workable.com" in h:
+                            m = re.match(r"^/([^/]+)/j/([a-z0-9]+)\b", p, re.I)
+                            if m:
+                                return f"workable:{m.group(1).lower()}:{m.group(2).lower()}"
+                        if "icims.com" in h:
+                            m = re.search(r"/jobs/(\d+)\b", p, re.I) or re.search(r"[?&]jobid=(\d+)", sp.query or "", re.I)
+                            if m:
+                                return f"icims:{h.split('.')[0]}:{m.group(1)}"
+                        if "oraclecloud.com" in h:
+                            m = re.search(r"/(?:job|requisitions/preview)/(\d+)\b", p, re.I) or re.search(
+                                r"[?&](?:requisitionId|jobId)=(\d+)", sp.query or "", re.I
+                            )
+                            if m:
+                                return f"oracle:{h.split('.')[0]}:{m.group(1)}"
+                    except Exception:
+                        pass
+                    return ""
+
+                t_ek = _ext_ats_key(target_url)
+                if t_ek:
+                    for j in candidates:
+                        ju = (j.get("url") or "").strip()
+                        if ju and _ext_ats_key(ju) == t_ek:
                             matched = j
                             break
             # SmartRecruiters OneClick UUID <-> listing URL cross-matcher (by company slug + title tokens)

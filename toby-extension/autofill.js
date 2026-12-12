@@ -105,6 +105,26 @@
     return Boolean(document.querySelector('oc-app-root, spl-dropzone, [data-test="personal-information"]'));
   }
 
+  function isBambooHrSite() {
+    if (/\.bamboohr\.com$/i.test(window.location.hostname)) return true;
+    return Boolean(document.querySelector('.BambooHR-ATS-board, [data-bi-id*="application"], input[name="firstName"][id*="firstName"]'));
+  }
+
+  function isWorkableSite() {
+    if (/workable\.com$/i.test(window.location.hostname)) return true;
+    return Boolean(document.querySelector('[data-ui="application-form"], [data-ui="firstname"], [data-ui="resume"]'));
+  }
+
+  function isIcimsSite() {
+    if (/\.icims\.com$/i.test(window.location.hostname)) return true;
+    return Boolean(document.querySelector('#icims_content_iframe, form#candidate_form, .iCIMS_MainWrapper, input[id^="rcf"]'));
+  }
+
+  function isOracleCloudSite() {
+    if (/\.oraclecloud\.com$/i.test(window.location.hostname)) return true;
+    return Boolean(document.querySelector('.apply-flow-page, [data-qa="applyFlow"], oj-input-text, .apply-flow-section'));
+  }
+
   function isWorkdaySite() {
     if (/\.myworkdayjobs\.com$|\.myworkday\.com$/i.test(window.location.hostname)) return true;
     return Boolean(
@@ -367,7 +387,61 @@
     const srMode = isSmartRecruitersSite();
     const ashbyMode = isAshbySite();
     const leverMode = isLeverSite();
+    const bambooMode = isBambooHrSite();
+    const workableMode = isWorkableSite();
+    const icimsMode = isIcimsSite();
+    const oracleMode = isOracleCloudSite();
     const wdStep = detectWorkdayStep();
+
+    // Workable: attach Resume to `[data-ui="resume"]` input cleanly (never put Cover Letter into Resume!)
+    if (workableMode && cachedResumeFile) {
+      const wkRes = document.querySelector('input[type="file"][data-ui="resume"], [data-ui="resume"] input[type="file"], input[type="file"][name="resume"]');
+      if (wkRes) {
+        if (forceRetry || wkRes.dataset.tobyPdfAttached !== '1') {
+          if (await attachFileToInput(wkRes, cachedResumeFile)) {
+            wkRes.dataset.tobyPdfAttached = '1';
+            attachedRes = true;
+            highlightField(wkRes.closest('[data-ui="resume"], section, div') || wkRes, '#10b981');
+            await sleep(950);
+          }
+        } else {
+          attachedRes = true;
+        }
+        return { attachedRes, attachedCl: false };
+      }
+    }
+
+    // BambooHR / iCIMS / Oracle Cloud: prioritize explicit resume input & only attach Cover Letter if an explicit Cover Letter file input exists
+    if ((bambooMode || icimsMode || oracleMode) && cachedResumeFile) {
+      const explicitRes =
+        rawInputs.find((fi) => /resume|cv|curriculum/i.test(`${fi.id} ${fi.name} ${getRichLabel(fi)}`)) ||
+        rawInputs[0];
+      if (explicitRes) {
+        if (forceRetry || explicitRes.dataset.tobyPdfAttached !== '1') {
+          if (await attachFileToInput(explicitRes, cachedResumeFile)) {
+            explicitRes.dataset.tobyPdfAttached = '1';
+            attachedRes = true;
+            highlightField(explicitRes.parentElement || explicitRes, '#10b981');
+            if (oracleMode || icimsMode) await sleep(1000);
+          }
+        } else {
+          attachedRes = true;
+        }
+        if (cachedClFile) {
+          const explicitCl = rawInputs.find(
+            (fi) => fi !== explicitRes && /cover\s*letter/i.test(`${fi.id} ${fi.name} ${getSectionHeading(fi)} ${getRichLabel(fi)}`),
+          );
+          if (explicitCl && (forceRetry || explicitCl.dataset.tobyPdfAttached !== '1')) {
+            if (await attachFileToInput(explicitCl, cachedClFile)) {
+              explicitCl.dataset.tobyPdfAttached = '1';
+              attachedCl = true;
+              highlightField(explicitCl.parentElement || explicitCl, '#10b981');
+            }
+          }
+        }
+        return { attachedRes, attachedCl };
+      }
+    }
 
     // Ashby: prioritize `#_systemfield_resume` directly (never put Cover Letter into Resume or Autofill dropzones!)
     if (ashbyMode && cachedResumeFile) {
@@ -2379,6 +2453,234 @@
     return filled;
   }
 
+  /**
+   * Dedicated BambooHR Application Filler (`*.bamboohr.com/careers/<id>`):
+   * Used heavily by Christian/Faith-Based organizations (e.g., Come and See, IJM) and NC mid-market companies!
+   */
+  async function fillBambooHrApplication() {
+    if (!isBambooHrSite()) return 0;
+    let filled = 0;
+
+    const fillBb = (selectors, val) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) continue;
+        setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el, '#10b981');
+        filled += 1;
+        return true;
+      }
+      return false;
+    };
+
+    fillBb(['input[name="firstName"]', 'input#firstName', 'input[data-bi-id*="firstName" i]'], P.first);
+    fillBb(['input[name="lastName"]', 'input#lastName', 'input[data-bi-id*="lastName" i]'], P.last);
+    fillBb(['input[name="email"]', 'input#email', 'input[type="email"]'], P.email);
+    fillBb(['input[name="phone"]', 'input#phone', 'input[type="tel"]'], hasCountryCodeDropdown() ? P.phoneLocal : P.phone);
+    fillBb(['input[name="streetAddress"]', 'input[name="address"]', 'input[name="address1"]'], P.streetFull);
+    fillBb(['input[name="city"]', 'input#city'], P.city);
+    fillBb(['input[name="zip"]', 'input[name="postalCode"]', 'input#zip'], P.zip);
+    fillBb(['input[name="linkedinUrl"]', 'input[name*="linkedin" i]'], P.linkedin);
+    fillBb(['input[name="websiteUrl"]', 'input[name*="website" i]', 'input[name*="portfolio" i]'], P.portfolio);
+    fillBb(['input[name="college"]', 'input[name*="school" i]', 'input[name*="university" i]'], P.school);
+    fillBb(['input[name="dateAvailable"]', 'input[name*="available" i]'], P.startDate);
+
+    // State & Country native selects or comboboxes on BambooHR
+    const stateSel = document.querySelector('select[name="state"], select#state');
+    if (stateSel && !stateSel.disabled && isVisible(stateSel)) {
+      const chosen = _matchOptionElement(Array.from(stateSel.options || []), ['North Carolina', 'NC']);
+      if (chosen && stateSel.value !== chosen.value) {
+        stateSel.value = chosen.value;
+        stateSel.dispatchEvent(new Event('change', { bubbles: true }));
+        highlightField(stateSel, '#10b981');
+        filled += 1;
+      }
+    }
+    const countrySel = document.querySelector('select[name="country"], select#country');
+    if (countrySel && !countrySel.disabled && isVisible(countrySel)) {
+      const chosen = _matchOptionElement(Array.from(countrySel.options || []), ['United States', 'United States of America', 'US']);
+      if (chosen && countrySel.value !== chosen.value) {
+        countrySel.value = chosen.value;
+        countrySel.dispatchEvent(new Event('change', { bubbles: true }));
+        highlightField(countrySel, '#10b981');
+        filled += 1;
+      }
+    }
+    const eduSel = document.querySelector('select[name="highestEducation"], select[name*="education" i]');
+    if (eduSel && !eduSel.disabled && isVisible(eduSel)) {
+      const curTxt = (eduSel.options[eduSel.selectedIndex]?.text || '').trim().toLowerCase();
+      if (!eduSel.value || /^select|^choose|^--/.test(curTxt)) {
+        const chosen = _matchOptionElement(Array.from(eduSel.options || []), ["Master's", "Master's Degree", "Bachelor's", "Bachelor's Degree"]);
+        if (chosen) {
+          eduSel.value = chosen.value;
+          eduSel.dispatchEvent(new Event('change', { bubbles: true }));
+          highlightField(eduSel, '#10b981');
+          filled += 1;
+        }
+      }
+    }
+
+    return filled;
+  }
+
+  /**
+   * Dedicated Workable Application Filler (`apply.workable.com/<company>/j/<shortcode>/apply`):
+   * Uses Workable's `data-ui` selectors + Cover Letter textarea + Yes/No custom radio buttons + required GDPR consent!
+   */
+  async function fillWorkableApplication() {
+    if (!isWorkableSite()) return 0;
+    let filled = 0;
+
+    const fillWk = (selectors, val) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) continue;
+        setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el, '#10b981');
+        filled += 1;
+        return true;
+      }
+      return false;
+    };
+
+    fillWk(['input[data-ui="firstname"]', 'input[name="firstname"]'], P.first);
+    fillWk(['input[data-ui="lastname"]', 'input[name="lastname"]'], P.last);
+    fillWk(['input[data-ui="email"]', 'input[name="email"]'], P.email);
+    fillWk(['input[data-ui="phone"]', 'input[name="phone"]'], hasCountryCodeDropdown() ? P.phoneLocal : P.phone);
+    fillWk(['input[data-ui="address"]', 'input[name="address"]'], P.fullAddress);
+    fillWk(['input[name="headline"]', 'input[data-ui="headline"]'], 'Master of Engineering Management Candidate at NC State | Product & Operations');
+    fillWk(['input[data-ui="linkedin"]', 'input[name*="linkedin" i]'], P.linkedin);
+    fillWk(['input[data-ui="website"]', 'input[data-ui="portfolio"]', 'input[name*="website" i]'], P.portfolio);
+    fillWk(['input[data-ui="github"]', 'input[name*="github" i]'], P.github);
+
+    if (cachedClText) {
+      fillWk(['textarea[name="cover_letter"]', 'textarea[data-ui="cover_letter"]', 'textarea[name="summary"]'], cachedClText);
+    }
+
+    // Workable required privacy/GDPR acknowledgment checkboxes
+    document.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+      if (chk.disabled || chk.checked) return;
+      const lbl = getRichLabel(chk);
+      if (isFieldRequired(chk, lbl) && /privacy|gdpr|consent|agree|acknowledge|terms|policy/i.test(lbl)) {
+        chk.click();
+        if (chk.checked) {
+          highlightField(chk.closest('label') || chk, '#10b981');
+          filled += 1;
+        }
+      }
+    });
+
+    return filled;
+  }
+
+  /**
+   * Dedicated iCIMS Application Filler (`*.icims.com/jobs/<id>/...`, works seamlessly inside `#icims_content_iframe`!):
+   * - Prefills iCIMS Email Gate on `/login` step (`input#email`)
+   * - Fills standard iCIMS candidate profile fields, address, state/country selects, LinkedIn/Portfolio, and EEO!
+   */
+  async function fillIcimsApplication() {
+    if (!isIcimsSite()) return 0;
+    let filled = 0;
+
+    const fillIc = (selectors, val) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) continue;
+        setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el, '#10b981');
+        filled += 1;
+        return true;
+      }
+      return false;
+    };
+
+    // iCIMS initial Email Entry / Login gate
+    fillIc(['input#email', 'input[name="email"]', 'input[id*="Email" i]:not([type="hidden"])'], P.email);
+    fillIc(['input[id*="FirstName" i]', 'input[name*="FirstName" i]'], P.first);
+    fillIc(['input[id*="LastName" i]', 'input[name*="LastName" i]'], P.last);
+    fillIc(['input[id*="Phone" i]:not([id*="Type" i])', 'input[name*="PhoneNumber" i]', 'input[type="tel"]'], P.phoneLocal);
+    fillIc(['input[id*="AddressStreet1" i]', 'input[name*="Address1" i]', 'input[id*="Street1" i]'], P.address1);
+    fillIc(['input[id*="AddressStreet2" i]', 'input[name*="Address2" i]', 'input[id*="Street2" i]'], P.address2);
+    fillIc(['input[id*="AddressCity" i]', 'input[name*="City" i]'], P.city);
+    fillIc(['input[id*="AddressZip" i]', 'input[name*="PostalCode" i]', 'input[name*="Zip" i]'], P.zip);
+    fillIc(['input[id*="LinkedIn" i]', 'input[name*="LinkedIn" i]'], P.linkedin);
+    fillIc(['input[id*="Website" i]', 'input[id*="Portfolio" i]'], P.portfolio);
+
+    // iCIMS State, Country & Phone Type native <select> elements
+    document.querySelectorAll('select').forEach((sel) => {
+      if (sel.disabled || !isVisible(sel)) return;
+      const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
+      if (sel.value && curTxt && !/^select|^choose|^--|^please|make a selection/.test(curTxt)) return;
+      const lbl = `${sel.id} ${sel.name} ${getRichLabel(sel)}`.toLowerCase();
+      let cands = null;
+      if (/phone.*type/.test(lbl)) cands = ['Mobile', 'Cell', 'Personal'];
+      else if (/\bstate\b|province|region/.test(lbl)) cands = ['North Carolina', 'NC'];
+      else if (/\bcountry\b/.test(lbl) && !/citizenship/.test(lbl)) cands = ['United States', 'United States of America', 'USA'];
+      if (!cands) return;
+      const chosen = _matchOptionElement(Array.from(sel.options || []), cands);
+      if (chosen) {
+        sel.value = chosen.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        highlightField(sel, '#10b981');
+        filled += 1;
+      }
+    });
+
+    return filled;
+  }
+
+  /**
+   * Dedicated Oracle Cloud HCM Recruiting Filler (`*.oraclecloud.com`):
+   * - Prefills Oracle Email Verification gate + checks required legal/terms agreement
+   * - Fills standard Oracle JET Contact Info, Address, LinkedIn/Website, and triggers EEO/CC-305 handlers!
+   */
+  async function fillOracleCloudApplication() {
+    if (!isOracleCloudSite()) return 0;
+    let filled = 0;
+
+    const fillOrc = (selectors, val) => {
+      for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) continue;
+        setVal(el, val);
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        highlightField(el, '#10b981');
+        filled += 1;
+        return true;
+      }
+      return false;
+    };
+
+    fillOrc(['input[name="email"]', 'input[id*="email" i][type="email"]', 'input[data-qa="emailInput"]'], P.email);
+    fillOrc(['input[name="firstName"]', 'input[id*="first-name" i]', 'input[id*="firstName" i]'], P.first);
+    fillOrc(['input[name="lastName"]', 'input[id*="last-name" i]', 'input[id*="lastName" i]'], P.last);
+    fillOrc(['input[name="phoneNumber"]', 'input[id*="phone-number" i]', 'input[type="tel"]'], P.phoneLocal);
+    fillOrc(['input[name="addressLine1"]', 'input[id*="address-line-1" i]'], P.address1);
+    fillOrc(['input[name="addressLine2"]', 'input[id*="address-line-2" i]'], P.address2);
+    fillOrc(['input[name="city"]', 'input[id*="city" i]'], P.city);
+    fillOrc(['input[name="postalCode"]', 'input[id*="postal-code" i]', 'input[id*="zip" i]'], P.zip);
+    fillOrc(['input[id*="linkedin" i]'], P.linkedin);
+    fillOrc(['input[id*="website" i]', 'input[id*="portfolio" i]'], P.portfolio);
+
+    // Oracle legal / privacy terms checkbox (email verification & submit flow)
+    document.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+      if (chk.disabled || chk.checked) return;
+      const lbl = getRichLabel(chk);
+      if (/terms|privacy|agree|acknowledge|legal\s+disclaimer|consent/i.test(lbl) && !/marketing|sms|opt-?out/i.test(lbl)) {
+        chk.click();
+        if (chk.checked) {
+          highlightField(chk.closest('label') || chk, '#10b981');
+          filled += 1;
+        }
+      }
+    });
+
+    return filled;
+  }
+
   async function selectComboboxOption(cb, targetCandidates, optsOrSearch = {}) {
     let candidates = (Array.isArray(targetCandidates) ? targetCandidates : [targetCandidates])
       .map((s) => String(s || '').trim())
@@ -2900,7 +3202,9 @@
   function showBanner(text, job, ready = false, missingCount = 0) {
     if (
       window !== window.top &&
-      !document.querySelector('input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[role="combobox"]')
+      !document.querySelector(
+        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[role="combobox"], input[id^="rcf"], input[data-ui="firstname"], form#candidate_form',
+      )
     ) {
       return;
     }
@@ -2946,8 +3250,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.12 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.12 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -3121,7 +3425,7 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.12 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
           <div>${headline}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>
@@ -3263,6 +3567,10 @@
       const ashbyFilled = await fillAshbyApplication();
       const leverFilled = await fillLeverApplication();
       const srFilled = await fillSmartRecruitersStep1();
+      const bbFilled = await fillBambooHrApplication();
+      const wkFilled = await fillWorkableApplication();
+      const icFilled = await fillIcimsApplication();
+      const orcFilled = await fillOracleCloudApplication();
       const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
@@ -3277,6 +3585,10 @@
         ashbyFilled +
         leverFilled +
         srFilled +
+        bbFilled +
+        wkFilled +
+        icFilled +
+        orcFilled +
         wdStdFilled +
         wdEduFilled +
         wdSelfIdFilled +
@@ -3332,20 +3644,31 @@
   async function runTobyFill(force = false) {
     const hasFormInputs =
       document.querySelectorAll(
-        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[role="combobox"], spl-input, spl-dropzone, .ashby-application-form-root, form',
+        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[data-ui="firstname"], input[name="firstName"], input[id^="rcf"], input[role="combobox"], spl-input, spl-dropzone, .ashby-application-form-root, .apply-flow-page, form',
       ).length > 0;
-    if (!hasFormInputs && !force) return;
+    const hasOverviewApplyBtn =
+      (isAshbySite() || isBambooHrSite() || isWorkableSite()) &&
+      Boolean(
+        document.querySelector('[data-ui="overview-apply-now"], a[href$="/application"], a[href$="/apply"]') ||
+          Array.from(document.querySelectorAll('[role="tab"], button, a')).find((el) =>
+            /^application$|^apply for this job$|^apply now$/i.test((el.innerText || '').trim()),
+          ),
+      );
+    if (!hasFormInputs && !hasOverviewApplyBtn && !force) return;
     if (runInFlight) return;
     runInFlight = true;
 
     try {
       showBanner('📄 Fetching your tailored PDFs & inspecting form layout...', currentJob, false);
 
-      // Click "Application" tab on Ashby if landing on Overview
-      const appTab = Array.from(document.querySelectorAll('[role="tab"], button, a')).find((el) =>
-        /^application$|^apply for this job$/i.test((el.innerText || '').trim()) || /\/application\/?$/i.test(el.getAttribute?.('href') || ''),
-      );
-      if (appTab && !document.querySelector('input[type="file"], input#_systemfield_name')) {
+      // Click "Application" / "Apply for this job" tab on Ashby, BambooHR, or Workable if landing on Overview
+      const appTab =
+        document.querySelector('[data-ui="overview-apply-now"]') ||
+        Array.from(document.querySelectorAll('[role="tab"], button, a')).find((el) =>
+          /^application$|^apply for this job$|^apply now$/i.test((el.innerText || '').trim()) ||
+          /\/application\/?$/i.test(el.getAttribute?.('href') || ''),
+        );
+      if (appTab && !document.querySelector('input[type="file"], input#_systemfield_name, input[data-ui="firstname"], input[name="firstName"]')) {
         try {
           appTab.click();
           await sleep(950);
@@ -3378,6 +3701,10 @@
       const ashbyFilled = await fillAshbyApplication();
       const leverFilled = await fillLeverApplication();
       const srFilled = await fillSmartRecruitersStep1();
+      const bbFilled = await fillBambooHrApplication();
+      const wkFilled = await fillWorkableApplication();
+      const icFilled = await fillIcimsApplication();
+      const orcFilled = await fillOracleCloudApplication();
       const wdStdFilled = await fillWorkdayStandardFields();
       const wdEduFilled = await fillWorkdayEducationBlocks();
       const wdSelfIdFilled = await fillWorkdayVoluntarySelfId();
@@ -3391,6 +3718,10 @@
         ashbyFilled +
         leverFilled +
         srFilled +
+        bbFilled +
+        wkFilled +
+        icFilled +
+        orcFilled +
         wdStdFilled +
         wdEduFilled +
         wdSelfIdFilled +
@@ -3627,7 +3958,7 @@
     if (collectUnfilledFields().length >= 3) return false;
 
     const explicitNode = document.querySelector(
-      '[data-automation-id="thankYouMessage"], [data-test="confirmation-page"], #application_confirmation, .application-confirmation, .confirmation-page',
+      '[data-automation-id="thankYouMessage"], [data-test="confirmation-page"], [data-ui="application-confirmation"], .iCIMS_SuccessMessage, .apply-flow-confirmation, #application_confirmation, .application-confirmation, .confirmation-page',
     );
     if (explicitNode && isVisible(explicitNode)) return true;
 
@@ -3636,7 +3967,7 @@
     const bodyClone = document.body?.innerText || '';
     const sample = bodyClone.slice(0, 4500);
     const strongCopy =
-      /thank\s+you\s+for\s+(?:applying|your\s+application|submitting\s+your\s+application)|your\s+application\s+has\s+been\s+(?:submitted|received)|we\s+(?:have\s+)?received\s+your\s+application|application\s+(?:successfully\s+)?submitted|application\s+sent\b/i.test(
+      /thank\s+you\s+for\s+(?:applying|your\s+application|submitting\s+your\s+application)|your\s+application\s+(?:has\s+been|was)\s+(?:submitted|received)|we\s+(?:have\s+)?received\s+your\s+application|application\s+(?:successfully\s+)?submitted|application\s+sent\b/i.test(
         sample,
       );
     if (strongCopy) return true;
@@ -3770,6 +4101,40 @@
     }
   }
 
+  // Oracle Cloud HCM & BambooHR / Workable SPA Step Watcher: catches dynamically mounted apply steps after Email Gate / Next!
+  let extAtsWatcherStarted = false;
+  let lastExtStepSig = '';
+  function startOracleAndExtendedStepWatcher() {
+    if (extAtsWatcherStarted || (!isOracleCloudSite() && !isBambooHrSite() && !isWorkableSite())) return;
+    extAtsWatcherStarted = true;
+    let extTimer = null;
+
+    const checkExtStep = () => {
+      if (runInFlight) return;
+      const fields = collectUnfilledFields();
+      if (!fields.length) return;
+      const sig = `${window.location.pathname}::${fields
+        .slice(0, 5)
+        .map((f) => f.label)
+        .join('|')}`;
+      if (!sig || sig === lastExtStepSig) return;
+      lastExtStepSig = sig;
+      runAiScreenFill(currentJob, false);
+    };
+
+    const obs = new MutationObserver(() => {
+      clearTimeout(extTimer);
+      extTimer = setTimeout(checkExtStep, 1100);
+    });
+    if (document.body) {
+      obs.observe(document.body, { childList: true, subtree: true });
+    }
+    window.addEventListener('popstate', () => {
+      clearTimeout(extTimer);
+      extTimer = setTimeout(checkExtStep, 1100);
+    });
+  }
+
   // Auto-run smoothly ~1.2s after ATS form renders
   setTimeout(() => {
     prefillWorkdaySignInEmail();
@@ -3777,6 +4142,7 @@
     startWorkdayStepWatcher();
     startSmartRecruitersStepWatcher();
     startAshbyTabWatcher();
+    startOracleAndExtendedStepWatcher();
     startSubmissionConfirmationWatcher();
     startLinkedInApplyHandoff();
   }, 1200);

@@ -1038,8 +1038,17 @@ function detectAtsPlatform(rawUrl) {
   if (u.includes('smartrecruiters.com')) {
     return { key: 'smartrecruiters', label: 'SmartRecruiters', icon: '📋', cls: 'ats-sr' };
   }
-  if (u.includes('icims.com') || u.includes('bamboohr.com')) {
-    return { key: 'other', label: u.includes('bamboohr') ? 'BambooHR' : 'iCIMS', icon: '🏢', cls: 'ats-other' };
+  if (u.includes('bamboohr.com')) {
+    return { key: 'bamboohr', label: 'BambooHR', icon: '🏢', cls: 'ats-other' };
+  }
+  if (u.includes('workable.com')) {
+    return { key: 'workable', label: 'Workable', icon: '🧩', cls: 'ats-other' };
+  }
+  if (u.includes('icims.com')) {
+    return { key: 'icims', label: 'iCIMS', icon: '🏛️', cls: 'ats-other' };
+  }
+  if (u.includes('oraclecloud.com')) {
+    return { key: 'oracle', label: 'Oracle', icon: '☁️', cls: 'ats-other' };
   }
   return { key: 'other', label: 'Other', icon: '🌐', cls: 'ats-other' };
 }
@@ -2175,7 +2184,20 @@ function renderDrawer(opts = {}) {
     const catList =
       tobyCategory === 'faith' ? faithJobs : tobyCategory === 'nc' ? ncJobs : otherJobs;
 
-    const atsCounts = { greenhouse: 0, workday: 0, linkedin: 0, handshake: 0, ashby: 0, lever: 0, smartrecruiters: 0, other: 0 };
+    const atsCounts = {
+      greenhouse: 0,
+      workday: 0,
+      linkedin: 0,
+      handshake: 0,
+      ashby: 0,
+      lever: 0,
+      smartrecruiters: 0,
+      bamboohr: 0,
+      workable: 0,
+      icims: 0,
+      oracle: 0,
+      other: 0,
+    };
     catList.forEach((j) => {
       const k = detectAtsPlatform(j.url).key;
       atsCounts[k] = (atsCounts[k] || 0) + 1;
@@ -2421,6 +2443,10 @@ function renderDrawer(opts = {}) {
             ${atsCounts.ashby || tobyAtsFilter === 'ashby' ? `<option value="ashby" ${tobyAtsFilter === 'ashby' ? 'selected' : ''}>⚡ Ashby (${atsCounts.ashby})</option>` : ''}
             ${atsCounts.lever || tobyAtsFilter === 'lever' ? `<option value="lever" ${tobyAtsFilter === 'lever' ? 'selected' : ''}>🔧 Lever (${atsCounts.lever})</option>` : ''}
             ${atsCounts.smartrecruiters || tobyAtsFilter === 'smartrecruiters' ? `<option value="smartrecruiters" ${tobyAtsFilter === 'smartrecruiters' ? 'selected' : ''}>📋 SmartRec (${atsCounts.smartrecruiters})</option>` : ''}
+            ${atsCounts.bamboohr || tobyAtsFilter === 'bamboohr' ? `<option value="bamboohr" ${tobyAtsFilter === 'bamboohr' ? 'selected' : ''}>🏢 BambooHR (${atsCounts.bamboohr})</option>` : ''}
+            ${atsCounts.workable || tobyAtsFilter === 'workable' ? `<option value="workable" ${tobyAtsFilter === 'workable' ? 'selected' : ''}>🧩 Workable (${atsCounts.workable})</option>` : ''}
+            ${atsCounts.icims || tobyAtsFilter === 'icims' ? `<option value="icims" ${tobyAtsFilter === 'icims' ? 'selected' : ''}>🏛️ iCIMS (${atsCounts.icims})</option>` : ''}
+            ${atsCounts.oracle || tobyAtsFilter === 'oracle' ? `<option value="oracle" ${tobyAtsFilter === 'oracle' ? 'selected' : ''}>☁️ Oracle (${atsCounts.oracle})</option>` : ''}
             ${atsCounts.other || tobyAtsFilter === 'other' ? `<option value="other" ${tobyAtsFilter === 'other' ? 'selected' : ''}>🌐 Other (${atsCounts.other})</option>` : ''}
           </select>
           <select id="toby-sort-select" class="drawer-sort" title="Sort queue">

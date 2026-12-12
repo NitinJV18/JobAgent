@@ -104,6 +104,39 @@ function sameAshbyOrLeverJob(urlA, urlB) {
   return Boolean(idA && idB && idA === idB);
 }
 
+function extractExtendedAtsKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    const p = u.pathname;
+    if (/\.bamboohr\.com$/i.test(h)) {
+      const m = p.match(/\/careers\/(\d+)\b/i);
+      if (m) return `bamboohr:${h.split('.')[0]}:${m[1]}`;
+    }
+    if (/workable\.com$/i.test(h)) {
+      const m = p.match(/^\/([^/]+)\/j\/([a-z0-9]+)\b/i);
+      if (m) return `workable:${m[1].toLowerCase()}:${m[2].toLowerCase()}`;
+    }
+    if (/\.icims\.com$/i.test(h)) {
+      const m = p.match(/\/jobs\/(\d+)\b/i) || u.search.match(/[?&]jobid=(\d+)/i);
+      if (m) return `icims:${h.split('.')[0]}:${m[1]}`;
+    }
+    if (/\.oraclecloud\.com$/i.test(h)) {
+      const m = p.match(/\/(?:job|requisitions\/preview)\/(\d+)\b/i) || u.search.match(/[?&](?:requisitionId|jobId)=(\d+)/i);
+      if (m) return `oracle:${h.split('.')[0]}:${m[1]}`;
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function sameExtendedAtsJob(urlA, urlB) {
+  const kA = extractExtendedAtsKey(urlA);
+  const kB = extractExtendedAtsKey(urlB);
+  return Boolean(kA && kB && kA === kB);
+}
+
 function sameSmartRecruitersCompany(urlA, urlB) {
   try {
     const a = new URL(urlA);
@@ -167,7 +200,12 @@ function companyMatchesPage(companyName, pageUrl, pageTitle = '') {
   if (coClean.length < 3) return false;
   try {
     const u = new URL(pageUrl);
-    const hostClean = norm(u.hostname.replace(/\.(?:wd\d+\.)?(?:myworkdayjobs|myworkday|greenhouse|ashbyhq|lever|smartrecruiters)\.(?:com|io|co)$/i, ''));
+    const hostClean = norm(
+      u.hostname.replace(
+        /\.(?:wd\d+\.)?(?:myworkdayjobs|myworkday|greenhouse|ashbyhq|lever|smartrecruiters|bamboohr|workable|icims|fa\.[a-z0-9-]+\.oraclecloud|oraclecloud)\.(?:com|io|co)$/i,
+        '',
+      ),
+    );
     const pathClean = norm(u.pathname);
     const titleClean = norm(pageTitle);
     if (hostClean.length >= 3 && (hostClean.includes(coClean) || coClean.includes(hostClean))) return true;
@@ -308,6 +346,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sameGreenhouseJob(frameUrl, job.url) ||
           sameAshbyOrLeverJob(pageUrl, job.url) ||
           sameAshbyOrLeverJob(frameUrl, job.url) ||
+          sameExtendedAtsJob(pageUrl, job.url) ||
+          sameExtendedAtsJob(frameUrl, job.url) ||
           sameSmartRecruitersCompany(pageUrl, job.url) ||
           sameWorkdayJobOrHost(pageUrl, job.url) ||
           redirectedFromJobBoard);

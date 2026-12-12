@@ -79,6 +79,112 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  // Recursive Open Shadow DOM helpers — required for Stencil Web Components (@sr/spl-core-components on SmartRecruiters)
+  // and Oracle JET components where native <input>, <textarea>, <button>, and <input type="file"> live inside `.shadowRoot`!
+  function _collectShadowRoots(root, out) {
+    if (!root) return;
+    if (root.shadowRoot) {
+      out.push(root.shadowRoot);
+      _collectShadowRoots(root.shadowRoot, out);
+    }
+    if (!root.querySelectorAll) return;
+    const all = root.querySelectorAll('*');
+    for (let i = 0; i < all.length; i++) {
+      const sr = all[i].shadowRoot;
+      if (sr) {
+        out.push(sr);
+        _collectShadowRoots(sr, out);
+      }
+    }
+  }
+
+  function qsaDeep(selector, root = document) {
+    if (!root) return [];
+    const results = [];
+    const seen = new Set();
+    const grab = (r) => {
+      if (!r || !r.querySelectorAll) return;
+      try {
+        const list = r.querySelectorAll(selector);
+        for (let i = 0; i < list.length; i++) {
+          const n = list[i];
+          if (!seen.has(n)) {
+            seen.add(n);
+            results.push(n);
+          }
+        }
+      } catch {}
+    };
+    grab(root);
+    const shadows = [];
+    _collectShadowRoots(root, shadows);
+    for (let i = 0; i < shadows.length; i++) {
+      grab(shadows[i]);
+    }
+    return results;
+  }
+
+  function qsDeep(selector, root = document) {
+    const list = qsaDeep(selector, root);
+    return list.length ? list[0] : null;
+  }
+
+  function qsHostDeep(hostSelector, innerSelector, root = document) {
+    const hosts = qsaDeep(hostSelector, root);
+    for (let i = 0; i < hosts.length; i++) {
+      const hit = qsDeep(innerSelector, hosts[i]);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function closestDeep(el, selector) {
+    let cur = el;
+    while (cur) {
+      if (cur.nodeType === 1 && cur.matches?.(selector)) return cur;
+      if (cur.closest) {
+        try {
+          const hit = cur.closest(selector);
+          if (hit) return hit;
+        } catch {}
+      }
+      const root = cur.getRootNode?.();
+      cur = root && root.host ? root.host : null;
+    }
+    return null;
+  }
+
+  function getParentDeep(el) {
+    if (!el) return null;
+    if (el.parentElement) return el.parentElement;
+    const root = el.getRootNode?.();
+    return root && root.host ? root.host : null;
+  }
+
+  function getByIdDeep(id, ctxEl = null) {
+    if (!id) return null;
+    try {
+      const rn = ctxEl?.getRootNode?.();
+      if (rn && typeof rn.getElementById === 'function') {
+        const localHit = rn.getElementById(id);
+        if (localHit) return localHit;
+      }
+    } catch {}
+    const docHit = document.getElementById(id);
+    if (docHit) return docHit;
+    try {
+      const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : String(id).replace(/([^\w-])/g, '\\$1');
+      const hostScope = ctxEl ? closestDeep(ctxEl, 'spl-autocomplete, spl-select, spl-dropdown, spl-phone-field') : null;
+      if (hostScope) {
+        const scopedHit = qsDeep(`#${esc}`, hostScope);
+        if (scopedHit) return scopedHit;
+      }
+      return qsDeep(`#${esc}`, document);
+    } catch {
+      return null;
+    }
+  }
+
   function isGreenhouseSite() {
     if (/greenhouse\.io$/i.test(window.location.hostname)) return true;
     return Boolean(
@@ -375,10 +481,8 @@
     let attachedRes = false;
     let attachedCl = false;
 
-    const rawInputs = Array.from(
-      document.querySelectorAll('input[type="file"], input[data-automation-id="file-upload-input-ref"]'),
-    );
-    const hasDropZone = Boolean(document.querySelector('[data-automation-id="file-upload-drop-zone"]'));
+    const rawInputs = qsaDeep('input[type="file"], input[data-automation-id="file-upload-input-ref"]');
+    const hasDropZone = Boolean(qsDeep('[data-automation-id="file-upload-drop-zone"], spl-dropzone'));
     if (!rawInputs.length && !hasDropZone) return { attachedRes, attachedCl };
 
     // Always lazily load the tailored PDFs from background.js if Workday SPA navigated here after Sign-In!
@@ -519,22 +623,40 @@
     }
 
     // SmartRecruiters OneClick UI has TWO Resume dropzones (Easy Apply parser at top + Resume section at bottom)
-    // and NO separate Cover Letter file input (Cover Letter goes into "Message to the Hiring Team" textarea!).
+    // inside Shadow DOM (`spl-dropzone`), and NO separate Cover Letter file input (Cover Letter goes into "Message to the Hiring Team"!).
     if (srMode && cachedResumeFile) {
-      const easyInp = document.querySelector('spl-dropzone[data-test="apply-with-resume-container"] input[type="file"]');
-      const mainResZone = document.querySelector('spl-dropzone[data-test="resume-upload"]');
-      const mainResInp = mainResZone?.querySelector('input[type="file"]');
+      const easyZone = qsDeep('spl-dropzone[data-test="apply-with-resume-container"]');
+      const easyInp = easyZone ? qsDeep('input[type="file"]', easyZone) : null;
+      const mainResZone = qsDeep('spl-dropzone[data-test="resume-upload"]');
+      const mainResInp = mainResZone ? qsDeep('input[type="file"]', mainResZone) : null;
       const hasMainUploaded = () =>
         Boolean(
-          mainResZone?.querySelector('ul.c-spl-file-list li, .c-spl-file-list-item, [data-test*="file-item"]') ||
-            document.querySelector('spl-dropzone ul.c-spl-file-list li, .c-spl-file-list-item'),
+          (mainResZone && qsDeep('ul.c-spl-file-list li, .c-spl-file-list-item, [data-test*="file-item"]', mainResZone)) ||
+            qsHostDeep('spl-dropzone', 'ul.c-spl-file-list li, .c-spl-file-list-item'),
         );
+      const dropFileOnSrZone = (zone, file) => {
+        if (!zone || !file) return;
+        const target = qsDeep('.c-spl-dropzone, .c-spl-dropzone-wrapper', zone) || zone;
+        const dtDrop = new DataTransfer();
+        dtDrop.items.add(file);
+        ['dragenter', 'dragover', 'drop'].forEach((evName) => {
+          try {
+            target.dispatchEvent(new DragEvent(evName, { bubbles: true, composed: true, cancelable: true, dataTransfer: dtDrop }));
+          } catch {
+            try {
+              const fallbackEv = new Event(evName, { bubbles: true, composed: true, cancelable: true });
+              Object.defineProperty(fallbackEv, 'dataTransfer', { value: dtDrop });
+              target.dispatchEvent(fallbackEv);
+            } catch {}
+          }
+        });
+      };
 
       if (easyInp && (forceRetry || easyInp.dataset.tobyPdfAttached !== '1') && !hasMainUploaded()) {
         if (await attachFileToInput(easyInp, cachedResumeFile)) {
           easyInp.dataset.tobyPdfAttached = '1';
           attachedRes = true;
-          highlightField(easyInp.closest('spl-dropzone') || easyInp, '#10b981');
+          highlightField(easyZone || closestDeep(easyInp, 'spl-dropzone') || easyInp, '#10b981');
           // SmartRecruiters Easy Apply calls POST .../resume/parse (typically 2-5s), which copies the PDF into
           // `resume-upload` AND overwrites Personal Info fields when done. Wait cleanly for parse completion
           // so `fillSmartRecruitersStep1()` runs AFTER parse finishes and never gets clobbered!
@@ -552,18 +674,22 @@
           mainResInp.dataset.tobyPdfAttached = '1';
           attachedRes = true;
           highlightField(mainResZone || mainResInp, '#10b981');
-          await sleep(450);
+          await sleep(600);
+          if (!hasMainUploaded() && mainResZone) {
+            dropFileOnSrZone(mainResZone, cachedResumeFile);
+            await sleep(700);
+          }
         }
       } else if (hasMainUploaded()) {
         attachedRes = true;
       } else if (!easyInp && !mainResInp) {
         // Fallback for custom SmartRecruiters portals whose dropzone lacks standard data-test attributes
-        const anySrFile = document.querySelector('spl-dropzone input[type="file"]') || rawInputs[0];
+        const anySrFile = qsHostDeep('spl-dropzone', 'input[type="file"]') || rawInputs[0];
         if (anySrFile && (forceRetry || anySrFile.dataset.tobyPdfAttached !== '1')) {
           if (await attachFileToInput(anySrFile, cachedResumeFile)) {
             anySrFile.dataset.tobyPdfAttached = '1';
             attachedRes = true;
-            highlightField(anySrFile.closest('spl-dropzone') || anySrFile, '#10b981');
+            highlightField(closestDeep(anySrFile, 'spl-dropzone') || anySrFile, '#10b981');
             await sleep(600);
           }
         }
@@ -655,13 +781,13 @@
    */
   async function typeIntoCombobox(cb, text) {
     if (!cb) return;
-    if (cb.closest('spl-autocomplete')) {
+    if (closestDeep(cb, 'spl-autocomplete')) {
       cb.click();
     } else {
-      const control = cb.closest('.select__control') || getComboboxContainer(cb);
+      const control = closestDeep(cb, '.select__control') || getComboboxContainer(cb);
       if (control) {
-        control.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-        control.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        control.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+        control.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
       }
     }
     cb.focus();
@@ -724,10 +850,11 @@
 
   function getComboboxContainer(cb) {
     return (
-      cb?.closest(
+      closestDeep(
+        cb,
         'spl-autocomplete, spl-select, spl-dropdown, .select__container, .select-shell, .select__control, .select, [class*="select__container"], [class*="_combobox_"], [class*="_locationInput_"], [class*="_select_"], .ashby-application-form-field-entry',
       ) ||
-      cb?.parentElement ||
+      getParentDeep(cb) ||
       null
     );
   }
@@ -742,15 +869,16 @@
   function hasComboboxValue(cb) {
     const container = getComboboxContainer(cb);
     if (!container) return false;
-    const existingVal = container.querySelector(
+    const existingVal = qsDeep(
       '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"]',
+      container,
     );
     if (existingVal && (existingVal.innerText || '').trim()) return true;
-    if (container.querySelector('button[aria-label^="Remove "]')) return true;
+    if (qsDeep('button[aria-label^="Remove "]', container)) return true;
     // SmartRecruiters `spl-autocomplete` & Ashby comboboxes commit selection directly into `input.value`!
-    if (cb.closest('spl-autocomplete') || isAshbySite()) {
+    if (closestDeep(cb, 'spl-autocomplete') || isAshbySite()) {
       const v = (cb.value || '').trim();
-      const hasClearBtn = Boolean(container.querySelector('button[aria-label^="Clear "], button[aria-label*="Clear" i]'));
+      const hasClearBtn = Boolean(qsDeep('button[aria-label^="Clear "], button[aria-label*="Clear" i]', container));
       if (v && (hasClearBtn || cb.getAttribute('aria-expanded') === 'false')) return true;
     }
     return false;
@@ -759,11 +887,12 @@
   function getComboboxToggleBtn(cb) {
     const container = getComboboxContainer(cb);
     if (!container) return null;
-    const explicit = container.querySelector(
+    const explicit = qsDeep(
       'button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator',
+      container,
     );
     if (explicit) return explicit;
-    const btns = Array.from(container.querySelectorAll('button')).filter((b) => {
+    const btns = qsaDeep('button', container).filter((b) => {
       const al = (b.getAttribute('aria-label') || '').toLowerCase();
       return !/clear|remove/.test(al);
     });
@@ -774,33 +903,39 @@
     if (!cb) return null;
     const byCtrlId = cb.getAttribute('aria-controls') || cb.getAttribute('aria-owns');
     if (byCtrlId) {
-      const lb = document.getElementById(byCtrlId);
+      const lb = getByIdDeep(byCtrlId, cb);
       if (lb && isVisible(lb)) return lb;
     }
     if (cb.id) {
-      const lb = document.getElementById(`react-select-${cb.id}-listbox`);
+      const lb = getByIdDeep(`react-select-${cb.id}-listbox`, cb);
       if (lb && isVisible(lb)) return lb;
     }
     const container = getComboboxContainer(cb);
-    const innerLb = container?.querySelector('[role="listbox"], .select__menu-list');
+    const innerLb = container ? qsDeep('[role="listbox"], .select__menu-list', container) : null;
     if (innerLb && isVisible(innerLb)) return innerLb;
     return null;
   }
 
   /**
    * Extracts the visible display text of a dropdown option element across ALL ATS frameworks.
-   * CRITICAL for SmartRecruiters Stencil light-DOM components (`@sr/spl-core-components`):
-   * `<spl-select-option><spl-dropdown-item><div class="c-spl-dropdown-item" role="option"></div>`
-   * leaves `div[role="option"].innerText === ""` while the actual label sits in sibling `<slot>` /
-   * `.c-spl-autocomplete-option-content` / `<spl-truncate title="...">` on the parent host!
+   * CRITICAL for SmartRecruiters Stencil Shadow-DOM components (`@sr/spl-core-components`):
+   * `<spl-select-option><spl-dropdown-item>#shadow-root -> <div class="c-spl-dropdown-item" role="option"><slot></slot></div>`
+   * leaves `div[role="option"].innerText === ""` while the actual label sits on the host `<spl-dropdown-item>` /
+   * `<spl-select-option>` (`.c-spl-autocomplete-option-content` / `<spl-truncate title="...">`)!
    */
   function getOptionText(o) {
     if (!o) return '';
     const direct = (o.innerText || o.text || '').replace(/\s+/g, ' ').trim();
     if (direct) return direct;
-    const splHost = o.closest?.('spl-dropdown-item, spl-select-option');
+    const splHost =
+      typeof closestDeep === 'function'
+        ? closestDeep(o, 'spl-dropdown-item, spl-select-option')
+        : o.closest?.('spl-dropdown-item, spl-select-option');
     if (splHost) {
-      const contentEl = splHost.querySelector('.c-spl-autocomplete-option-content, spl-truncate, [title]');
+      const contentEl =
+        typeof qsDeep === 'function'
+          ? qsDeep('.c-spl-autocomplete-option-content, spl-truncate, [title]', splHost)
+          : splHost.querySelector?.('.c-spl-autocomplete-option-content, spl-truncate, [title]');
       const attrTitle = contentEl?.getAttribute?.('title');
       if (attrTitle && attrTitle.trim()) return attrTitle.replace(/\s+/g, ' ').trim();
       const contentTxt = (contentEl?.innerText || contentEl?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -813,7 +948,7 @@
 
   function readComboboxOptionsFor(cb) {
     const filterOpt = (o) => {
-      if (!o || o.closest('.iti__country-list') || o.closest('#toby-ext-banner') || !isVisible(o)) return false;
+      if (!o || closestDeep(o, '.iti__country-list') || closestDeep(o, '#toby-ext-banner') || !isVisible(o)) return false;
       const t = getOptionText(o).toLowerCase();
       return (
         Boolean(t) &&
@@ -822,21 +957,20 @@
     };
     const lb = getComboboxListbox(cb);
     if (lb) {
-      const scoped = Array.from(
-        lb.querySelectorAll('[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item, [class*="_option_"]'),
+      const scoped = qsaDeep(
+        '[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item, [class*="_option_"]',
+        lb,
       ).filter(filterOpt);
       if (scoped.length > 0) return scoped;
       // Listbox is explicitly mounted for THIS combobox but empty (e.g. still loading or no match) — do NOT bleed another menu's options!
       return [];
     }
-    return Array.from(
-      document.querySelectorAll(
-        '.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], [role="option"], [class*="_listbox_"] [class*="_option_"], [class*="_dropdown_"] [class*="_option_"]',
-      ),
+    return qsaDeep(
+      '.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], [role="option"], [class*="_listbox_"] [class*="_option_"], [class*="_dropdown_"] [class*="_option_"]',
     ).filter((o) => {
       if (!filterOpt(o)) return false;
       if (cb?.id) {
-        const otherLb = o.closest('[id^="react-select-"][id$="-listbox"]');
+        const otherLb = closestDeep(o, '[id^="react-select-"][id$="-listbox"]');
         if (otherLb && otherLb.id !== `react-select-${cb.id}-listbox`) return false;
       }
       return true;
@@ -901,17 +1035,17 @@
   function getSectionHeading(el) {
     let heading = '';
     let schoolCtx = '';
-    let cur = el.parentElement;
-    for (let depth = 0; cur && depth < 10; depth++) {
-      if (!heading) {
+    let cur = getParentDeep(el);
+    for (let depth = 0; cur && depth < 12; depth++) {
+      if (!heading && cur.querySelector) {
         const h = cur.querySelector(
-          ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > legend, :scope > .section-header, :scope > [data-automation-id="educationSectionHeader"]',
+          ':scope > h1, :scope > h2, :scope > h3, :scope > h4, :scope > legend, :scope > .section-header, :scope > spl-typography-title, :scope > [data-automation-id="educationSectionHeader"]',
         );
         if (h && (h.innerText || '').trim()) {
           heading = (h.innerText || '').trim().slice(0, 70);
         }
       }
-      if (!schoolCtx) {
+      if (!schoolCtx && cur.querySelectorAll) {
         const schoolInp = Array.from(cur.querySelectorAll('input[type="text"], input:not([type])')).find((inp) => {
           if (inp === el || !isVisible(inp)) return false;
           const v = (inp.value || '').trim();
@@ -924,7 +1058,7 @@
         }
       }
       if (heading && schoolCtx) break;
-      cur = cur.parentElement;
+      cur = getParentDeep(cur);
     }
     if (heading && schoolCtx) return `${heading} | School: ${schoolCtx}`;
     if (schoolCtx) return `Education | School: ${schoolCtx}`;
@@ -936,32 +1070,37 @@
     const lby = el.getAttribute('aria-labelledby');
     if (lby) {
       lby.split(/\s+/).forEach((id) => {
-        const n = document.getElementById(id);
-        if (n) parts.push((n.innerText || '').trim());
+        const n = getByIdDeep(id, el);
+        if (n) parts.push((n.innerText || n.textContent || '').trim());
       });
     }
     if (el.id) {
       try {
-        const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-        if (l) parts.push((l.innerText || '').trim());
+        const rn = el.getRootNode?.();
+        const esc = CSS.escape(el.id);
+        const l = rn?.querySelector?.(`label[for="${esc}"]`) || document.querySelector(`label[for="${esc}"]`);
+        if (l) parts.push((l.innerText || l.textContent || '').trim());
       } catch {}
     }
-    const wl = el.closest('label');
-    if (wl) parts.push((wl.innerText || '').trim());
-    // SmartRecruiters OneClick UI Web Components (`spl-*` / `oc-*`): read host `label`, `data-test`, `formcontrolname`, checkbox/radio label
-    const splHost = el.closest(
+    const wl = closestDeep(el, 'label');
+    if (wl) parts.push((wl.innerText || wl.textContent || '').trim());
+    // SmartRecruiters OneClick UI Web Components (`spl-*` / `oc-*`): pierce Shadow DOM to read host `label`, `data-test`, `formcontrolname`
+    const splHost = closestDeep(
+      el,
       'spl-input, spl-textarea, spl-autocomplete, spl-select, spl-phone-field, spl-date-field, spl-checkbox, spl-radio, oc-input, oc-textarea, oc-datepicker, oc-checkbox',
     );
     if (splHost) {
       const hostLbl = splHost.getAttribute('label');
       if (hostLbl) parts.push(hostLbl.trim());
-      const chkSpan = splHost.querySelector('span[data-test="checkbox-label"], label.c-spl-form-field-label, .c-spl-form-field-label-required-group');
-      if (chkSpan && (chkSpan.innerText || '').trim()) parts.push((chkSpan.innerText || '').trim());
+      const chkSpan = qsDeep('span[data-test="checkbox-label"], label.c-spl-form-field-label, .c-spl-form-field-label-required-group', splHost);
+      if (chkSpan && (chkSpan.innerText || chkSpan.textContent || '').trim()) {
+        parts.push((chkSpan.innerText || chkSpan.textContent || '').trim());
+      }
       if ((splHost.tagName === 'SPL-CHECKBOX' || splHost.tagName === 'SPL-RADIO') && parts.length === 0) {
         const rawHostTxt = (splHost.innerText || splHost.textContent || '').replace(/\s+/g, ' ').trim();
         if (rawHostTxt) parts.push(rawHostTxt.slice(0, 180));
       }
-      const ocHost = splHost.closest('oc-input, oc-textarea, oc-datepicker, oc-checkbox') || splHost;
+      const ocHost = closestDeep(splHost, 'oc-input, oc-textarea, oc-datepicker, oc-checkbox') || splHost;
       ['data-test', 'formcontrolname'].forEach((attr) => {
         const v = ocHost.getAttribute(attr);
         if (v) parts.push(v);
@@ -969,16 +1108,17 @@
     }
     // Only pull container wrapper label if direct label wasn't found (prevents fieldset.phone-input leaking "Country*" into #phone!)
     if (parts.length === 0) {
-      const wrap = el.closest(
+      const wrap = closestDeep(
+        el,
         '.application-question,.ashby-application-form-field-entry,.file-upload,fieldset,.field,[class*="field"],[class*="question"],[data-automation-id*="formField"]',
       );
       if (wrap) {
-        const qEls = Array.from(wrap.querySelectorAll('legend,label,h3,h4,[class*="label"],[data-automation-id*="label"]'));
+        const qEls = qsaDeep('legend,label,h3,h4,[class*="label"],[data-automation-id*="label"]', wrap);
         const qEl = qEls.find((n) => {
           const forAttr = n.getAttribute && n.getAttribute('for');
           return !forAttr || !el.id || forAttr === el.id;
         });
-        if (qEl) parts.push((qEl.innerText || '').trim());
+        if (qEl) parts.push((qEl.innerText || qEl.textContent || '').trim());
       }
     }
     ['aria-label', 'placeholder', 'name', 'id', 'autocomplete'].forEach((a) => {
@@ -993,11 +1133,12 @@
     const dby = el.getAttribute('aria-describedby');
     if (dby) {
       dby.split(/\s+/).forEach((id) => {
-        const n = document.getElementById(id);
-        if (n) parts.push((n.innerText || '').trim());
+        const n = getByIdDeep(id, el);
+        if (n) parts.push((n.innerText || n.textContent || '').trim());
       });
     }
-    const wrap = el.closest(
+    const wrap = closestDeep(
+      el,
       '.application-question, .field-wrapper, .ashby-application-form-field-entry, .field, [class*="field"], [class*="question"], [data-automation-id*="formField"]',
     );
     if (wrap) {
@@ -1023,12 +1164,14 @@
 
   function isFieldRequired(el, labelTxt) {
     if (el.required || el.getAttribute('aria-required') === 'true') return true;
+    const splHost = closestDeep(el, 'spl-input, spl-textarea, spl-autocomplete, spl-select, spl-phone-field, spl-checkbox');
+    if (splHost && (splHost.hasAttribute('required') && splHost.getAttribute('required') !== 'false')) return true;
     return /\*/.test(labelTxt);
   }
 
   function hasCountryCodeDropdown() {
-    if (document.querySelector('spl-phone-field, button[aria-label="Country code"]')) return true;
-    return Array.from(document.querySelectorAll('input[role="combobox"], select, button[aria-haspopup="listbox"]')).some((el) => {
+    if (qsDeep('spl-phone-field, button[aria-label="Country code"]')) return true;
+    return qsaDeep('input[role="combobox"], select, button[aria-haspopup="listbox"]').some((el) => {
       const vis = (el.getAttribute('role') || '').toLowerCase() === 'combobox' ? isComboboxVisible(el) : isVisible(el);
       if (!vis) return false;
       return /\bcountry\b/i.test(getRichLabel(el));
@@ -1036,44 +1179,42 @@
   }
 
   function collectUnfilledFields() {
-    document.querySelectorAll('[data-toby-id]').forEach((n) => n.removeAttribute('data-toby-id'));
+    qsaDeep('[data-toby-id]').forEach((n) => n.removeAttribute('data-toby-id'));
     const fields = [];
     let seq = 0;
 
     // 1. Text inputs, textareas & Workday prompt searchboxes
-    document
-      .querySelectorAll(
-        'input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password]), textarea',
-      )
-      .forEach((el) => {
-        if (el.disabled || el.readOnly || !isVisible(el)) return;
-        if ((el.id || '').includes('iti-')) return;
-        if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return;
-        const promptContainer = el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]');
-        const isWorkdayPrompt = el.getAttribute('data-automation-id') === 'searchBox' || Boolean(promptContainer);
-        if (isWorkdayPrompt) {
-          const alreadySelected = promptContainer?.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li');
-          if (alreadySelected) return;
-        } else if ((el.value || '').trim().length > 0) {
-          return;
-        }
-        const label = getRichLabel(el);
-        if (/captcha|security code|search jobs|filter/i.test(label)) return;
-        const id = `tf_${seq++}`;
-        el.setAttribute('data-toby-id', id);
-        fields.push({
-          id,
-          kind: isWorkdayPrompt ? 'workday_prompt' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type || 'text',
-          section: getSectionHeading(el),
-          label,
-          hint: getFieldHint(el),
-          placeholder: el.getAttribute('placeholder') || '',
-          required: isFieldRequired(el, label),
-        });
+    qsaDeep(
+      'input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password]), textarea',
+    ).forEach((el) => {
+      if (el.disabled || el.readOnly || !isVisible(el)) return;
+      if ((el.id || '').includes('iti-')) return;
+      if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return;
+      const promptContainer = closestDeep(el, '[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]');
+      const isWorkdayPrompt = el.getAttribute('data-automation-id') === 'searchBox' || Boolean(promptContainer);
+      if (isWorkdayPrompt) {
+        const alreadySelected = promptContainer?.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li');
+        if (alreadySelected) return;
+      } else if ((el.value || '').trim().length > 0) {
+        return;
+      }
+      const label = getRichLabel(el);
+      if (/captcha|security code|search jobs|filter/i.test(label)) return;
+      const id = `tf_${seq++}`;
+      el.setAttribute('data-toby-id', id);
+      fields.push({
+        id,
+        kind: isWorkdayPrompt ? 'workday_prompt' : el.tagName === 'TEXTAREA' ? 'textarea' : el.type || 'text',
+        section: getSectionHeading(el),
+        label,
+        hint: getFieldHint(el),
+        placeholder: el.getAttribute('placeholder') || '',
+        required: isFieldRequired(el, label),
       });
+    });
 
     // 2. Native <select>
-    document.querySelectorAll('select').forEach((sel) => {
+    qsaDeep('select').forEach((sel) => {
       if (sel.disabled || !isVisible(sel)) return;
       const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
       if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt)) return;
@@ -1095,7 +1236,7 @@
     });
 
     // 3. React-Select / ARIA / SmartRecruiters spl-autocomplete comboboxes
-    document.querySelectorAll('input[role="combobox"]').forEach((cb) => {
+    qsaDeep('input[role="combobox"]').forEach((cb) => {
       if (cb.disabled || !isComboboxVisible(cb) || (cb.id || '').includes('iti-')) return;
       if (cb.classList.contains('c-spl-dropdown-search__input')) return;
       if (hasComboboxValue(cb)) return;
@@ -1113,46 +1254,50 @@
     });
 
     // 3b. Workday, SmartRecruiters `spl-select` & ARIA listbox dropdown buttons (e.g. Degree* "Select One ▼" / "Select...")
-    document
-      .querySelectorAll(
-        'button[aria-haspopup="listbox"], button.c-spl-select-field, button[data-automation-id="degree"], button[data-automation-id*="dropdown"]',
-      )
-      .forEach((btn) => {
-        if (btn.disabled || !isVisible(btn) || btn.closest('#toby-ext-banner')) return;
-        const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
-        if (txt && !/^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one)?$|^--+$|^please\s+select/i.test(txt)) return;
-        const label = getRichLabel(btn);
-        if (!label || /captcha|search jobs|filter|sign in|menu|language|country\s+code/i.test(label)) return;
-        const id = `tf_${seq++}`;
-        btn.setAttribute('data-toby-id', id);
-        fields.push({
-          id,
-          kind: 'listbox_button',
-          section: getSectionHeading(btn),
-          label,
-          hint: getFieldHint(btn),
-          required: isFieldRequired(btn, label),
-        });
+    qsaDeep(
+      'button[aria-haspopup="listbox"], button.c-spl-select-field, button[data-automation-id="degree"], button[data-automation-id*="dropdown"]',
+    ).forEach((btn) => {
+      if (btn.disabled || !isVisible(btn) || closestDeep(btn, '#toby-ext-banner')) return;
+      const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
+      if (txt && !/^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one)?$|^--+$|^please\s+select/i.test(txt)) return;
+      const label = getRichLabel(btn);
+      if (!label || /captcha|search jobs|filter|sign in|menu|language|country\s+code/i.test(label)) return;
+      const id = `tf_${seq++}`;
+      btn.setAttribute('data-toby-id', id);
+      fields.push({
+        id,
+        kind: 'listbox_button',
+        section: getSectionHeading(btn),
+        label,
+        hint: getFieldHint(btn),
+        required: isFieldRequired(btn, label),
       });
+    });
 
     // 4. Unchecked radio groups
     const seenRadios = new Set();
-    document.querySelectorAll('input[type=radio]').forEach((rad) => {
+    qsaDeep('input[type=radio]').forEach((rad) => {
       if (rad.disabled || !rad.name || seenRadios.has(rad.name)) return;
       seenRadios.add(rad.name);
-      const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(rad.name)}"]`));
+      const group = qsaDeep(`input[type=radio][name="${CSS.escape(rad.name)}"]`);
       if (group.some((r) => r.checked)) return;
-      if (!group.some((r) => isVisible(r) || isVisible(r.closest('label')))) return;
-      const wrap = rad.closest('spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"]');
-      const label = (wrap?.querySelector('legend,label,h3,h4,spl-typography-label')?.innerText || getRichLabel(rad)).trim().replace(/\s+/g, ' ').slice(0, 280);
+      if (!group.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) return;
+      const wrap = closestDeep(
+        rad,
+        'spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"]',
+      );
+      const label = (wrap?.querySelector('legend,label,h3,h4,spl-typography-label')?.innerText || getRichLabel(rad))
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 280);
       const options = [];
       const id = `tf_${seq++}`;
       group.forEach((r) => {
         r.setAttribute('data-toby-id', id);
         const optTxt = (
-          r.closest('label')?.innerText ||
-          (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText) ||
-          r.closest('spl-radio')?.innerText ||
+          closestDeep(r, 'label')?.innerText ||
+          (r.id && getByIdDeep(r.id, r) && (r.getRootNode?.()?.querySelector?.(`label[for="${CSS.escape(r.id)}"]`)?.innerText || document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText)) ||
+          closestDeep(r, 'spl-radio')?.innerText ||
           r.value ||
           ''
         ).trim();
@@ -1180,40 +1325,38 @@
     };
 
     const seenBtnGrps = new Set();
-    document
-      .querySelectorAll('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], [role="radiogroup"]')
-      .forEach((grp) => {
-        if (seenBtnGrps.has(grp) || !isVisible(grp) || grp.querySelector('input[type=radio]')) return;
-        seenBtnGrps.add(grp);
-        const btns = Array.from(grp.querySelectorAll('button')).filter((b) => isVisible(b));
-        if (btns.length < 2 || btns.length > 8) return;
-        if (btns.some(isButtonChoiceSelected)) return;
-        const id = `tf_${seq++}`;
-        grp.setAttribute('data-toby-id', id);
-        const wrap = grp.closest('.ashby-application-form-field-entry, [class*="_fieldEntry_"], .application-question, fieldset, [class*="field"]');
-        const lblEl = wrap
-          ? Array.from(wrap.querySelectorAll('label, legend, h3, h4, [class*="_label_"], [class*="question-label"]')).find(
-              (n) => !grp.contains(n) && (n.innerText || '').trim().length > 0,
-            )
-          : null;
-        const label = (lblEl?.innerText || grp.getAttribute('aria-label') || '')
-          .trim()
-          .replace(/\s+/g, ' ')
-          .slice(0, 280);
-        fields.push({
-          id,
-          kind: 'button_group',
-          section: getSectionHeading(grp),
-          label,
-          hint: getFieldHint(grp),
-          options: btns.map((b) => (b.innerText || '').trim()).filter(Boolean),
-          required: isFieldRequired(grp, label),
-        });
+    qsaDeep('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], [role="radiogroup"]').forEach((grp) => {
+      if (seenBtnGrps.has(grp) || !isVisible(grp) || qsDeep('input[type=radio]', grp)) return;
+      seenBtnGrps.add(grp);
+      const btns = qsaDeep('button', grp).filter((b) => isVisible(b));
+      if (btns.length < 2 || btns.length > 8) return;
+      if (btns.some(isButtonChoiceSelected)) return;
+      const id = `tf_${seq++}`;
+      grp.setAttribute('data-toby-id', id);
+      const wrap = closestDeep(grp, '.ashby-application-form-field-entry, [class*="_fieldEntry_"], .application-question, fieldset, [class*="field"]');
+      const lblEl = wrap
+        ? Array.from(wrap.querySelectorAll('label, legend, h3, h4, [class*="_label_"], [class*="question-label"]')).find(
+            (n) => !grp.contains(n) && (n.innerText || '').trim().length > 0,
+          )
+        : null;
+      const label = (lblEl?.innerText || grp.getAttribute('aria-label') || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 280);
+      fields.push({
+        id,
+        kind: 'button_group',
+        section: getSectionHeading(grp),
+        label,
+        hint: getFieldHint(grp),
+        options: btns.map((b) => (b.innerText || '').trim()).filter(Boolean),
+        required: isFieldRequired(grp, label),
       });
+    });
 
     // 6. Unchecked checkboxes (privacy / acknowledgment / Race & Ethnicity / Disability self-id)
     // Includes Workday custom checkboxes where native <input> has opacity:0 inside a visible checkboxPanel/label!
-    document.querySelectorAll('input[type=checkbox]').forEach((chk) => {
+    qsaDeep('input[type=checkbox]').forEach((chk) => {
       if (chk.disabled || chk.checked) return;
       if (!getCheckboxVisualTarget(chk)) return;
       const label = getRichLabel(chk);
@@ -1269,9 +1412,9 @@
       for (let i = 0; i < 4; i++) {
         await sleep(75);
         const ctrlId = btn.getAttribute('aria-controls');
-        const lb = (ctrlId && document.getElementById(ctrlId)) || btn.closest('spl-select, spl-dropdown');
+        const lb = (ctrlId && getByIdDeep(ctrlId, btn)) || closestDeep(btn, 'spl-select, spl-dropdown');
         if (lb) {
-          opts = Array.from(lb.querySelectorAll('[role="option"], .c-spl-dropdown-item')).filter((o) => isVisible(o));
+          opts = qsaDeep('[role="option"], .c-spl-dropdown-item', lb).filter((o) => isVisible(o));
           if (opts.length > 0) break;
         }
       }
@@ -1292,7 +1435,7 @@
     for (const f of fields) {
       if ((f.kind !== 'combobox' && f.kind !== 'listbox_button') || (f.options && f.options.length > 0)) continue;
       if (peeked >= 22) break;
-      const el = document.querySelector(`[data-toby-id="${CSS.escape(f.id)}"]`);
+      const el = qsDeep(`[data-toby-id="${CSS.escape(f.id)}"]`);
       if (!el) continue;
       const opts = f.kind === 'listbox_button' ? await peekListboxButtonOptions(el) : await peekComboboxOptions(el);
       if (opts.length > 0) {
@@ -1306,15 +1449,17 @@
   function getCheckboxVisualTarget(chk) {
     if (!chk) return null;
     if (isVisible(chk)) return chk;
-    const panel = chk.closest('[data-automation-id="checkboxPanel"], [data-automation-id="checkbox"], label');
+    const panel = closestDeep(chk, '[data-automation-id="checkboxPanel"], [data-automation-id="checkbox"], spl-checkbox, label');
     if (panel && isVisible(panel)) return panel;
     if (chk.id) {
       try {
-        const lbl = document.querySelector(`label[for="${CSS.escape(chk.id)}"]`);
+        const rn = chk.getRootNode?.();
+        const esc = CSS.escape(chk.id);
+        const lbl = rn?.querySelector?.(`label[for="${esc}"]`) || document.querySelector(`label[for="${esc}"]`);
         if (lbl && isVisible(lbl)) return lbl;
       } catch {}
     }
-    const parent = chk.parentElement;
+    const parent = getParentDeep(chk);
     if (parent && isVisible(parent) && parent.getBoundingClientRect().height <= 80) return parent;
     return null;
   }
@@ -1475,14 +1620,13 @@
 
     const readListboxOpts = () => {
       const ctrlId = btn.getAttribute('aria-controls');
-      const scopedLb = ctrlId ? document.getElementById(ctrlId) : null;
-      const scope = scopedLb && isVisible(scopedLb) ? scopedLb : document;
-      return Array.from(
-        scope.querySelectorAll(
-          'ul[role="listbox"] li, [role="listbox"] [role="option"], .c-spl-dropdown-item[role="option"], [data-automation-id="promptOption"], [role="option"]',
-        ),
+      const scopedLb = ctrlId ? getByIdDeep(ctrlId, btn) : null;
+      const scope = scopedLb && isVisible(scopedLb) ? scopedLb : closestDeep(btn, 'spl-select, spl-dropdown') || document;
+      return qsaDeep(
+        'ul[role="listbox"] li, [role="listbox"] [role="option"], .c-spl-dropdown-item[role="option"], [data-automation-id="promptOption"], [role="option"]',
+        scope,
       ).filter((o) => {
-        if (!isVisible(o) || o.closest('#toby-ext-banner')) return false;
+        if (!isVisible(o) || closestDeep(o, '#toby-ext-banner')) return false;
         const t = getOptionText(o).toLowerCase();
         return t && !/^select(?:\.{3}|\s+one)?$|^no\s+items|^loading/.test(t);
       });
@@ -1497,8 +1641,8 @@
 
     const chosen = _matchOptionElement(opts, candidates);
     if (chosen) {
-      chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+      chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
       chosen.click();
       highlightField(btn, '#10b981');
       await sleep(200);
@@ -1872,7 +2016,7 @@
     let filled = 0;
 
     // 1. Checkboxes: Race/Ethnicity ("Asian") & Disability ("No, I do not have a disability") & Veteran ("not a veteran")
-    const allCheckboxes = Array.from(document.querySelectorAll('input[type=checkbox]')).filter(
+    const allCheckboxes = qsaDeep('input[type=checkbox]').filter(
       (chk) => !chk.disabled && !chk.checked && Boolean(getCheckboxVisualTarget(chk)),
     );
     for (const chk of allCheckboxes) {
@@ -1906,10 +2050,10 @@
       }
     }
 
-    // 2. Workday Listbox dropdown buttons: Veteran (also repairs wrong affirmative selection!), Gender, Hispanic, Race, Disability
-    const lbButtons = Array.from(
-      document.querySelectorAll('button[aria-haspopup="listbox"], button[data-automation-id*="dropdown"], button[data-automation-id*="veteran"], button[data-automation-id*="gender"], button[data-automation-id*="ethnicity"], button[data-automation-id*="hispanic"]'),
-    ).filter((b) => !b.disabled && isVisible(b) && !b.closest('#toby-ext-banner'));
+    // 2. Workday & SmartRecruiters `spl-select` Listbox dropdown buttons: Veteran (also repairs wrong affirmative selection!), Gender, Hispanic, Race, Disability
+    const lbButtons = qsaDeep(
+      'button[aria-haspopup="listbox"], button.c-spl-select-field, button[data-automation-id*="dropdown"], button[data-automation-id*="veteran"], button[data-automation-id*="gender"], button[data-automation-id*="ethnicity"], button[data-automation-id*="hispanic"]',
+    ).filter((b) => !b.disabled && isVisible(b) && !closestDeep(b, '#toby-ext-banner'));
 
     for (const btn of lbButtons) {
       const lbl = getRichLabel(btn).toLowerCase();
@@ -1955,7 +2099,7 @@
     // 3. Greenhouse & Modern React-Select EEO / U.S. Standard Demographic Comboboxes
     // Run Hispanic/Latino BEFORE Race so conditional `#race` mounts and gets filled in Pass 3b!
     const fillDemographicComboboxes = async (onlyRace = false) => {
-      const cbs = Array.from(document.querySelectorAll('input[role="combobox"]')).filter(
+      const cbs = qsaDeep('input[role="combobox"]').filter(
         (cb) => !cb.disabled && isComboboxVisible(cb) && !(cb.id || '').includes('iti-'),
       );
       for (const cb of cbs) {
@@ -2092,9 +2236,8 @@
       }
 
       // 4b. Single-input Disability/Self-ID Name & Date fields (Workday / Greenhouse / SmartRecruiters / Ashby / Lever)
-      document
-        .querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])')
-        .forEach((inp) => {
+      qsaDeep('input:not([type=hidden]):not([type=file]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])').forEach(
+        (inp) => {
           if (inp.disabled || inp.readOnly || !isVisible(inp)) return;
           const autoId = (inp.getAttribute('data-automation-id') || '').toLowerCase();
           if (/datesection/.test(autoId)) return;
@@ -2107,18 +2250,25 @@
           if (/datesignedon|today'?s?\s+date|date\s+signed|\bdate\b/.test(`${autoId} ${lbl}`) && !/start|end|graduat|birth|dob/.test(lbl)) {
             const targetDate = inp.type === 'date' ? todayIso : todayUs;
             if ((inp.value || '').trim() !== targetDate) {
-              setVal(inp, targetDate);
-              inp.dispatchEvent(new Event('blur', { bubbles: true }));
+              if (closestDeep(inp, 'spl-input')) setSrVal(inp, targetDate);
+              else {
+                setVal(inp, targetDate);
+                inp.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+              }
               highlightField(inp, '#10b981');
               filled += 1;
             }
           } else if (/(?:your\s+)?(?:full\s+)?name|signature/.test(`${autoId} ${lbl}`) && !(inp.value || '').trim()) {
-            setVal(inp, P.full);
-            inp.dispatchEvent(new Event('blur', { bubbles: true }));
+            if (closestDeep(inp, 'spl-input')) setSrVal(inp, P.full);
+            else {
+              setVal(inp, P.full);
+              inp.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+            }
             highlightField(inp, '#10b981');
             filled += 1;
           }
-        });
+        },
+      );
     }
 
     return filled;
@@ -2310,7 +2460,8 @@
     } else {
       el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     }
-    const splHost = el.closest?.('spl-input, spl-textarea');
+    const splHost =
+      typeof closestDeep === 'function' ? closestDeep(el, 'spl-input, spl-textarea') : el.closest?.('spl-input, spl-textarea');
     if (splHost) {
       try {
         if (splHost.value !== val) splHost.value = val;
@@ -2326,44 +2477,71 @@
     if (!isSmartRecruitersSite()) return 0;
     let filled = 0;
 
-    const fillSrText = (selectors, val, shouldRepair = null) => {
-      for (const sel of selectors) {
-        const el = document.querySelector(sel);
-        if (!el || el.disabled || el.readOnly || !isVisible(el)) continue;
-        const cur = (el.value || '').trim();
-        if (cur && !(typeof shouldRepair === 'function' && shouldRepair(cur))) continue;
-        setSrVal(el, val);
-        highlightField(el, '#10b981');
-        filled += 1;
-        return true;
+    const findSrControl = (hostSels, innerSel, directSel = '') => {
+      for (const hSel of hostSels) {
+        const hit =
+          typeof qsHostDeep === 'function'
+            ? qsHostDeep(hSel, innerSel)
+            : document.querySelector(`${hSel} ${innerSel}`);
+        if (hit) return hit;
       }
-      return false;
+      if (directSel) {
+        return typeof qsDeep === 'function' ? qsDeep(directSel) : document.querySelector(directSel);
+      }
+      return null;
+    };
+
+    const fillSrText = (hostSels, innerSel, directSel, val, shouldRepair = null) => {
+      const el = findSrControl(hostSels, innerSel, directSel);
+      if (!el || el.disabled || el.readOnly || !isVisible(el)) return false;
+      const cur = (el.value || '').trim();
+      if (cur && !(typeof shouldRepair === 'function' && shouldRepair(cur))) return false;
+      setSrVal(el, val);
+      highlightField(el, '#10b981');
+      filled += 1;
+      return true;
     };
 
     fillSrText(
-      ['[data-test="personal-info-first-name-input"] input', 'spl-input#first-name-input input', 'input#first-name-input'],
+      ['[data-test="personal-info-first-name-input"]', 'spl-input#first-name-input'],
+      'input',
+      'input#first-name-input',
       P.first,
       (cur) => cur.toLowerCase() !== P.first.toLowerCase() && cur.toLowerCase().includes(P.first.toLowerCase()),
     );
     fillSrText(
-      ['[data-test="personal-info-last-name-input"] input', 'spl-input#last-name-input input', 'input#last-name-input'],
+      ['[data-test="personal-info-last-name-input"]', 'spl-input#last-name-input'],
+      'input',
+      'input#last-name-input',
       P.last,
       (cur) => cur.toLowerCase() !== P.last.toLowerCase() && cur.toLowerCase().includes(P.last.toLowerCase()),
     );
     fillSrText(
-      ['[data-test="personal-info-email-input"] input', 'spl-input#email-input input', 'input#email-input'],
+      ['[data-test="personal-info-email-input"]', 'spl-input#email-input'],
+      'input',
+      'input#email-input',
       P.email,
       (cur) => cur.toLowerCase() !== P.email.toLowerCase(),
     );
     fillSrText(
-      ['[data-test="personal-info-email-confirm-input"] input', 'spl-input#confirm-email-input input', 'input#confirm-email-input'],
+      ['[data-test="personal-info-email-confirm-input"]', 'spl-input#confirm-email-input'],
+      'input',
+      'input#confirm-email-input',
       P.email,
       (cur) => cur.toLowerCase() !== P.email.toLowerCase(),
     );
 
     // Ensure Phone Country Code stays +1 (United States) if Easy Apply resume parse cleared it!
-    const srCountryBtn = document.querySelector('spl-phone-field button.c-spl-select-field, spl-phone-field button[aria-label="Country code"]');
-    const srPhoneWrapText = (document.querySelector('spl-phone-field')?.innerText || '').trim();
+    const srPhoneHost = typeof qsDeep === 'function' ? qsDeep('spl-phone-field') : document.querySelector('spl-phone-field');
+    const srCountryBtn = findSrControl(['spl-phone-field'], 'button.c-spl-select-field, button[aria-label="Country code"]');
+    const srPhoneWrapText = [
+      srPhoneHost?.innerText || '',
+      srPhoneHost?.shadowRoot?.textContent || '',
+      srCountryBtn?.innerText || '',
+      srCountryBtn?.textContent || '',
+    ]
+      .join(' ')
+      .trim();
     if (srCountryBtn && !srCountryBtn.disabled && isVisible(srCountryBtn) && !/\+\s*1\b/.test(srPhoneWrapText)) {
       if (await selectListboxButtonOption(srCountryBtn, ['United States · + 1', 'United States +1', 'United States'])) {
         filled += 1;
@@ -2371,15 +2549,18 @@
     }
 
     fillSrText(
-      ['spl-phone-field input[type="tel"]', 'input[aria-label="Phone number"]'],
+      ['spl-phone-field'],
+      'input[type="tel"], input[aria-label="Phone number"]',
+      'input[aria-label="Phone number"]',
       P.phoneLocal,
       (cur) => cur.startsWith('+1') || cur.replace(/\D/g, '').length > 10,
     );
 
     // City autocomplete (`spl-autocomplete[data-test="location-autocomplete"]`) -> "Raleigh, NC, US"
-    const cityCb =
-      document.querySelector('[data-test="personal-information"] spl-autocomplete[data-test="location-autocomplete"] input[role="combobox"]') ||
-      document.querySelector('spl-autocomplete[data-test="location-autocomplete"] input[role="combobox"]');
+    const cityCb = findSrControl(
+      ['[data-test="personal-information"] spl-autocomplete[data-test="location-autocomplete"]', 'spl-autocomplete[data-test="location-autocomplete"]'],
+      'input[role="combobox"]',
+    );
     if (cityCb && !cityCb.disabled && isComboboxVisible(cityCb) && !hasComboboxValue(cityCb)) {
       if (
         await selectComboboxOption(
@@ -2393,13 +2574,15 @@
     }
 
     // Your Profiles (LinkedIn + Website only)
-    fillSrText(['[data-test="web-profiles-linkedin"] input', 'spl-input#linkedin-input input', 'input#linkedin-input'], P.linkedin);
-    fillSrText(['[data-test="web-profiles-website"] input', 'spl-input#website-input input', 'input#website-input'], P.portfolio);
+    fillSrText(['[data-test="web-profiles-linkedin"]', 'spl-input#linkedin-input'], 'input', 'input#linkedin-input', P.linkedin);
+    fillSrText(['[data-test="web-profiles-website"]', 'spl-input#website-input'], 'input', 'input#website-input', P.portfolio);
 
     // Message to the Hiring Team -> Lauren's tailored Cover Letter body paragraphs!
     if (cachedClText) {
       fillSrText(
-        ['[data-test="hiring-manager-message-text"] textarea', 'spl-textarea#hiring-manager-message-input textarea', 'textarea#hiring-manager-message-input'],
+        ['[data-test="hiring-manager-message-text"]', 'spl-textarea#hiring-manager-message-input'],
+        'textarea',
+        'textarea#hiring-manager-message-input',
         cachedClText,
       );
     }
@@ -2826,7 +3009,7 @@
         ? [optsCfg.search]
         : [];
 
-    const isSplLocation = Boolean(cb.closest('spl-autocomplete[data-test="location-autocomplete"]'));
+    const isSplLocation = Boolean(closestDeep(cb, 'spl-autocomplete[data-test="location-autocomplete"]'));
     // Location comboboxes:
     // - SmartRecruiters returns "Raleigh, NC, US" when searching "Raleigh"
     // - Greenhouse Geocode API returns 0 options for "Raleigh, NC", but returns "Raleigh, North Carolina, United States" for "Raleigh, North Carolina"
@@ -2864,10 +3047,10 @@
         chosen.scrollIntoView({ behavior: 'instant', block: 'nearest' });
       } catch {}
       try {
-        chosen.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+        chosen.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, cancelable: true }));
       } catch {}
-      chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+      chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
       chosen.click();
       await sleep(170);
 
@@ -2948,7 +3131,7 @@
     for (const act of actions || []) {
       if (!act?.id || !act?.action) continue;
       const val = String(act.value || '').trim();
-      const nodes = Array.from(document.querySelectorAll(`[data-toby-id="${CSS.escape(act.id)}"]`));
+      const nodes = qsaDeep(`[data-toby-id="${CSS.escape(act.id)}"]`);
       if (!nodes.length) continue;
       const el = nodes[0];
 
@@ -2956,7 +3139,7 @@
         if (act.action === 'type' && val) {
           const isWdPrompt =
             el.getAttribute('data-automation-id') === 'searchBox' ||
-            Boolean(el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]'));
+            Boolean(closestDeep(el, '[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]'));
           if (isWdPrompt) {
             const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
             if (await selectWorkdayPromptOption(el, cands)) count += 1;
@@ -2974,8 +3157,12 @@
               count += 1;
             }
           } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-            setVal(el, val);
-            el.dispatchEvent(new Event('blur', { bubbles: true }));
+            if (closestDeep(el, 'spl-input, spl-textarea')) {
+              setSrVal(el, val);
+            } else {
+              setVal(el, val);
+              el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+            }
             highlightField(el, '#10b981');
             count += 1;
           }
@@ -3047,7 +3234,7 @@
   function fillMotivationTextareasFromCoverLetter() {
     if (!cachedClText) return 0;
     const candidates = [];
-    document.querySelectorAll('textarea').forEach((ta) => {
+    qsaDeep('textarea').forEach((ta) => {
       if (ta.disabled || ta.readOnly || !isVisible(ta) || (ta.value || '').trim().length > 0) return;
       const lbl = getRichLabel(ta);
       const hint = getFieldHint(ta);
@@ -3070,8 +3257,12 @@
     let usedCoverLetter = false;
     for (const item of candidates) {
       if (usedCoverLetter && !item.isReq) continue;
-      setVal(item.ta, cachedClText);
-      item.ta.dispatchEvent(new Event('blur', { bubbles: true }));
+      if (closestDeep(item.ta, 'spl-textarea')) {
+        setSrVal(item.ta, cachedClText);
+      } else {
+        setVal(item.ta, cachedClText);
+        item.ta.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+      }
       highlightField(item.ta, '#10b981');
       count += 1;
       usedCoverLetter = true;
@@ -3089,9 +3280,9 @@
     if (includeEssays) {
       count += fillMotivationTextareasFromCoverLetter();
     }
-    document
-      .querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password])')
-      .forEach((el) => {
+    qsaDeep(
+      'input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password])',
+    ).forEach((el) => {
         if (el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) return;
         if ((el.getAttribute('role') || '').toLowerCase() === 'combobox' || (el.id || '').includes('iti-')) return;
         const h = getRichLabel(el).toLowerCase();
@@ -3119,8 +3310,12 @@
         else if (/start\s*date|available\s+to\s+start|earliest\s+start/.test(h)) val = el.type === 'date' ? P.startDateIso : P.startDate;
         else if (includeSalary && /salary|compensation|desired\s+pay/.test(h)) val = el.type === 'number' ? P.salaryNum : P.salaryRange;
         if (val) {
-          setVal(el, val);
-          el.dispatchEvent(new Event('blur', { bubbles: true }));
+          if (closestDeep(el, 'spl-input')) {
+            setSrVal(el, val);
+          } else {
+            setVal(el, val);
+            el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+          }
           highlightField(el, '#10b981');
           count += 1;
         }
@@ -3179,7 +3374,7 @@
     };
 
     // Native <select> screening + EEO dropdowns
-    document.querySelectorAll('select').forEach((sel) => {
+    qsaDeep('select').forEach((sel) => {
       if (sel.disabled || !isVisible(sel)) return;
       const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
       const lbl = `${getRichLabel(sel)} ${getFieldHint(sel)}`.toLowerCase();
@@ -3227,18 +3422,21 @@
       }
     }
 
-    // Native <input type="radio"> screening & EEO groups ($0 local pass for Lever/Ashby/Workday!)
+    // Native <input type="radio"> screening & EEO groups ($0 local pass for Lever/Ashby/Workday/SmartRecruiters!)
     const seenRadNames = new Set();
-    for (const rad of document.querySelectorAll('input[type=radio]')) {
+    for (const rad of qsaDeep('input[type=radio]')) {
       if (rad.disabled || !rad.name || seenRadNames.has(rad.name)) continue;
       seenRadNames.add(rad.name);
-      const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(rad.name)}"]`));
+      const group = qsaDeep(`input[type=radio][name="${CSS.escape(rad.name)}"]`);
       if (group.some((r) => r.checked)) continue;
-      if (!group.some((r) => isVisible(r) || isVisible(r.closest('label')))) continue;
-      const wrap = rad.closest('fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="_fieldEntry_"], [class*="question"]');
+      if (!group.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) continue;
+      const wrap = closestDeep(
+        rad,
+        'spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="_fieldEntry_"], [class*="question"]',
+      );
       const lblEl = wrap
-        ? Array.from(wrap.querySelectorAll('legend, label, h3, h4, [class*="_label_"]')).find(
-            (n) => !n.querySelector('input[type=radio]') && (n.innerText || '').trim().length > 0,
+        ? Array.from(wrap.querySelectorAll('legend, label, h3, h4, spl-typography-label, [class*="_label_"]')).find(
+            (n) => !qsDeep('input[type=radio]', n) && (n.innerText || '').trim().length > 0,
           )
         : null;
       const lbl = `${lblEl?.innerText || getRichLabel(rad)} ${getFieldHint(rad)}`.toLowerCase();
@@ -3247,8 +3445,9 @@
       const optWraps = group.map((r) => ({
         rad: r,
         innerText: (
-          r.closest('label')?.innerText ||
-          (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText) ||
+          closestDeep(r, 'label')?.innerText ||
+          (r.id && (r.getRootNode?.()?.querySelector?.(`label[for="${CSS.escape(r.id)}"]`)?.innerText || document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText)) ||
+          closestDeep(r, 'spl-radio')?.innerText ||
           r.value ||
           ''
         ).trim(),
@@ -3256,14 +3455,14 @@
       const matchedOpt = _matchOptionElement(optWraps, cands);
       if (matchedOpt?.rad) {
         matchedOpt.rad.click();
-        highlightField(matchedOpt.rad.closest('label') || matchedOpt.rad, '#10b981');
+        highlightField(closestDeep(matchedOpt.rad, 'label, spl-radio') || matchedOpt.rad, '#10b981');
         count += 1;
         await sleep(80);
       }
     }
 
     // React-Select / ARIA comboboxes & SmartRecruiters `spl-select` buttons
-    const cbs = Array.from(document.querySelectorAll('input[role="combobox"]')).filter(
+    const cbs = qsaDeep('input[role="combobox"]').filter(
       (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb) && !(cb.id || '').includes('iti-') && !cb.classList.contains('c-spl-dropdown-search__input'),
     );
     for (const cb of cbs) {
@@ -3272,8 +3471,8 @@
         count += 1;
       }
     }
-    const lbBtns = Array.from(document.querySelectorAll('button.c-spl-select-field, button[aria-haspopup="listbox"]')).filter((btn) => {
-      if (btn.disabled || !isVisible(btn) || btn.closest('#toby-ext-banner')) return false;
+    const lbBtns = qsaDeep('button.c-spl-select-field, button[aria-haspopup="listbox"]').filter((btn) => {
+      if (btn.disabled || !isVisible(btn) || closestDeep(btn, '#toby-ext-banner')) return false;
       const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
       return !txt || /^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one)?$|^--+$|^please\s+select/i.test(txt);
     });
@@ -3293,7 +3492,7 @@
     const missing = [];
     for (const f of fields) {
       if (!f.required) continue;
-      const el = document.querySelector(`[data-toby-id="${CSS.escape(f.id)}"]`);
+      const el = qsDeep(`[data-toby-id="${CSS.escape(f.id)}"]`);
       if (el) {
         highlightField(el, '#f59e0b');
         missing.push({ el, label: f.label });
@@ -3382,8 +3581,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.1 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.2 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -3403,7 +3602,7 @@
               }
               <button id="toby-ai-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#fef08a;color:#713f12;font-weight:800;font-size:11.5px;cursor:pointer;">🧠 ${wdStep ? 'Fill This Step' : 'AI Fill Screen'}</button>
               ${
-                document.querySelector('input[type="file"], [data-automation-id="file-upload-drop-zone"]')
+                qsDeep('input[type="file"], [data-automation-id="file-upload-drop-zone"], spl-dropzone')
                   ? `<button id="toby-upload-pdf-btn" style="border:none;border-radius:8px;padding:5px 10px;background:#38bdf8;color:#0f172a;font-weight:800;font-size:11.5px;cursor:pointer;">📄 Upload Resume</button>`
                   : ''
               }
@@ -3469,7 +3668,7 @@
         if (resp.resume_b64) cachedResumeFile = base64ToPdfFile(resp.resume_b64, resp.resume_name || 'Nitin_Vedanand_Resume.pdf');
         if (resp.cover_letter_b64) cachedClFile = base64ToPdfFile(resp.cover_letter_b64, resp.cover_letter_name || 'Nitin_Vedanand_CoverLetter.pdf');
         if (resp.cover_letter_text) cachedClText = String(resp.cover_letter_text).trim();
-        document.querySelectorAll('input[type="file"]').forEach((fi) => delete fi.dataset.tobyPdfAttached);
+        qsaDeep('input[type="file"]').forEach((fi) => delete fi.dataset.tobyPdfAttached);
         const { attachedRes, attachedCl } = await attachCachedPdfsToVisibleFileInputs(true);
         if (attachedRes) await sleep(800);
         showBanner(`✅ Added Row ${resp.job.row} (ATS ${resp.job.ats_match_pct}%)! Filling form with tailored PDFs...`, currentJob, false);
@@ -3558,7 +3757,7 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.1 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.2 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
           <div>${headline}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>
@@ -4196,10 +4395,16 @@
       if (!hasBodyText) return false;
     }
     // Strict guard: never trigger if an active application form is still visible!
-    const activeFormNodes = Array.from(
-      document.querySelectorAll(
-        'input[type="file"], input#first_name, input#_systemfield_name, input[name="resume"], input[data-automation-id="legalNameSection_firstName"], [data-test="personal-information"]',
-      ),
+    const activeFormNodes = (
+      typeof qsaDeep === 'function'
+        ? qsaDeep(
+            'input[type="file"], input#first_name, input#_systemfield_name, input[name="resume"], input[data-automation-id="legalNameSection_firstName"], [data-test="personal-information"]',
+          )
+        : Array.from(
+            document.querySelectorAll(
+              'input[type="file"], input#first_name, input#_systemfield_name, input[name="resume"], input[data-automation-id="legalNameSection_firstName"], [data-test="personal-information"]',
+            ),
+          )
     ).filter((n) => isVisible(n));
     if (activeFormNodes.length > 0) return false;
     if (collectUnfilledFields().length >= 3) return false;

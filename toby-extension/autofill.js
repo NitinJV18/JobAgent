@@ -561,7 +561,7 @@
                 await sleep(250);
                 if (
                   qsDeep(
-                    '.attachment-item, .file-upload__file, .apply-flow-profile-import__file, [class*="uploaded-file"], [data-qa*="attachment"]',
+                    '.attachment-upload-button--filled, .attachment-upload-button--saved, .attachment-upload-button__success, .attachment-item, .file-upload__file, .apply-flow-profile-import__file, [class*="uploaded-file"], [data-qa*="attachment"]',
                   )
                 ) {
                   await sleep(450);
@@ -825,6 +825,9 @@
     if (!cb) return;
     if (closestDeep(cb, 'spl-autocomplete')) {
       cb.click();
+    } else if (isOracleCloudSite() || cb.classList?.contains('cx-select-input')) {
+      // NEVER mousedown/mouseup outer `.cx-select-container` on Oracle Cloud — that toggles an already-open dropdown CLOSED!
+      if (!getComboboxListbox(cb)) cb.click();
     } else {
       const control = closestDeep(cb, '.select__control') || getComboboxContainer(cb);
       if (control) {
@@ -892,7 +895,7 @@
 
   function getComboboxContainer(cb) {
     return (
-      closestDeep(cb, 'spl-autocomplete, spl-select, cx-select, .cx-select-container, .cx-select, .search-select') ||
+      closestDeep(cb, 'spl-autocomplete, spl-select, .cx-select-container, .cx-select-single, cx-select, .search-select') ||
       closestDeep(
         cb,
         'spl-dropdown, .select__container, .select-shell, .select__control, .select, .input-row, [class*="select__container"], [class*="_combobox_"], [class*="_locationInput_"], [class*="_select_"], .ashby-application-form-field-entry',
@@ -906,9 +909,12 @@
     if (!cb) return false;
     if (closestDeep(cb, 'spl-autocomplete[data-test="location-autocomplete"]')) return false;
     if (closestDeep(cb, 'spl-autocomplete, spl-select')) return true;
-    if (isOracleCloudSite() && closestDeep(cb, 'cx-select, .cx-select-container, .cx-select, .search-select, .input-row')) {
-      const lbl = getRichLabel(cb).toLowerCase();
-      return !/\bcity\b|\bpostal\b|\bzip\b|\bschool\b|\buniversity\b/.test(lbl);
+    if ((typeof isOracleCloudSite === 'function' && isOracleCloudSite()) || cb.classList?.contains('cx-select-input')) {
+      if (cb.classList?.contains('cx-select-input--auto-suggest')) return false;
+      if (closestDeep(cb, '.cx-select-container, .cx-select-single, cx-select, .input-row')) {
+        const lbl = getRichLabel(cb).toLowerCase();
+        return !/\bcity\b|\bpostal\b|\bzip\b|\bschool\b|\buniversity\b/.test(lbl);
+      }
     }
     return false;
   }
@@ -924,13 +930,19 @@
     const container = getComboboxContainer(cb);
     if (!container) return false;
     const existingVal = qsDeep(
-      '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"], .cx-select-input__value, .cx-select-selected, .search-select__selected-value, .oj-select-chosen',
+      '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"], .cx-select-pill-section--selected .cx-select-pill-name, .cx-select-pill-name, .cx-select-input__value, .cx-select-selected, .search-select__selected-value, .oj-select-chosen',
       container,
     );
     if (existingVal && (existingVal.innerText || '').trim()) return true;
-    if (qsDeep('button[aria-label^="Remove "]', container)) return true;
+    if (qsDeep('button[aria-label^="Remove "], .cx-select-pill__remove-icon', container)) return true;
     // SmartRecruiters `spl-autocomplete` / `spl-select`, Oracle Cloud `cx-select` & Ashby comboboxes commit selection into `input.value`!
-    if (closestDeep(cb, 'spl-autocomplete, spl-select, cx-select, .cx-select-container, .search-select') || isSmartRecruitersSite() || isOracleCloudSite() || isAshbySite()) {
+    if (
+      closestDeep(cb, 'spl-autocomplete, spl-select, .cx-select-container, .cx-select-single, cx-select, .search-select') ||
+      cb.classList?.contains('cx-select-input') ||
+      isSmartRecruitersSite() ||
+      (typeof isOracleCloudSite === 'function' && isOracleCloudSite()) ||
+      isAshbySite()
+    ) {
       const v = (cb.value || (typeof container.value === 'string' ? container.value : '') || '').trim();
       const hasClearBtn = Boolean(
         qsDeep(
@@ -938,7 +950,10 @@
           container,
         ),
       );
-      if (v && !/^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose/i.test(v) && (hasClearBtn || cb.getAttribute('aria-expanded') !== 'true')) {
+      const isDropdownOpen =
+        cb.getAttribute('aria-expanded') === 'true' || Boolean(closestDeep(cb, '.cx-select-dropdown--open'));
+      const hasActiveSelectedItem = Boolean(qsDeep('.cx-select__list-item--selected', container));
+      if (v && !/^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose/i.test(v) && (hasClearBtn || hasActiveSelectedItem || !isDropdownOpen)) {
         return true;
       }
     }
@@ -949,7 +964,7 @@
     const container = getComboboxContainer(cb);
     if (!container) return null;
     const explicit = qsDeep(
-      'button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator, .cx-select-input__arrow, .cx-select-arrow, .search-select__arrow',
+      'button[aria-label="Toggle flyout"], button[aria-label*="Toggle" i], .select__dropdown-indicator, .cx-select__arrow, .cx-select-input__arrow, .search-select__arrow',
       container,
     );
     if (explicit) return explicit;
@@ -973,11 +988,16 @@
     }
     const container = getComboboxContainer(cb);
     const innerLb = container
-      ? qsDeep('[role="listbox"], .select__menu-list, .cx-select-dropdown, .search-select-dropdown, .oj-listbox-results', container)
+      ? qsDeep(
+          '[role="listbox"], .select__menu-list, .cx-select__listbox, .cx-select__list, .cx-select-single__list, .cx-select-single-default__list, .cx-select__options, .input-row__listbox, .cx-select-dropdown--open, .oj-listbox-results',
+          container,
+        )
       : null;
     if (innerLb && isVisible(innerLb)) return innerLb;
     if (isOracleCloudSite()) {
-      const portalLb = qsaDeep('.cx-select-dropdown, .search-select-dropdown, .oj-listbox-results, ul[role="listbox"]').find((el) => isVisible(el));
+      const portalLb = qsaDeep(
+        '.cx-select__listbox, .cx-select__list, .cx-select-single__list, .cx-select-single-default__list, .cx-select__options, .cx-select-dropdown--open, .input-row__listbox, .oj-listbox-results, [role="listbox"]',
+      ).find((el) => isVisible(el));
       if (portalLb) return portalLb;
     }
     return null;
@@ -1016,24 +1036,28 @@
   function readComboboxOptionsFor(cb) {
     const filterOpt = (o) => {
       if (!o || closestDeep(o, '.iti__country-list') || closestDeep(o, '#toby-ext-banner') || !isVisible(o)) return false;
+      if (o.classList?.contains('cx-select__list-item--loading') || o.classList?.contains('cx-select__list-item--no-results')) return false;
       const t = getOptionText(o).toLowerCase();
       return (
         Boolean(t) &&
-        !/^loading\.{0,3}$|^no\s+options|^no\s+results|^type\s+to\s+search|cannot\s+find\s+your\s+city|fill\s+in\s+manually/.test(t)
+        !/^loading\.{0,3}$|^no\s+options|^no\s+results|^no\s+match|^type\s+to\s+search|cannot\s+find\s+your\s+city|fill\s+in\s+manually/.test(t)
       );
     };
     const lb = getComboboxListbox(cb);
     if (lb) {
       const scoped = qsaDeep(
-        '[role="option"], .select__option, [class*="select__option"], .c-spl-dropdown-item, .cx-select-dropdown-option, .cx-select-option, .search-select__option, .oj-listbox-result, [data-qa*="selectOption"], [class*="_option_"]',
+        '[role="option"], .cx-select__list-item, .cx-select-single__item, .select__option, [class*="select__option"], .c-spl-dropdown-item, .oj-listbox-result, [data-qa*="selectOption"], [class*="_option_"]',
         lb,
       ).filter(filterOpt);
       if (scoped.length > 0) return scoped;
+      // Fallback for Oracle Cloud `ul.cx-select__list > li` or `[role="listbox"] > li / button` where `role="option"` isn't set on items!
+      const genericItems = qsaDeep('li, [role="menuitem"], .cx-select__list-item--content', lb).filter(filterOpt);
+      if (genericItems.length > 0) return genericItems;
       // Listbox is explicitly mounted for THIS combobox but empty (e.g. still loading or no match) — do NOT bleed another menu's options!
       return [];
     }
     return qsaDeep(
-      '.select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], .cx-select-dropdown-option, .cx-select-option, .search-select__option, .oj-listbox-result, [data-qa*="selectOption"], [role="option"], [class*="_listbox_"] [class*="_option_"], [class*="_dropdown_"] [class*="_option_"]',
+      '.cx-select__list-item, .cx-select-single__item, .select__option, [class*="select__option"], .c-spl-dropdown-item[role="option"], .oj-listbox-result, [data-qa*="selectOption"], [role="option"], [class*="_listbox_"] [class*="_option_"], [class*="_dropdown_"] [class*="_option_"]',
     ).filter((o) => {
       if (!filterOpt(o)) return false;
       if (cb?.id) {
@@ -1047,8 +1071,9 @@
   function hasComboboxNoOptionsMsg(cb) {
     const scope = getComboboxListbox(cb) || getComboboxContainer(cb);
     if (!scope) return false;
+    if (qsDeep('.cx-select__list-item--no-results', scope)) return true;
     const txt = (scope.innerText || '').trim().toLowerCase();
-    return /\bno\s+options\b|\bno\s+results\b/.test(txt);
+    return /\bno\s+options\b|\bno\s+results\b|\bno\s+match/.test(txt);
   }
 
   async function openComboboxMenu(cb) {
@@ -1061,6 +1086,13 @@
       cb.click();
       cb.focus();
       await sleep(110);
+      if (!getComboboxListbox(cb)) {
+        const arrow = getComboboxToggleBtn(cb);
+        if (arrow) {
+          arrow.click();
+          await sleep(110);
+        }
+      }
       if (!getComboboxListbox(cb)) {
         cb.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
         cb.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
@@ -1245,8 +1277,8 @@
     if (el.required || el.getAttribute('aria-required') === 'true') return true;
     const splHost = closestDeep(el, 'spl-input, spl-textarea, spl-autocomplete, spl-select, spl-phone-field, spl-checkbox');
     if (splHost && (splHost.hasAttribute('required') && splHost.getAttribute('required') !== 'false')) return true;
-    const orcRow = closestDeep(el, '.input-row, legal-disclaimer, .apply-flow-input');
-    if (orcRow && qsDeep('.input-row__label--required, .apply-flow-input-checkbox__label--required', orcRow)) return true;
+    const orcRow = closestDeep(el, '.input-row, .cx-select-container, legal-disclaimer, .apply-flow-input');
+    if (orcRow && qsDeep('.input-row__label--required, .cx-select__label--required, .apply-flow-input-checkbox__label--required', orcRow)) return true;
     return /\*/.test(labelTxt);
   }
 
@@ -1270,7 +1302,7 @@
     ).forEach((el) => {
       if (el.disabled || el.readOnly || !isVisible(el)) return;
       if ((el.id || '').includes('iti-')) return;
-      if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') return;
+      if ((el.getAttribute('role') || '').toLowerCase() === 'combobox' || el.classList?.contains('cx-select-input')) return;
       const promptContainer = closestDeep(el, '[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]');
       const isWorkdayPrompt = el.getAttribute('data-automation-id') === 'searchBox' || Boolean(promptContainer);
       if (isWorkdayPrompt) {
@@ -1316,8 +1348,8 @@
       });
     });
 
-    // 3. React-Select / ARIA / SmartRecruiters spl-autocomplete comboboxes
-    qsaDeep('input[role="combobox"]').forEach((cb) => {
+    // 3. React-Select / ARIA / SmartRecruiters spl-autocomplete / Oracle Cloud cx-select-input comboboxes
+    qsaDeep('input[role="combobox"], input.cx-select-input').forEach((cb) => {
       if (cb.disabled || !isComboboxVisible(cb) || (cb.id || '').includes('iti-')) return;
       if (cb.classList.contains('c-spl-dropdown-search__input')) return;
       if (hasComboboxValue(cb)) return;
@@ -1386,20 +1418,21 @@
       });
     });
 
-    // 5. Ashby / custom Yes-No & multi-choice pill button groups
+    // 5. Ashby / Oracle `cx-select-pills-container` / custom Yes-No & multi-choice pill button groups
     const isButtonChoiceSelected = (b) => {
       if (!b) return false;
       if (b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true') return true;
       if (b.getAttribute('data-selected') === 'true' || b.getAttribute('data-active') === 'true') return true;
+      if (b.classList?.contains('cx-select-pill-section--selected') || b.classList?.contains('apply-flow-input-radio__button--checked')) return true;
       const cls = typeof b.className === 'string' ? b.className : '';
       return /(?:^|[\s_-])(?:active|selected|checked)(?:$|[\s_-])/i.test(cls);
     };
 
     const seenBtnGrps = new Set();
-    qsaDeep('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], cx-select-pills, .cx-select-pills, [role="radiogroup"]').forEach((grp) => {
+    qsaDeep('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], .cx-select-pills-container, cx-select-pills, .cx-select-pills, [role="radiogroup"]').forEach((grp) => {
       if (seenBtnGrps.has(grp) || !isVisible(grp) || qsDeep('input[type=radio], [role="radio"], spl-radio', grp)) return;
       seenBtnGrps.add(grp);
-      const btns = qsaDeep('button', grp).filter((b) => isVisible(b));
+      const btns = qsaDeep('button, .cx-select-pill-section', grp).filter((b) => isVisible(b));
       if (btns.length < 2 || btns.length > 8) return;
       if (btns.some(isButtonChoiceSelected)) return;
       const id = `tf_${seq++}`;
@@ -1722,9 +1755,9 @@
       groups.push({ wrap, items, label, options, required, checkedItem });
     };
 
-    // Pass A: Explicit Web Component / ARIA radio groups (`<spl-radio-group>`, Oracle `cx-select-pills`, `[role="radiogroup"]`)
+    // Pass A: Explicit Web Component / ARIA radio groups (`<spl-radio-group>`, Oracle `.input-row--radiogroup` / `.cx-select-pills-container`, `[role="radiogroup"]`)
     // Works even when Stencil `<spl-radio>` / `<spl-radio-button>` inner `<input type="radio">` has empty `name=""` or unique per-radio names!
-    qsaDeep('spl-radio-group, cx-select-pills, .cx-select-pills, .apply-flow-input-radio, [role="radiogroup"]').forEach((grp) => {
+    qsaDeep('spl-radio-group, .input-row--radiogroup, .cx-select-pills-container, cx-select-pills, .cx-select-pills, .apply-flow-input-radio, [role="radiogroup"]').forEach((grp) => {
       const nativeRads = qsaDeep('input[type="radio"]', grp);
       if (nativeRads.length >= 2) {
         buildGroup(grp, nativeRads);
@@ -1762,7 +1795,11 @@
   async function clickRadioReliable(r) {
     if (!r || r.disabled) return false;
     const splHost = closestDeep(r, 'spl-radio, spl-radio-button, oc-radio');
-    const lbl = closestDeep(r, 'label, .c-spl-radio, .c-spl-radio-wrapper');
+    const orcRadioBtn =
+      typeof isOracleCloudSite === 'function' && isOracleCloudSite() && r.classList?.contains('input-row__hidden-control')
+        ? qsDeep('.apply-flow-input-radio__button', closestDeep(r, '.apply-flow-input-radio, label') || r.parentElement)
+        : null;
+    const lbl = orcRadioBtn || closestDeep(r, 'label, .c-spl-radio, .c-spl-radio-wrapper, .apply-flow-input-radio');
     const visual = splHost || lbl || r;
     try {
       visual.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -2514,7 +2551,7 @@
     // 3. Greenhouse & Modern React-Select EEO / U.S. Standard Demographic Comboboxes
     // Run Hispanic/Latino BEFORE Race so conditional `#race` mounts and gets filled in Pass 3b!
     const fillDemographicComboboxes = async (onlyRace = false) => {
-      const cbs = qsaDeep('input[role="combobox"]').filter(
+      const cbs = qsaDeep('input[role="combobox"], input.cx-select-input').filter(
         (cb) => !cb.disabled && isComboboxVisible(cb) && !(cb.id || '').includes('iti-'),
       );
       for (const cb of cbs) {
@@ -3397,7 +3434,7 @@
     };
 
     const fillOrcDropdownByLabel = async (labelRx, excludeRx, candidates, searchQueries = []) => {
-      const cbs = qsaDeep('input[role="combobox"]').filter((cb) => {
+      const cbs = qsaDeep('input[role="combobox"], input.cx-select-input').filter((cb) => {
         if (cb.disabled || !isComboboxVisible(cb) || hasComboboxValue(cb)) return false;
         const lbl = `${cb.id} ${cb.name} ${getRichLabel(cb)}`.toLowerCase();
         return labelRx.test(lbl) && (!excludeRx || !excludeRx.test(lbl));
@@ -3468,7 +3505,12 @@
       P.address2,
     );
 
-    const pickedState = await fillOrcDropdownByLabel(/\bstate\b|province|region/, /united\s+states/, ['North Carolina', 'NC'], ['North Carolina']);
+    const pickedState = await fillOrcDropdownByLabel(
+      /\bstate\b|province|region/,
+      /united\s+states/,
+      ['North Carolina', 'NC'],
+      ['NC', 'North Carolina'],
+    );
     if (pickedState) await sleep(350);
 
     const pickedCity = await fillOrcDropdownByLabel(/\bcity\b|town/, null, ['Raleigh', 'Raleigh, NC'], ['Raleigh']);
@@ -3573,25 +3615,42 @@
     } catch {}
 
     const clickOptionCleanly = async (chosen) => {
+      const chosenTxt = getOptionText(chosen).trim().toLowerCase();
+      const lbBefore = getComboboxListbox(cb);
+      const innerClickable = chosen.querySelector?.('button, a');
+      const clickTarget = innerClickable || chosen;
       try {
-        chosen.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+        clickTarget.scrollIntoView({ behavior: 'instant', block: 'nearest' });
       } catch {}
       try {
-        chosen.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, cancelable: true }));
+        clickTarget.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, cancelable: true }));
       } catch {}
-      chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
-      chosen.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
-      chosen.click();
-      await sleep(170);
+      clickTarget.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+      clickTarget.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
+      clickTarget.click();
+      await sleep(200);
 
-      // Verify React-Select actually committed the selection! If not (e.g. focused async option), press Enter to commit.
-      if (!hasComboboxValue(cb) && chosen.classList?.contains('select__option--is-focused')) {
-        cb.focus();
-        cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+      const checkSelected = () => {
+        if (hasComboboxValue(cb)) return true;
+        const curV = (cb.value || '').trim().toLowerCase();
+        if (curV && chosenTxt && (curV === chosenTxt || curV.includes(chosenTxt) || chosenTxt.includes(curV))) return true;
+        if (lbBefore && !getComboboxListbox(cb) && curV) return true;
+        return false;
+      };
+
+      // Verify selection committed! If not (e.g. focused React-Select or Oracle cx-select item), retry outer item or press Enter.
+      if (!checkSelected() && innerClickable && innerClickable !== chosen) {
+        chosen.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+        chosen.click();
         await sleep(160);
       }
+      if (!checkSelected() && (chosen.classList?.contains('select__option--is-focused') || chosen.classList?.contains('cx-select__list-item--active') || isOracleCloudSite())) {
+        cb.focus();
+        cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true, cancelable: true }));
+        await sleep(170);
+      }
 
-      const selectedOk = hasComboboxValue(cb);
+      const selectedOk = checkSelected();
       if (selectedOk) {
         highlightField(cb, '#10b981');
       }
@@ -3604,10 +3663,10 @@
     if (tryOpenFirst) {
       await openComboboxMenu(cb);
       let opts = [];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < (isOracleCloudSite() ? 6 : 4); i++) {
         opts = readComboboxOptionsFor(cb);
         if (opts.length > 0) break;
-        await sleep(95);
+        await sleep(110);
       }
       if (opts.length > 0) {
         const chosen = _matchOptionElement(opts, candidates);
@@ -3615,8 +3674,8 @@
       }
     }
 
-    // Pass 2: Type search queries via `typeIntoCombobox` (handles async geocode Location, remote Greenhouse Schools, 244-option Country, etc.)
-    const queries = Array.from(
+    // Pass 2: Type search queries via `typeIntoCombobox` (handles async geocode Location, remote Greenhouse Schools, 244-option Country, Oracle auto-suggest)
+    const rawQueries = Array.from(
       new Set(
         [
           ...searchListRaw,
@@ -3626,6 +3685,8 @@
           .filter(Boolean),
       ),
     );
+    // Avoid infinite/repetitive typing loops on static dropdowns (cap Pass 2 to 3 concise queries if Pass 1 already tried opening!)
+    const queries = tryOpenFirst && isOracleCloudSite() ? rawQueries.slice(0, 3) : rawQueries;
 
     for (const q of queries) {
       if (!isLocationCb && !getComboboxListbox(cb)) await openComboboxMenu(cb);
@@ -3673,11 +3734,11 @@
           if (isWdPrompt) {
             const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
             if (await selectWorkdayPromptOption(el, cands)) count += 1;
-          } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
-            // NEVER plain-type + blur on a React-Select combobox (e.g. Greenhouse Location (City)*)! Always select from its dropdown!
+          } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox' || el.classList?.contains('cx-select-input')) {
+            // NEVER plain-type + blur on a React-Select / Oracle cx-select combobox! Always select from its dropdown!
             const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
             const splStatic = isSplStaticCombobox(el);
-            const isAsyncCb = !splStatic && (/candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el));
+            const isAsyncCb = !splStatic && (/candidate-location|school--/i.test(el.id || '') || el.classList?.contains('cx-select-input--auto-suggest') || !getComboboxToggleBtn(el));
             if (
               await selectComboboxOption(el, cands, {
                 search: act.search ? [act.search] : [],
@@ -3714,9 +3775,9 @@
             Boolean(el.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]'))
           ) {
             if (await selectWorkdayPromptOption(el, cands)) count += 1;
-          } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
+          } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox' || el.classList?.contains('cx-select-input')) {
             const splStatic = isSplStaticCombobox(el);
-            const isAsyncCb = !splStatic && (/candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el));
+            const isAsyncCb = !splStatic && (/candidate-location|school--/i.test(el.id || '') || el.classList?.contains('cx-select-input--auto-suggest') || !getComboboxToggleBtn(el));
             const ok = await selectComboboxOption(el, cands, {
               search: act.search ? [act.search] : [],
               isAsync: isAsyncCb,
@@ -3810,7 +3871,7 @@
       'input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]):not([type=checkbox]):not([type=radio]):not([type=password])',
     ).forEach((el) => {
         if (el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) return;
-        if ((el.getAttribute('role') || '').toLowerCase() === 'combobox' || (el.id || '').includes('iti-')) return;
+        if ((el.getAttribute('role') || '').toLowerCase() === 'combobox' || el.classList?.contains('cx-select-input') || (el.id || '').includes('iti-')) return;
         const h = getRichLabel(el).toLowerCase();
         let val = null;
         if (/first name|\bfname\b|given name/.test(h)) val = P.first;
@@ -3973,8 +4034,8 @@
       }
     }
 
-    // React-Select / ARIA comboboxes & SmartRecruiters `spl-select` buttons
-    const cbs = qsaDeep('input[role="combobox"]').filter(
+    // React-Select / ARIA / Oracle cx-select comboboxes & SmartRecruiters `spl-select` buttons
+    const cbs = qsaDeep('input[role="combobox"], input.cx-select-input').filter(
       (cb) => !cb.disabled && isComboboxVisible(cb) && !hasComboboxValue(cb) && !(cb.id || '').includes('iti-') && !cb.classList.contains('c-spl-dropdown-search__input'),
     );
     for (const cb of cbs) {
@@ -4093,8 +4154,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.0 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.0 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.1 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -4269,7 +4330,7 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.0 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.1 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
           <div>${headline}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>

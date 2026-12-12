@@ -137,21 +137,59 @@ function sameExtendedAtsJob(urlA, urlB) {
   return Boolean(kA && kB && kA === kB);
 }
 
-function sameSmartRecruitersCompany(urlA, urlB) {
+function extractSmartRecruitersInfo(rawUrl) {
   try {
-    const a = new URL(urlA);
-    const b = new URL(urlB);
-    if (!/smartrecruiters\.com$/i.test(a.hostname) || !/smartrecruiters\.com$/i.test(b.hostname)) return false;
-    const getCo = (u) => {
-      const m = u.pathname.match(/\/oneclick-ui\/company\/([^/]+)/i) || u.pathname.match(/^\/([^/]+)\//i);
-      return (m ? m[1] : '').toLowerCase();
+    const u = new URL(rawUrl);
+    if (!/smartrecruiters\.com$/i.test(u.hostname)) return null;
+    const oc = u.pathname.match(/\/oneclick-ui\/company\/([^/]+)(?:\/publication\/([0-9a-f-]{12,}))?/i);
+    if (oc) {
+      return {
+        company: oc[1].toLowerCase(),
+        pubUuid: (oc[2] || '').toLowerCase(),
+        postingId: '',
+        isOneClick: true,
+      };
+    }
+    const lst = u.pathname.match(/^\/([^/]+)\/(\d{8,20})\b/i);
+    if (lst) {
+      return {
+        company: lst[1].toLowerCase(),
+        pubUuid: '',
+        postingId: lst[2],
+        isOneClick: false,
+      };
+    }
+    const coOnly = u.pathname.match(/^\/([^/]+)\//i);
+    return {
+      company: (coOnly ? coOnly[1] : '').toLowerCase(),
+      pubUuid: '',
+      postingId: '',
+      isOneClick: false,
     };
-    const ca = getCo(a);
-    const cb = getCo(b);
-    return Boolean(ca && cb && ca === cb);
   } catch {
-    return false;
+    return null;
   }
+}
+
+function sameSmartRecruitersJob(urlA, urlB, titleA = '', titleB = '') {
+  const a = extractSmartRecruitersInfo(urlA);
+  const b = extractSmartRecruitersInfo(urlB);
+  if (!a || !b || !a.company || a.company !== b.company) return false;
+  // Exact posting ID check when both are listing URLs (prevents Experian Role A colliding with Experian Role B!)
+  if (a.postingId && b.postingId) return a.postingId === b.postingId;
+  // Exact publication UUID check when both are OneClick UI URLs
+  if (a.pubUuid && b.pubUuid) return a.pubUuid === b.pubUuid;
+  // Listing <-> OneClick cross-match: verify title token overlap when both titles are known
+  const tA = String(titleA || '').toLowerCase();
+  const tB = String(titleB || '').toLowerCase();
+  const toksB = (tB.match(/[a-z0-9]{3,}/g) || []).filter(
+    (w) => !['easy', 'apply', 'smartrecruiters', 'the', 'and', 'for', 'with', 'hybrid', 'remote'].includes(w),
+  );
+  if (tA && toksB.length >= 2) {
+    const overlap = toksB.filter((w) => tA.includes(w)).length;
+    return overlap >= Math.min(2, toksB.length);
+  }
+  return true;
 }
 
 function extractWorkdayReqId(pathname) {
@@ -322,11 +360,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // (even with a non-obvious Workday/Greenhouse tenant slug!), honor the pinned LinkedIn job for 2 minutes
       // as long as there is no explicit Workday Req-ID mismatch!
       const isExternalAtsTab = !/linkedin\.com/i.test(pageUrl);
+      const sameTabSrHandoff = Boolean(
+        pinnedLi &&
+          sender?.tab?.id &&
+          pinnedLi.sourceTabId &&
+          sender.tab.id === pinnedLi.sourceTabId &&
+          /smartrecruiters\.com/i.test(pageUrl) &&
+          /smartrecruiters\.com/i.test(pinnedLi.url || ''),
+      );
       const pinnedHandoffMatch = Boolean(
         isExternalAtsTab &&
           pinnedLi &&
           Date.now() - (pinnedLi.pinnedAt || 0) < 120 * 1000 &&
-          ((sender?.tab?.openerTabId && pinnedLi.sourceTabId && sender.tab.openerTabId === pinnedLi.sourceTabId) ||
+          (sameTabSrHandoff ||
+            (sender?.tab?.openerTabId && pinnedLi.sourceTabId && sender.tab.openerTabId === pinnedLi.sourceTabId) ||
             companyMatchesPage(pinnedLi.company, pageUrl, pageTitle)),
       );
       let pinnedReqConflict = false;
@@ -348,7 +395,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sameAshbyOrLeverJob(frameUrl, job.url) ||
           sameExtendedAtsJob(pageUrl, job.url) ||
           sameExtendedAtsJob(frameUrl, job.url) ||
-          sameSmartRecruitersCompany(pageUrl, job.url) ||
+          sameSmartRecruitersJob(pageUrl, job.url, pageTitle, job.title) ||
           sameWorkdayJobOrHost(pageUrl, job.url) ||
           redirectedFromJobBoard);
 

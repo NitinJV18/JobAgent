@@ -114,7 +114,7 @@ function scrapeActiveJobPage() {
     }
     if (!company) {
       const ogSite = document.querySelector('meta[property="og:site_name"]')?.getAttribute('content') || '';
-      if (ogSite && !/linkedin|handshake|greenhouse|workday|lever|ashby/i.test(ogSite)) {
+      if (ogSite && !/linkedin|handshake|greenhouse|workday|lever|ashby|smartrecruiters/i.test(ogSite)) {
         company = ogSite.trim();
       }
     }

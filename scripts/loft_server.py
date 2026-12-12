@@ -861,7 +861,7 @@ def _check_single_job_link(
 
     # 5. SmartRecruiters (official public postings API or OneClick page)
     if "smartrecruiters.com" in host:
-        sr_pub = re.match(r"^/([^/]+)/(\d{10,20}|[0-9a-f-]{20,})\b", path, re.I)
+        sr_pub = re.match(r"^/([^/]+)/(\d{8,20}|[0-9a-f-]{20,})\b", path, re.I)
         if sr_pub and sr_pub.group(1).lower() != "oneclick-ui":
             co, pid = sr_pub.group(1), sr_pub.group(2)
             code, body = _http_probe(
@@ -875,6 +875,15 @@ def _check_single_job_link(
                     return {"status": "closed", "reason": "SmartRecruiters posting archived", "checked_at": checked_at}
                 if '"id"' in body:
                     return {"status": "open", "reason": "Active on SmartRecruiters", "checked_at": checked_at}
+        elif re.match(r"^/oneclick-ui/company/([^/]+)/publication/([0-9a-f-]{12,})\b", path, re.I):
+            code, body = _http_probe(clean_url, accept="text/html")
+            if code in (404, 410):
+                return {"status": "closed", "reason": "SmartRecruiters OneClick posting closed (404)", "checked_at": checked_at}
+            if code == 200 and body:
+                if re.search(r"position\s+has\s+been\s+filled|no\s+longer\s+accepting|job\s+(?:not\s+found|is\s+closed)", body, re.I):
+                    return {"status": "closed", "reason": "SmartRecruiters OneClick posting closed", "checked_at": checked_at}
+                if "oc-app-root" in body.lower() or "smartrecruiters" in body.lower():
+                    return {"status": "open", "reason": "Active on SmartRecruiters OneClick", "checked_at": checked_at}
 
     # 5b. BambooHR (public JSON careers list API)
     if "bamboohr.com" in host:
@@ -2161,34 +2170,43 @@ class CozyLoftHandler(SimpleHTTPRequestHandler):
                         if ju and _ext_ats_key(ju) == t_ek:
                             matched = j
                             break
-            # SmartRecruiters OneClick UUID <-> listing URL cross-matcher (by company slug + title tokens)
+            # SmartRecruiters exact posting ID + OneClick UUID <-> listing URL cross-matcher (by company slug + title tokens)
             if not matched and target_url and "smartrecruiters.com" in target_url.lower():
                 t_parsed = urllib.parse.urlsplit(target_url)
-                sr_m = re.search(r"/oneclick-ui/company/([^/?#]+)", t_parsed.path or "", re.I) or re.match(
-                    r"^/([^/?#]+)/", t_parsed.path or "", re.I
-                )
-                sr_co = (sr_m.group(1) if sr_m else "").lower()
-                sr_co_clean = re.sub(r"[^a-z0-9]", "", sr_co)
-                sr_same = []
-                for j in candidates:
-                    ju = (j.get("url") or "").strip().lower()
-                    jc = re.sub(r"[^a-z0-9]", "", (j.get("company") or "").lower())
-                    if "smartrecruiters.com" in ju and (
-                        (sr_co and f"/{sr_co}/" in ju)
-                        or (sr_co and f"company/{sr_co}" in ju)
-                        or (sr_co_clean and jc and (sr_co_clean in jc or jc in sr_co_clean))
-                    ):
-                        sr_same.append(j)
-                if len(sr_same) == 1:
-                    matched = sr_same[0]
-                elif sr_same and target_title:
-                    best_ov = 0
-                    for j in sr_same:
-                        toks = [w for w in re.findall(r"[a-z0-9]+", (j.get("title") or "").lower()) if len(w) >= 3]
-                        ov = sum(1 for w in toks if w in target_title)
-                        if ov > best_ov:
-                            best_ov = ov
+                t_sr_pid = re.match(r"^/[^/]+/(\d{8,20})\b", t_parsed.path or "", re.I)
+                if t_sr_pid:
+                    pid = t_sr_pid.group(1)
+                    for j in candidates:
+                        ju = (j.get("url") or "").strip()
+                        if "smartrecruiters.com" in ju.lower() and f"/{pid}" in ju:
                             matched = j
+                            break
+                if not matched:
+                    sr_m = re.search(r"/oneclick-ui/company/([^/?#]+)", t_parsed.path or "", re.I) or re.match(
+                        r"^/([^/?#]+)/", t_parsed.path or "", re.I
+                    )
+                    sr_co = (sr_m.group(1) if sr_m else "").lower()
+                    sr_co_clean = re.sub(r"[^a-z0-9]", "", sr_co)
+                    sr_same = []
+                    for j in candidates:
+                        ju = (j.get("url") or "").strip().lower()
+                        jc = re.sub(r"[^a-z0-9]", "", (j.get("company") or "").lower())
+                        if "smartrecruiters.com" in ju and (
+                            (sr_co and f"/{sr_co}/" in ju)
+                            or (sr_co and f"company/{sr_co}" in ju)
+                            or (sr_co_clean and jc and (sr_co_clean in jc or jc in sr_co_clean))
+                        ):
+                            sr_same.append(j)
+                    if len(sr_same) == 1:
+                        matched = sr_same[0]
+                    elif sr_same and target_title:
+                        best_ov = 0
+                        for j in sr_same:
+                            toks = [w for w in re.findall(r"[a-z0-9]+", (j.get("title") or "").lower()) if len(w) >= 3]
+                            ov = sum(1 for w in toks if w in target_title)
+                            if ov > best_ov:
+                                best_ov = ov
+                                matched = j
             # Workday SPA / locale-stripped / Req-ID / cross-source (LinkedIn->Workday) matcher
             if not matched and target_url and "myworkday" in target_url.lower():
                 t_parsed = urllib.parse.urlsplit(target_url)

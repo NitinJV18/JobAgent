@@ -64,6 +64,10 @@
   let workdayWatcherStarted = false;
   let lastWorkdayStepKey = '';
   const filledWorkdaySteps = new Set();
+  let srWatcherStarted = false;
+  let srListingHandled = false;
+  let srStep1Filled = false;
+  let srStep2Filled = false;
 
   try {
     chrome.storage?.local?.get(['tobyWorkdayAutoStep'], (res) => {
@@ -520,14 +524,27 @@
       const easyInp = document.querySelector('spl-dropzone[data-test="apply-with-resume-container"] input[type="file"]');
       const mainResZone = document.querySelector('spl-dropzone[data-test="resume-upload"]');
       const mainResInp = mainResZone?.querySelector('input[type="file"]');
-      const hasMainUploaded = () => Boolean(mainResZone?.querySelector('ul.c-spl-file-list li, [data-test*="file-item"]'));
+      const hasMainUploaded = () =>
+        Boolean(
+          mainResZone?.querySelector('ul.c-spl-file-list li, .c-spl-file-list-item, [data-test*="file-item"]') ||
+            document.querySelector('spl-dropzone ul.c-spl-file-list li, .c-spl-file-list-item'),
+        );
 
       if (easyInp && (forceRetry || easyInp.dataset.tobyPdfAttached !== '1') && !hasMainUploaded()) {
         if (await attachFileToInput(easyInp, cachedResumeFile)) {
           easyInp.dataset.tobyPdfAttached = '1';
           attachedRes = true;
           highlightField(easyInp.closest('spl-dropzone') || easyInp, '#10b981');
-          await sleep(1400); // Let SmartRecruiters Easy Apply parse Resume into Experience/Education & copy file
+          // SmartRecruiters Easy Apply calls POST .../resume/parse (typically 2-5s), which copies the PDF into
+          // `resume-upload` AND overwrites Personal Info fields when done. Wait cleanly for parse completion
+          // so `fillSmartRecruitersStep1()` runs AFTER parse finishes and never gets clobbered!
+          for (let w = 0; w < 20; w++) {
+            await sleep(300);
+            if (hasMainUploaded()) {
+              await sleep(450);
+              break;
+            }
+          }
         }
       }
       if (mainResInp && (forceRetry || (!hasMainUploaded() && mainResInp.dataset.tobyPdfAttached !== '1'))) {
@@ -535,9 +552,21 @@
           mainResInp.dataset.tobyPdfAttached = '1';
           attachedRes = true;
           highlightField(mainResZone || mainResInp, '#10b981');
+          await sleep(450);
         }
       } else if (hasMainUploaded()) {
         attachedRes = true;
+      } else if (!easyInp && !mainResInp) {
+        // Fallback for custom SmartRecruiters portals whose dropzone lacks standard data-test attributes
+        const anySrFile = document.querySelector('spl-dropzone input[type="file"]') || rawInputs[0];
+        if (anySrFile && (forceRetry || anySrFile.dataset.tobyPdfAttached !== '1')) {
+          if (await attachFileToInput(anySrFile, cachedResumeFile)) {
+            anySrFile.dataset.tobyPdfAttached = '1';
+            attachedRes = true;
+            highlightField(anySrFile.closest('spl-dropzone') || anySrFile, '#10b981');
+            await sleep(600);
+          }
+        }
       }
       return { attachedRes, attachedCl: false };
     }
@@ -610,22 +639,30 @@
       const tracker = el._valueTracker;
       if (tracker) tracker.setValue(prevVal === val ? '' : prevVal);
     } catch {}
-    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    try {
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: String(val), inputType: 'insertText' }));
+    } catch {
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    }
     el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   }
 
   /**
-   * Reliable React-Select v5 / AsyncSelect typing helper:
+   * Reliable React-Select v5 / AsyncSelect / SmartRecruiters spl-autocomplete typing helper:
    * Uses Chrome's native `execCommand('insertText')` on the focused combobox input so Blink fires
-   * authentic `beforeinput` + `InputEvent` + React 18 `onChange` (required by Greenhouse's
-   * Geocode Location `#candidate-location` and remote Schools `#school--0` dropdowns!).
+   * authentic `beforeinput` + `InputEvent` + React 18 / Angular `onChange` (required by Greenhouse's
+   * Geocode Location `#candidate-location`, remote Schools `#school--0`, and SmartRecruiters City!).
    */
   async function typeIntoCombobox(cb, text) {
     if (!cb) return;
-    const control = cb.closest('.select__control') || getComboboxContainer(cb);
-    if (control) {
-      control.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      control.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    if (cb.closest('spl-autocomplete')) {
+      cb.click();
+    } else {
+      const control = cb.closest('.select__control') || getComboboxContainer(cb);
+      if (control) {
+        control.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        control.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      }
     }
     cb.focus();
     await sleep(50);
@@ -750,10 +787,34 @@
     return null;
   }
 
+  /**
+   * Extracts the visible display text of a dropdown option element across ALL ATS frameworks.
+   * CRITICAL for SmartRecruiters Stencil light-DOM components (`@sr/spl-core-components`):
+   * `<spl-select-option><spl-dropdown-item><div class="c-spl-dropdown-item" role="option"></div>`
+   * leaves `div[role="option"].innerText === ""` while the actual label sits in sibling `<slot>` /
+   * `.c-spl-autocomplete-option-content` / `<spl-truncate title="...">` on the parent host!
+   */
+  function getOptionText(o) {
+    if (!o) return '';
+    const direct = (o.innerText || o.text || '').replace(/\s+/g, ' ').trim();
+    if (direct) return direct;
+    const splHost = o.closest?.('spl-dropdown-item, spl-select-option');
+    if (splHost) {
+      const contentEl = splHost.querySelector('.c-spl-autocomplete-option-content, spl-truncate, [title]');
+      const attrTitle = contentEl?.getAttribute?.('title');
+      if (attrTitle && attrTitle.trim()) return attrTitle.replace(/\s+/g, ' ').trim();
+      const contentTxt = (contentEl?.innerText || contentEl?.textContent || '').replace(/\s+/g, ' ').trim();
+      if (contentTxt) return contentTxt;
+      const hostTxt = (splHost.innerText || splHost.textContent || '').replace(/\s+/g, ' ').trim();
+      if (hostTxt) return hostTxt;
+    }
+    return (o.getAttribute?.('title') || o.getAttribute?.('aria-label') || o.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
   function readComboboxOptionsFor(cb) {
     const filterOpt = (o) => {
       if (!o || o.closest('.iti__country-list') || o.closest('#toby-ext-banner') || !isVisible(o)) return false;
-      const t = (o.innerText || '').trim().toLowerCase();
+      const t = getOptionText(o).toLowerCase();
       return (
         Boolean(t) &&
         !/^loading\.{0,3}$|^no\s+options|^no\s+results|^type\s+to\s+search|cannot\s+find\s+your\s+city|fill\s+in\s+manually/.test(t)
@@ -887,15 +948,19 @@
     }
     const wl = el.closest('label');
     if (wl) parts.push((wl.innerText || '').trim());
-    // SmartRecruiters OneClick UI Web Components (`spl-*` / `oc-*`): read host `label`, `data-test`, `formcontrolname`, checkbox span
+    // SmartRecruiters OneClick UI Web Components (`spl-*` / `oc-*`): read host `label`, `data-test`, `formcontrolname`, checkbox/radio label
     const splHost = el.closest(
-      'spl-input, spl-textarea, spl-autocomplete, spl-select, spl-phone-field, spl-date-field, spl-checkbox, oc-input, oc-textarea, oc-datepicker, oc-checkbox',
+      'spl-input, spl-textarea, spl-autocomplete, spl-select, spl-phone-field, spl-date-field, spl-checkbox, spl-radio, oc-input, oc-textarea, oc-datepicker, oc-checkbox',
     );
     if (splHost) {
       const hostLbl = splHost.getAttribute('label');
       if (hostLbl) parts.push(hostLbl.trim());
-      const chkSpan = splHost.querySelector('span[data-test="checkbox-label"]');
+      const chkSpan = splHost.querySelector('span[data-test="checkbox-label"], label.c-spl-form-field-label, .c-spl-form-field-label-required-group');
       if (chkSpan && (chkSpan.innerText || '').trim()) parts.push((chkSpan.innerText || '').trim());
+      if ((splHost.tagName === 'SPL-CHECKBOX' || splHost.tagName === 'SPL-RADIO') && parts.length === 0) {
+        const rawHostTxt = (splHost.innerText || splHost.textContent || '').replace(/\s+/g, ' ').trim();
+        if (rawHostTxt) parts.push(rawHostTxt.slice(0, 180));
+      }
       const ocHost = splHost.closest('oc-input, oc-textarea, oc-datepicker, oc-checkbox') || splHost;
       ['data-test', 'formcontrolname'].forEach((attr) => {
         const v = ocHost.getAttribute(attr);
@@ -1078,8 +1143,8 @@
       const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(rad.name)}"]`));
       if (group.some((r) => r.checked)) return;
       if (!group.some((r) => isVisible(r) || isVisible(r.closest('label')))) return;
-      const wrap = rad.closest('fieldset,.field,.application-question,.ashby-application-form-field-entry,[class*="question"]');
-      const label = (wrap?.querySelector('legend,label,h3,h4')?.innerText || getRichLabel(rad)).trim().replace(/\s+/g, ' ').slice(0, 280);
+      const wrap = rad.closest('spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"]');
+      const label = (wrap?.querySelector('legend,label,h3,h4,spl-typography-label')?.innerText || getRichLabel(rad)).trim().replace(/\s+/g, ' ').slice(0, 280);
       const options = [];
       const id = `tf_${seq++}`;
       group.forEach((r) => {
@@ -1087,6 +1152,7 @@
         const optTxt = (
           r.closest('label')?.innerText ||
           (r.id && document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.innerText) ||
+          r.closest('spl-radio')?.innerText ||
           r.value ||
           ''
         ).trim();
@@ -1184,7 +1250,7 @@
         if (opts.length > 0) break;
         await sleep(65);
       }
-      const texts = opts.map((o) => (o.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 50);
+      const texts = opts.map((o) => getOptionText(o)).filter(Boolean).slice(0, 50);
       await closeComboboxMenu(cb);
       return texts;
     } catch {
@@ -1209,7 +1275,7 @@
           if (opts.length > 0) break;
         }
       }
-      const texts = opts.map((o) => (o.innerText || '').replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 45);
+      const texts = opts.map((o) => getOptionText(o)).filter(Boolean).slice(0, 45);
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
       btn.blur();
       await sleep(70);
@@ -1329,17 +1395,19 @@
 
   function _matchOptionElement(opts, candidates) {
     const list = Array.isArray(candidates) ? candidates : [candidates];
+    const readTxt = (o) =>
+      (typeof getOptionText === 'function' ? getOptionText(o) : String(o?.innerText || o?.text || '').trim()).toLowerCase();
     for (const rawTarget of list) {
       const targetLower = String(rawTarget || '').toLowerCase().trim();
       if (!targetLower) continue;
       const targetNoApos = _stripApos(targetLower);
-      const safeOpts = opts.filter((o) => _isSafeMatch(targetLower, o.innerText || o.text || ''));
+      const safeOpts = opts.filter((o) => _isSafeMatch(targetLower, readTxt(o)));
       if (!safeOpts.length) continue;
 
       const isUS = /\bunited states\b/.test(targetLower);
       if (isUS) {
         const usMatch = safeOpts.find((o) => {
-          const t = (o.innerText || o.text || '').trim().toLowerCase();
+          const t = readTxt(o);
           return /\bunited states\b/.test(t) && !t.includes('minor') && !t.includes('virgin') && !t.includes('outlying');
         });
         if (usMatch) return usMatch;
@@ -1347,12 +1415,12 @@
       // Special high-precision Veteran negative matcher (prefers "I am not a veteran" / "No, I am not a veteran..." over "not a protected veteran"!)
       if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
         const notVetExact = safeOpts.find((o) => {
-          const t = (o.innerText || o.text || '').trim().toLowerCase();
+          const t = readTxt(o);
           return /\b(?:no,?\s+i\s+am\s+not\s+a\s+veteran|i\s+am\s+not\s+a\s+veteran|not\s+a\s+veteran|non-?veteran)\b/.test(t) && !t.includes('protected');
         });
         if (notVetExact) return notVetExact;
         const vetNo = safeOpts.find((o) => {
-          const t = (o.innerText || o.text || '').trim().toLowerCase();
+          const t = readTxt(o);
           return (
             /\b(?:i\s+am\s+not\s+a\s+protected\s+veteran|not\s+a\s+protected\s+veteran|no,?\s+i\s+am\s+not)\b/.test(t) &&
             !t.includes('wish to answer') &&
@@ -1363,26 +1431,26 @@
         if (vetNo) return vetNo;
       }
       // 1. Exact match (with apostrophe-insensitive fallback so "Master's Degree" == "Masters Degree"!)
-      let m = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase() === targetLower);
+      let m = safeOpts.find((o) => readTxt(o) === targetLower);
       if (m) return m;
-      m = safeOpts.find((o) => _stripApos((o.innerText || o.text || '').trim().toLowerCase()) === targetNoApos);
+      m = safeOpts.find((o) => _stripApos(readTxt(o)) === targetNoApos);
       if (m) return m;
       // 2. Starts-with match
-      m = safeOpts.find((o) => _stripApos((o.innerText || o.text || '').trim().toLowerCase()).startsWith(targetNoApos));
+      m = safeOpts.find((o) => _stripApos(readTxt(o)).startsWith(targetNoApos));
       if (m) return m;
       // 3. Contains match (avoid matching "East Asian" when plain "Asian" is requested if "South Asian" exists!)
       if (targetNoApos === 'asian') {
-        const southAsian = safeOpts.find((o) => (o.innerText || o.text || '').trim().toLowerCase().includes('south asian'));
+        const southAsian = safeOpts.find((o) => readTxt(o).includes('south asian'));
         if (southAsian) return southAsian;
       }
-      m = safeOpts.find((o) => _stripApos((o.innerText || o.text || '').trim().toLowerCase()).includes(targetNoApos));
+      m = safeOpts.find((o) => _stripApos(readTxt(o)).includes(targetNoApos));
       if (m) return m;
       // 4. Token overlap for multi-word terms like "Business Administration" / "Raleigh, North Carolina"
       const expandedTarget = targetNoApos.replace(/\bnc\b/g, 'north carolina').replace(/\busa\b/g, 'united states');
       const tokens = expandedTarget.split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !['the', 'and', 'for', 'not'].includes(w));
       if (tokens.length >= 2) {
         m = safeOpts.find((o) => {
-          const t = _stripApos((o.innerText || o.text || '').trim().toLowerCase());
+          const t = _stripApos(readTxt(o));
           return tokens.every((w) => t.includes(w));
         });
         if (m) return m;
@@ -1415,7 +1483,7 @@
         ),
       ).filter((o) => {
         if (!isVisible(o) || o.closest('#toby-ext-banner')) return false;
-        const t = (o.innerText || '').trim().toLowerCase();
+        const t = getOptionText(o).toLowerCase();
         return t && !/^select(?:\.{3}|\s+one)?$|^no\s+items|^loading/.test(t);
       });
     };
@@ -2221,19 +2289,50 @@
   /**
    * Dedicated SmartRecruiters OneClick UI Step 1 Filler (`jobs.smartrecruiters.com/oneclick-ui/...`):
    * - Personal info: First Name, Last Name, Email, Confirm your email, City ("Raleigh, NC, US"), Phone ("984-382-9995")
+   * - Repairs any mangled/partial Easy-Apply resume-parsed values (e.g. Country code reset, "+1" in phone, missing Confirm Email)
    * - Your Profiles: LinkedIn, Website (skips Facebook & X)
    * - Message to the Hiring Team (`#hiring-manager-message-input`): fills with Lauren's tailored Cover Letter body!
    */
+  function setSrVal(el, val) {
+    if (!el) return;
+    el.focus();
+    el.dispatchEvent(new Event('focusin', { bubbles: true, composed: true }));
+    let inserted = false;
+    try {
+      el.select?.();
+      document.execCommand('delete', false);
+      inserted = document.execCommand('insertText', false, val) && el.value === val;
+    } catch {
+      inserted = false;
+    }
+    if (!inserted) {
+      setVal(el, val);
+    } else {
+      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    }
+    const splHost = el.closest?.('spl-input, spl-textarea');
+    if (splHost) {
+      try {
+        if (splHost.value !== val) splHost.value = val;
+        splHost.dispatchEvent(new CustomEvent('splInput', { bubbles: true, composed: true, detail: val }));
+        splHost.dispatchEvent(new CustomEvent('splChange', { bubbles: true, composed: true, detail: val }));
+      } catch {}
+    }
+    el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('focusout', { bubbles: true, composed: true }));
+  }
+
   async function fillSmartRecruitersStep1() {
     if (!isSmartRecruitersSite()) return 0;
     let filled = 0;
 
-    const fillSrText = (selectors, val) => {
+    const fillSrText = (selectors, val, shouldRepair = null) => {
       for (const sel of selectors) {
         const el = document.querySelector(sel);
-        if (!el || el.disabled || el.readOnly || !isVisible(el) || (el.value || '').trim()) continue;
-        setVal(el, val);
-        el.dispatchEvent(new Event('blur', { bubbles: true }));
+        if (!el || el.disabled || el.readOnly || !isVisible(el)) continue;
+        const cur = (el.value || '').trim();
+        if (cur && !(typeof shouldRepair === 'function' && shouldRepair(cur))) continue;
+        setSrVal(el, val);
         highlightField(el, '#10b981');
         filled += 1;
         return true;
@@ -2241,16 +2340,46 @@
       return false;
     };
 
-    fillSrText(['[data-test="personal-info-first-name-input"] input', 'input#first-name-input'], P.first);
-    fillSrText(['[data-test="personal-info-last-name-input"] input', 'input#last-name-input'], P.last);
-    fillSrText(['[data-test="personal-info-email-input"] input', 'input#email-input'], P.email);
-    fillSrText(['[data-test="personal-info-email-confirm-input"] input', 'input#confirm-email-input'], P.email);
-    fillSrText(['spl-phone-field input[type="tel"]', 'input[aria-label="Phone number"]'], P.phoneLocal);
+    fillSrText(
+      ['[data-test="personal-info-first-name-input"] input', 'spl-input#first-name-input input', 'input#first-name-input'],
+      P.first,
+      (cur) => cur.toLowerCase() !== P.first.toLowerCase() && cur.toLowerCase().includes(P.first.toLowerCase()),
+    );
+    fillSrText(
+      ['[data-test="personal-info-last-name-input"] input', 'spl-input#last-name-input input', 'input#last-name-input'],
+      P.last,
+      (cur) => cur.toLowerCase() !== P.last.toLowerCase() && cur.toLowerCase().includes(P.last.toLowerCase()),
+    );
+    fillSrText(
+      ['[data-test="personal-info-email-input"] input', 'spl-input#email-input input', 'input#email-input'],
+      P.email,
+      (cur) => cur.toLowerCase() !== P.email.toLowerCase(),
+    );
+    fillSrText(
+      ['[data-test="personal-info-email-confirm-input"] input', 'spl-input#confirm-email-input input', 'input#confirm-email-input'],
+      P.email,
+      (cur) => cur.toLowerCase() !== P.email.toLowerCase(),
+    );
+
+    // Ensure Phone Country Code stays +1 (United States) if Easy Apply resume parse cleared it!
+    const srCountryBtn = document.querySelector('spl-phone-field button.c-spl-select-field, spl-phone-field button[aria-label="Country code"]');
+    const srPhoneWrapText = (document.querySelector('spl-phone-field')?.innerText || '').trim();
+    if (srCountryBtn && !srCountryBtn.disabled && isVisible(srCountryBtn) && !/\+\s*1\b/.test(srPhoneWrapText)) {
+      if (await selectListboxButtonOption(srCountryBtn, ['United States · + 1', 'United States +1', 'United States'])) {
+        filled += 1;
+      }
+    }
+
+    fillSrText(
+      ['spl-phone-field input[type="tel"]', 'input[aria-label="Phone number"]'],
+      P.phoneLocal,
+      (cur) => cur.startsWith('+1') || cur.replace(/\D/g, '').length > 10,
+    );
 
     // City autocomplete (`spl-autocomplete[data-test="location-autocomplete"]`) -> "Raleigh, NC, US"
-    const cityCb = document.querySelector(
-      '[data-test="personal-information"] spl-autocomplete[data-test="location-autocomplete"] input[role="combobox"]',
-    );
+    const cityCb =
+      document.querySelector('[data-test="personal-information"] spl-autocomplete[data-test="location-autocomplete"] input[role="combobox"]') ||
+      document.querySelector('spl-autocomplete[data-test="location-autocomplete"] input[role="combobox"]');
     if (cityCb && !cityCb.disabled && isComboboxVisible(cityCb) && !hasComboboxValue(cityCb)) {
       if (
         await selectComboboxOption(
@@ -2264,12 +2393,15 @@
     }
 
     // Your Profiles (LinkedIn + Website only)
-    fillSrText(['[data-test="web-profiles-linkedin"] input', 'input#linkedin-input'], P.linkedin);
-    fillSrText(['[data-test="web-profiles-website"] input', 'input#website-input'], P.portfolio);
+    fillSrText(['[data-test="web-profiles-linkedin"] input', 'spl-input#linkedin-input input', 'input#linkedin-input'], P.linkedin);
+    fillSrText(['[data-test="web-profiles-website"] input', 'spl-input#website-input input', 'input#website-input'], P.portfolio);
 
     // Message to the Hiring Team -> Lauren's tailored Cover Letter body paragraphs!
     if (cachedClText) {
-      fillSrText(['[data-test="hiring-manager-message-text"] textarea', 'textarea#hiring-manager-message-input'], cachedClText);
+      fillSrText(
+        ['[data-test="hiring-manager-message-text"] textarea', 'spl-textarea#hiring-manager-message-input textarea', 'textarea#hiring-manager-message-input'],
+        cachedClText,
+      );
     }
 
     return filled;
@@ -3250,8 +3382,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.1 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -3317,12 +3449,13 @@
       runInFlight = true;
       try {
         showBanner('✨ Lauren is crafting a 100%-ATS Resume + human Cover Letter (~15s)...', currentJob, false);
+        const srLogoAlt = document.querySelector('img[data-test="topbar-logo"]')?.getAttribute('alt') || '';
         const scraped = {
           url: window.location.href,
           page_title: document.title || '',
-          company: '',
-          title: (document.querySelector('h1, h2')?.innerText || '').trim().slice(0, 150),
-          location: '',
+          company: srLogoAlt ? srLogoAlt.replace(/\s*logo\s*$/i, '').trim() : '',
+          title: (document.querySelector('p[data-test="topbar-job-title"], h1, h2')?.innerText || '').trim().slice(0, 150),
+          location: (document.querySelector('p[data-test="topbar-location"]')?.innerText || '').trim().slice(0, 120),
           jd_text: extractPageJobContext(5800),
         };
         const resp = await new Promise((resolve) => {
@@ -3425,7 +3558,7 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.1 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
           <div>${headline}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>
@@ -3641,10 +3774,17 @@
     }
   }
 
+  function isSmartRecruitersListingPage() {
+    if (!isSmartRecruitersSite()) return false;
+    if (/\/oneclick-ui\//i.test(window.location.pathname || '')) return false;
+    return Boolean(document.querySelector('#st-apply, a.js-oneclick, [data-sr-track="apply"]'));
+  }
+
   async function runTobyFill(force = false) {
+    const srListing = isSmartRecruitersListingPage();
     const hasFormInputs =
       document.querySelectorAll(
-        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[data-ui="firstname"], input[name="firstName"], input[id^="rcf"], input[role="combobox"], spl-input, spl-dropzone, .ashby-application-form-root, .apply-flow-page, form',
+        'input[type="file"], input[id="first_name"], input#_systemfield_name, input[name="resume"], input[data-ui="firstname"], input[name="firstName"], input[id^="rcf"], input[role="combobox"], spl-input, spl-dropzone, [data-test="personal-information"], .ashby-application-form-root, .apply-flow-page, form',
       ).length > 0;
     const hasOverviewApplyBtn =
       (isAshbySite() || isBambooHrSite() || isWorkableSite()) &&
@@ -3654,11 +3794,55 @@
             /^application$|^apply for this job$|^apply now$/i.test((el.innerText || '').trim()),
           ),
       );
-    if (!hasFormInputs && !hasOverviewApplyBtn && !force) return;
+    if (!hasFormInputs && !hasOverviewApplyBtn && !srListing && !force) return;
     if (runInFlight) return;
     runInFlight = true;
 
     try {
+      // SmartRecruiters Job Listing Page (`jobs.smartrecruiters.com/<Company>/<PostingId>-...`):
+      // Pin the matched Sheet job before clicking "I'm interested" (`#st-apply`) so OneClick UI always loads the exact PDF!
+      if (srListing && !hasFormInputs) {
+        showBanner('📋 Checking your Live Sheet for this SmartRecruiters role...', currentJob, false);
+        const loadedSr = await ensureJobAndPdfsLoaded(true);
+        const srJob = loadedSr.job || null;
+        const applyBtn = document.querySelector('#st-apply, a.js-oneclick[data-sr-track="apply"], a.js-oneclick');
+        if (srJob?.row) {
+          chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: srJob });
+          const enterKey = `toby_sr_auto_entered_${window.location.pathname}`;
+          let alreadyEntered = false;
+          try {
+            alreadyEntered = sessionStorage.getItem(enterKey) === '1';
+          } catch {}
+          if (applyBtn && (!alreadyEntered || force)) {
+            try {
+              sessionStorage.setItem(enterKey, '1');
+            } catch {}
+            showBanner(`🚀 Matched ${srJob.company} (Row ${srJob.row}) — opening Easy Apply form...`, srJob, false);
+            await sleep(250);
+            applyBtn.click();
+            return;
+          }
+          showBanner(
+            `✅ Matched ${srJob.company} (Row ${srJob.row}) — click "I'm interested" and Toby will auto-fill OneClick UI!`,
+            srJob,
+            true,
+            0,
+          );
+        } else {
+          showBanner(
+            '📋 SmartRecruiters job — click ✨ Tailor This Page here (full JD!) or click "I\'m interested" to autofill.',
+            null,
+            true,
+            0,
+          );
+        }
+        return;
+      }
+
+      if (isSmartRecruitersSite() && document.querySelector('[data-test="personal-information"], spl-input, spl-dropzone')) {
+        srStep1Filled = true;
+      }
+
       showBanner('📄 Fetching your tailored PDFs & inspecting form layout...', currentJob, false);
 
       // Click "Application" / "Apply for this job" tab on Ashby, BambooHR, or Workable if landing on Overview
@@ -3902,20 +4086,49 @@
     });
   }
 
-  // Multi-Step SmartRecruiters OneClick Watcher: once you click "Next" (and pass any bot check),
-  // Step 2 (Screening Questions, Voluntary EEO, Privacy Checkboxes) mounts in the SPA -> auto-fill Step 2!
-  let srWatcherStarted = false;
-  let srStep2Filled = false;
+  // Multi-Step SmartRecruiters Watcher (Listing Page + Delayed Angular Step 1 + Step 2):
+  // 1. On listing pages (`jobs.smartrecruiters.com/<Company>/<PostingId>`): pins active job on "I'm interested" click,
+  //    and catches late-hydrating `#st-apply` buttons (which often appear ~2.2s after navigation!).
+  // 2. On OneClick UI (`.../oneclick-ui/...`): Angular takes ~3-6s to hydrate `oc-oneclick-form` + `spl-input` + `spl-dropzone`,
+  //    so `runTobyFill(false)` at 1.2s sees 0 fields. This watcher catches Step 1 mount whenever it renders and triggers `runTobyFill(true)`!
+  // 3. Once Step 1 has filled and you click "Next" (passing any bot check), Step 2 (Screening Questions, Voluntary EEO, Privacy Checkboxes)
+  //    mounts in the SPA -> auto-fills Step 2!
   function startSmartRecruitersStepWatcher() {
     if (srWatcherStarted || !isSmartRecruitersSite()) return;
     srWatcherStarted = true;
     let srTimer = null;
 
-    const checkStep2 = () => {
-      if (srStep2Filled || runInFlight) return;
-      // Still on Step 1 if Personal Information section is mounted and visible
+    const inspectSmartRecruiters = () => {
+      if (runInFlight) return;
+
+      // A. Listing page late-render catch (`#st-apply` often renders ~2.2s after navigation)
+      if (!srListingHandled && isSmartRecruitersListingPage()) {
+        srListingHandled = true;
+        if (!document.getElementById('toby-ext-banner')) {
+          runTobyFill(false);
+        }
+        return;
+      }
+
+      // B. OneClick UI Step 1 delayed Angular mount catch (~3-6s after navigation!)
       const step1El = document.querySelector('[data-test="personal-information"]');
-      if (step1El && isVisible(step1El)) return;
+      const hasStep1Controls = Boolean(
+        (step1El && isVisible(step1El)) ||
+          document.querySelector('spl-input#first-name-input, [data-test="personal-info-first-name-input"], spl-dropzone[data-test="resume-upload"]'),
+      );
+      if (hasStep1Controls) {
+        if (!srStep1Filled) {
+          srStep1Filled = true;
+          runTobyFill(true);
+        }
+        return;
+      }
+
+      // C. OneClick UI Step 2 mount catch (after Step 1 unmounts on "Next")
+      if (srStep2Filled) return;
+      if (!/\/oneclick-ui\//i.test(window.location.pathname || '') && !document.querySelector('oc-app-root, oc-oneclick-form')) {
+        return;
+      }
       const unfilled = collectUnfilledFields();
       if (unfilled.length === 0) return;
       srStep2Filled = true;
@@ -3923,9 +4136,19 @@
       runAiScreenFill(currentJob, false);
     };
 
+    // Startup poll (up to ~18s) so slow Angular OneClick UI hydration NEVER slips past a quiet MutationObserver!
+    let startupPolls = 0;
+    const pollInterval = setInterval(() => {
+      startupPolls += 1;
+      inspectSmartRecruiters();
+      if (srStep1Filled || srStep2Filled || (srListingHandled && !/\/oneclick-ui\//i.test(window.location.pathname || '')) || startupPolls >= 28) {
+        clearInterval(pollInterval);
+      }
+    }, 650);
+
     const obs = new MutationObserver(() => {
       clearTimeout(srTimer);
-      srTimer = setTimeout(checkStep2, 1000);
+      srTimer = setTimeout(inspectSmartRecruiters, 700);
     });
     if (document.body) {
       obs.observe(document.body, { childList: true, subtree: true });
@@ -3933,21 +4156,45 @@
     document.addEventListener(
       'click',
       (ev) => {
+        // Pin exact matched Sheet job whenever user clicks "I'm interested" on a SmartRecruiters listing page
+        const applyHost = ev.target?.closest?.('#st-apply, a.js-oneclick, [data-sr-track="apply"]');
+        if (applyHost) {
+          if (currentJob?.row) {
+            chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: currentJob });
+          } else {
+            ensureJobAndPdfsLoaded(true).then((loaded) => {
+              if (loaded?.job?.row) {
+                chrome.runtime.sendMessage({ type: 'TOBY_PIN_EXTERNAL_APPLY', job: loaded.job });
+              }
+            });
+          }
+          return;
+        }
         const nextHost = ev.target?.closest?.('oc-button[data-test="footer-next"], button');
         if (!nextHost) return;
         const txt = (nextHost.innerText || '').trim();
         if (/^next$|^continue$/i.test(txt)) {
           clearTimeout(srTimer);
-          srTimer = setTimeout(checkStep2, 1500);
+          srTimer = setTimeout(inspectSmartRecruiters, 1500);
         }
       },
       true,
     );
+    window.addEventListener('popstate', () => {
+      clearTimeout(srTimer);
+      srTimer = setTimeout(inspectSmartRecruiters, 800);
+    });
   }
 
   // Auto-Detect Application Confirmation Screens -> Auto-"Mark Applied" + "▶ Next Role" chaining!
   function detectApplicationConfirmation() {
     if (/linkedin\.com|joinhandshake\.com/i.test(window.location.hostname)) return false;
+    // Never fire on a SmartRecruiters job listing page or while OneClick UI Angular app is still loading its spinner!
+    if (isSmartRecruitersListingPage()) return false;
+    if (isSmartRecruitersSite() && document.querySelector('oc-app-root') && !document.querySelector('[data-test="confirmation-page"], oc-confirmation-page')) {
+      const hasBodyText = (document.body?.innerText || '').trim().length >= 30;
+      if (!hasBodyText) return false;
+    }
     // Strict guard: never trigger if an active application form is still visible!
     const activeFormNodes = Array.from(
       document.querySelectorAll(

@@ -16,11 +16,21 @@ function arrayBufferToBase64(buffer) {
   return btoa(binary);
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 25000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchPdfAsset(pdfUrl) {
   if (!pdfUrl) return null;
   try {
     const proxyUrl = `${RENDER_BASE}/api/toby/pdf?url=${encodeURIComponent(pdfUrl)}`;
-    const res = await fetch(proxyUrl);
+    const res = await fetchWithTimeout(proxyUrl, {}, 35000);
     if (!res.ok) return null;
     const filename = (res.headers.get('X-Filename') || '').trim();
     const buf = await res.arrayBuffer();
@@ -33,7 +43,7 @@ async function fetchPdfAsset(pdfUrl) {
 async function fetchPdfText(pdfUrl) {
   if (!pdfUrl) return '';
   try {
-    const res = await fetch(`${RENDER_BASE}/api/toby/pdf-text?url=${encodeURIComponent(pdfUrl)}`);
+    const res = await fetchWithTimeout(`${RENDER_BASE}/api/toby/pdf-text?url=${encodeURIComponent(pdfUrl)}`, {}, 35000);
     if (!res.ok) return '';
     const data = await res.json();
     return String(data?.body || data?.text || '').trim();
@@ -45,7 +55,7 @@ async function fetchPdfText(pdfUrl) {
 async function matchJobByUrl(pageUrl, pageTitle = '') {
   try {
     const q = `url=${encodeURIComponent(pageUrl)}${pageTitle ? `&title=${encodeURIComponent(pageTitle)}` : ''}`;
-    const res = await fetch(`${RENDER_BASE}/api/toby/match?${q}`);
+    const res = await fetchWithTimeout(`${RENDER_BASE}/api/toby/match?${q}`, {}, 25000);
     if (!res.ok) return null;
     const data = await res.json();
     return data.ok ? data.job : null;
@@ -325,7 +335,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_GET_LOFT_SYNC') {
     (async () => {
       try {
-        const res = await fetch(`${RENDER_BASE}/api/loft/sync?t=${Date.now()}`);
+        const res = await fetchWithTimeout(`${RENDER_BASE}/api/loft/sync?t=${Date.now()}`, {}, 25000);
         const data = await res.json();
         sendResponse(data);
       } catch (err) {
@@ -475,20 +485,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const tabUrl = sender?.tab?.url || '';
         const canonicalUrl = (isGreenhouseEmbedUrl(frameUrl) && tabUrl) ? tabUrl : (frameUrl || tabUrl);
         const canonicalTitle = (isGreenhouseEmbedUrl(frameUrl) && sender?.tab?.title) ? sender.tab.title : (msg.pageTitle || sender?.tab?.title || '');
-        const res = await fetch(`${RENDER_BASE}/api/toby/smart-fill`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            fields: msg.fields || [],
-            screenshot_b64,
-            has_country_dropdown: Boolean(msg.hasCountryDropdown),
-            page_url: canonicalUrl,
-            page_title: canonicalTitle,
-            page_context: msg.pageContext || '',
-            cover_letter_text: msg.coverLetterText || '',
-            job: msg.job || null,
-          }),
-        });
+        const res = await fetchWithTimeout(
+          `${RENDER_BASE}/api/toby/smart-fill`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              fields: msg.fields || [],
+              screenshot_b64,
+              has_country_dropdown: Boolean(msg.hasCountryDropdown),
+              page_url: canonicalUrl,
+              page_title: canonicalTitle,
+              page_context: msg.pageContext || '',
+              cover_letter_text: msg.coverLetterText || '',
+              job: msg.job || null,
+            }),
+          },
+          65000,
+        );
         const data = await res.json();
         sendResponse(data);
       } catch (err) {
@@ -514,11 +528,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_IMPORT_TO_LAUREN') {
     (async () => {
       try {
-        const res = await fetch(`${RENDER_BASE}/api/lauren/import-jobs`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(msg.payload || {}),
-        });
+        const res = await fetchWithTimeout(
+          `${RENDER_BASE}/api/lauren/import-jobs`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(msg.payload || {}),
+          },
+          30000,
+        );
         const data = await res.json();
         sendResponse({ ok: res.ok && Boolean(data.ok), ...data });
       } catch (err) {
@@ -531,7 +549,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'TOBY_LAUREN_STATUS') {
     (async () => {
       try {
-        const res = await fetch(`${RENDER_BASE}/api/lauren/status?t=${Date.now()}`);
+        const res = await fetchWithTimeout(`${RENDER_BASE}/api/lauren/status?t=${Date.now()}`, {}, 20000);
         const data = await res.json();
         sendResponse(data);
       } catch {
@@ -559,11 +577,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             scraped.page_title = sender.tab.title;
           }
         }
-        const res = await fetch(`${RENDER_BASE}/api/lauren/tailor-single`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(scraped),
-        });
+        const res = await fetchWithTimeout(
+          `${RENDER_BASE}/api/lauren/tailor-single`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(scraped),
+          },
+          95000,
+        );
         const data = await res.json();
         if (res.ok && data?.ok && data.job) {
           const activeJob = {
@@ -608,16 +630,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             ? '/api/toby/restore'
             : '/api/toby/mark-applied';
       try {
-        const res = await fetch(`${RENDER_BASE}${endpoint}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            row: Number(job.row),
-            company: job.company || '',
-            title: job.title || '',
-            url: job.url || '',
-          }),
-        });
+        const res = await fetchWithTimeout(
+          `${RENDER_BASE}${endpoint}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              row: Number(job.row),
+              company: job.company || '',
+              title: job.title || '',
+              url: job.url || '',
+            }),
+          },
+          25000,
+        );
         const data = await res.json();
         let nextJob = null;
         if (data.ok) {
@@ -649,7 +675,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return;
           }
         }
-        const res = await fetch(`${RENDER_BASE}/api/loft/sync?t=${Date.now()}`);
+        const res = await fetchWithTimeout(`${RENDER_BASE}/api/loft/sync?t=${Date.now()}`, {}, 25000);
         if (res.ok) {
           const snap = await res.json();
           const jobs = snap?.toby?.jobs || [];

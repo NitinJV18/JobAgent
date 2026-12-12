@@ -2,8 +2,29 @@ const statusEl = document.getElementById('status');
 const tailorBtn = document.getElementById('tailor-page');
 const resultBox = document.getElementById('tailor-result');
 
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+const titleEl = document.getElementById('ext-title');
+if (titleEl) {
+  const ver = chrome.runtime?.getManifest?.()?.version || '';
+  titleEl.textContent = ver ? `Toby + Lauren AI v${ver}` : 'Toby + Lauren AI';
+}
+
 function refreshStats() {
   chrome.runtime.sendMessage({ type: 'TOBY_GET_LOFT_SYNC' }, (data) => {
+    if (chrome.runtime.lastError) {
+      if (statusEl.textContent.startsWith('Syncing')) {
+        statusEl.textContent = '☁️ Ready — click ✨ Tailor This Page on any job posting!';
+      }
+      return;
+    }
     if (data?.ok && data.toby) {
       document.getElementById('s-queue').textContent = data.toby.count ?? 0;
       document.getElementById('s-applied').textContent = data.toby.applied_count ?? 0;
@@ -222,8 +243,8 @@ tailorBtn.addEventListener('click', async () => {
     statusEl.textContent = `✅ Done in ${resp.elapsed_sec || '?'}s! Queued in Toby — click Apply or Fill Tab below!`;
     resultBox.style.display = 'block';
     resultBox.innerHTML = `
-      <div class="result-title">${j.is_christian_org ? '✝️ ' : ''}${j.company} — ${j.title}</div>
-      <div class="result-meta">Row ${j.row || '?'} • Fit ${j.match_score}/10 • ATS ${j.ats_match_pct}% • ${resp.already_existed ? 'Updated Sheet' : 'Added to Sheet'}</div>
+      <div class="result-title">${j.is_christian_org ? '✝️ ' : ''}${escHtml(j.company)} — ${escHtml(j.title)}</div>
+      <div class="result-meta">Row ${escHtml(j.row || '?')} • Fit ${escHtml(j.match_score)}/10 • ATS ${escHtml(j.ats_match_pct)}% • ${resp.already_existed ? 'Updated Sheet' : 'Added to Sheet'}</div>
       <div class="result-btns">
         <button id="res-fill-btn" class="mini-btn go">🧠 Fill Tab</button>
         <button id="res-dl-res" class="mini-btn">⬇ Resume</button>

@@ -80,6 +80,23 @@
     });
   } catch {}
 
+  const TOBY_VERSION = (() => {
+    try {
+      return chrome.runtime?.getManifest?.()?.version || '2.14.6';
+    } catch {
+      return '2.14.6';
+    }
+  })();
+
+  function escHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // Recursive Open Shadow DOM helpers — required for Stencil Web Components (@sr/spl-core-components on SmartRecruiters)
@@ -5206,14 +5223,14 @@
     }
 
     const wdStep = detectWorkdayStep();
-    const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
+    const stepSuffix = wdStep ? ` • ${escHtml(wdStep.label)}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.5 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.5 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v${escHtml(TOBY_VERSION)} • ${escHtml(job.company)}${job.row ? ` (Row ${escHtml(job.row)})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v${escHtml(TOBY_VERSION)} • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-        <div>${jobBadge}<div>${text}</div></div>
+        <div>${jobBadge}<div>${escHtml(text)}</div></div>
         <div style="display:flex;gap:4px;flex-shrink:0;">
           <button id="toby-min-btn" title="Minimize" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;">—</button>
           <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;">✕</button>
@@ -5384,13 +5401,13 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.1 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
-          <div>${headline}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v${escHtml(TOBY_VERSION)} • ${escHtml(comp)}${job?.row ? ` (Row ${escHtml(job.row)})` : ''}</div>
+          <div>${escHtml(headline)}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:9px;">
-        <button id="toby-next-role-btn" style="border:none;border-radius:8px;padding:6px 11px;background:linear-gradient(135deg,#10b981,#059669);color:#ffffff;font-weight:800;font-size:11.5px;cursor:pointer;max-width:270px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${nextLabel}</button>
+        <button id="toby-next-role-btn" style="border:none;border-radius:8px;padding:6px 11px;background:linear-gradient(135deg,#10b981,#059669);color:#ffffff;font-weight:800;font-size:11.5px;cursor:pointer;max-width:270px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(nextLabel)}</button>
         ${job?.row ? `<button id="toby-undo-applied-btn" style="border:1px solid rgba(255,255,255,0.38);border-radius:8px;padding:5px 9px;background:rgba(255,255,255,0.12);color:#f8fafc;font-weight:700;font-size:11.5px;cursor:pointer;">↩ Undo</button>` : ''}
       </div>
     `;

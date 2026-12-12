@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -130,39 +131,35 @@ def _parse_sheet_rows_with_stats(raw_values: list[list[Any]]) -> tuple[list[dict
     return queue, applied_count, total_count
 
 
-def _parse_sheet_rows(raw_values: list[list[Any]]) -> list[dict[str, Any]]:
-    """Parse Applications!A2:P1000 rows into structured unticked ('To Apply') queue items."""
-    queue, _, _ = _parse_sheet_rows_with_stats(raw_values)
-    return queue
-
-
 def _load_queue_from_service_account_with_stats() -> tuple[list[dict[str, Any]], int, int] | None:
+    """Zero-leak REST Sheets reader (avoids googleapiclient.discovery.build RAM leak on Render Free Tier)."""
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if not sa_raw:
         return None
     try:
+        from google.auth.transport.requests import Request as GoogleAuthRequest
         from google.oauth2 import service_account
-        from googleapiclient.discovery import build
 
         sa_info = json.loads(sa_raw)
         creds = service_account.Credentials.from_service_account_info(
             sa_info,
             scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"],
         )
-        sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
-        resp = sheets.spreadsheets().values().get(
-            spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
-            range="Applications!A2:P1000",
-            valueRenderOption="FORMULA",
-        ).execute()
-        return _parse_sheet_rows_with_stats(resp.get("values", []))
+        creds.refresh(GoogleAuthRequest())
+        token = str(creds.token or "")
+        if not token:
+            return None
+        url = (
+            f"https://sheets.googleapis.com/v4/spreadsheets/{DEFAULT_TRACKER_SHEET_ID}/values/"
+            + urllib.parse.quote("Applications!A2:P2000", safe="!:")
+            + "?valueRenderOption=FORMULA"
+        )
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        return _parse_sheet_rows_with_stats(payload.get("values", []))
     except Exception:
         return None
-
-
-def _load_queue_from_service_account() -> list[dict[str, Any]] | None:
-    res = _load_queue_from_service_account_with_stats()
-    return res[0] if res is not None else None
 
 
 def _load_queue_from_local_fallback() -> list[dict[str, Any]]:
@@ -417,25 +414,35 @@ def cmd_mark_applied(args: argparse.Namespace) -> None:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(batch_payload, indent=2), encoding="utf-8")
 
-    # 3. Also update Live Sheet directly if Service Account is configured
+    # 3. Also update Live Sheet directly if Service Account is configured (zero-leak REST)
     sa_updated = False
     sa_raw = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
     if sa_raw and args.row:
         try:
+            from google.auth.transport.requests import Request as GoogleAuthRequest
             from google.oauth2 import service_account
-            from googleapiclient.discovery import build
 
             sa_info = json.loads(sa_raw)
             creds = service_account.Credentials.from_service_account_info(
                 sa_info,
                 scopes=["https://www.googleapis.com/auth/spreadsheets"],
             )
-            sheets = build("sheets", "v4", credentials=creds, cache_discovery=False)
-            sheets.spreadsheets().values().batchUpdate(
-                spreadsheetId=DEFAULT_TRACKER_SHEET_ID,
-                body=batch_payload,
-            ).execute()
-            sa_updated = True
+            creds.refresh(GoogleAuthRequest())
+            token = str(creds.token or "")
+            if token:
+                url = f"https://sheets.googleapis.com/v4/spreadsheets/{DEFAULT_TRACKER_SHEET_ID}/values:batchUpdate"
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps(batch_payload).encode("utf-8"),
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    resp.read()
+                sa_updated = True
         except Exception:
             pass
 

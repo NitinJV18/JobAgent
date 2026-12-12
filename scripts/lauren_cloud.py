@@ -25,7 +25,6 @@ import json
 import os
 import re
 import smtplib
-import subprocess
 import sys
 import threading
 import time
@@ -50,19 +49,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from ats_audit import (  # noqa: E402
-    audit_ats_match,
     build_linkedin_outreach_links,
     check_cover_letter_human_quality,
     extract_jd_ats_targets,
     load_candidate_bank,
     sanitize_cover_letter_prose,
-    sanitize_no_dashes,
     weave_missing_truthful_keywords,
 )
 from ats_sources import CHRISTIAN_ORG_REGEX, canonical_role_key, fetch_all_live_jobs, is_grad_or_early_career, is_senior_edge_title, make_job_record, normalize_url, parse_iso_dt  # noqa: E402
 from drive_and_tracker import upsert_tracker_jobs  # noqa: E402
 from jobagent import (  # noqa: E402
-    HISTORY_FILE,
     OUTPUT_DIR,
     TRACKER_CSV,
     TRACKER_SHEET_URL,
@@ -70,7 +66,6 @@ from jobagent import (  # noqa: E402
     cmd_package_day,
     load_seen,
     render_single_bundle,
-    safe_slug,
     save_seen,
 )
 from telemetry import emit_lauren_state  # noqa: E402
@@ -1099,12 +1094,6 @@ def _fetch_sheet_intelligence() -> dict[str, Any]:
     except Exception as exc:
         _log(f"Sheet intelligence read skipped: {str(exc)[:120]}")
         return empty
-
-
-def _fetch_sheet_seen_data() -> tuple[set[str], set[tuple[str, str]]]:
-    """Backwards-compatible wrapper returning (seen_urls, seen_role_keys)."""
-    intel = _fetch_sheet_intelligence()
-    return intel["urls"], intel["role_keys"]
 
 
 def _sweep_closed_to_apply_rows(stale_rows: list[dict[str, Any]], date_str: str) -> dict[str, Any]:

@@ -18,6 +18,7 @@ async function tobyBookmarkletPayload() {
     address2: 'Apt 003',
     fullAddress: '1511 Graduate Ln, Apt 003, Raleigh, NC 27606',
     city: 'Raleigh',
+    county: 'Wake',
     state: 'North Carolina',
     loc: 'Raleigh, NC',
     zip: '27606',
@@ -77,7 +78,7 @@ async function tobyBookmarkletPayload() {
     return parts.join(' | ').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   };
 
-  const matchText = (h) => {
+  const matchText = (h, doc) => {
     if (!h || /password|otp|security code|verify code|captcha|salary|compensation|country|search/.test(h)) return null;
     if (/first name|\bfname\b|given name/.test(h)) return P.first;
     if (/last name|\blname\b|family name|surname/.test(h)) return P.last;
@@ -86,17 +87,18 @@ async function tobyBookmarkletPayload() {
     if (/full name|legal name|your name|^name$/.test(h)) return P.full;
     if (/email/.test(h)) return P.email;
     if (/phone|mobile|telephone/.test(h)) {
-      const hasCountry = Array.from(document.querySelectorAll('input[role="combobox"], select')).some((el) => /country/.test(getHint(el)));
+      const hasCountry = Array.from((doc || document).querySelectorAll('input[role="combobox"], select')).some((el) => /country/.test(getHint(el, doc || document)));
       return hasCountry ? P.phoneLocal : P.phone;
     }
     if (/linkedin/.test(h)) return P.linkedin;
     if (/github/.test(h)) return P.github;
     if (/portfolio|website|web site|homepage|home page|personal site|personal url|other website|blog|link|url/.test(h)) return P.portfolio;
-    if (/address\s*(?:line\s*)?2|apt|apartment|suite|unit\b/.test(h)) return P.address2;
-    if (/address\s*(?:line\s*)?1|street\s*address|mailing\s*address|home\s*address|\baddress\b/.test(h)) return P.address1;
     if (/postal|zip/.test(h)) return P.zip;
-    if (/^city$|current city/.test(h)) return P.city;
+    if (/\bcounty\b/.test(h)) return P.county;
+    if (/^city$|current city|\bcity\b/.test(h)) return P.city;
     if (/^state$|state province/.test(h)) return P.state;
+    if (/address\s*(?:line\s*)?2|apt|apartment|suite|unit\b/.test(h)) return P.address2;
+    if (/address\s*(?:line\s*)?1|street\s*address|mailing\s*address|home\s*address|\baddress\b/.test(h) && !/postal|zip|\bcity\b|\bcounty\b|\bstate\b|province|\bcountry\b|email/.test(h)) return P.address1;
     if (/location|where are you located|where are you based/.test(h)) return P.loc;
     if (/school|university|college/.test(h)) return P.school;
     if (/degree/.test(h)) return P.degree;
@@ -109,7 +111,7 @@ async function tobyBookmarkletPayload() {
 
   const matchChoice = (h) => {
     if (!h || /sms|whatsapp|privacy|acknowledge/.test(h)) return null;
-    if (/country/.test(h)) {
+    if (/\bcountry\b/.test(h)) {
       return {
         search: 'United States',
         test: (t) => /\bunited states\b/.test(t) && !t.includes('minor') && !t.includes('virgin') && !t.includes('outlying'),
@@ -121,7 +123,7 @@ async function tobyBookmarkletPayload() {
         test: (t) => t === 'nc' || t.includes('north carolina'),
       };
     }
-    if (/location|city/.test(h)) {
+    if (/\blocation\b|\bcity\b/.test(h)) {
       return {
         search: 'Raleigh, NC',
         asyncSearch: true,
@@ -135,10 +137,16 @@ async function tobyBookmarkletPayload() {
         test: (t) => t.includes('north carolina state'),
       };
     }
+    if (/\bcounty\b/.test(h) && !/\bcountry\b/.test(h)) {
+      return {
+        search: 'Wake',
+        test: (t) => t === 'wake' || t.includes('wake county'),
+      };
+    }
     if (/degree/.test(h)) {
       return {
         search: 'Master',
-        test: (t) => t.includes('master'),
+        test: (t) => (t.includes('master') || /(?:^|\s|\()m\.?s\.?(?:$|\s|\))/.test(t) || /\bmem\b/.test(t)) && !t.includes('bachelor'),
       };
     }
     if (/authorized|legally|eligible to work|right to work|relocat/.test(h)) {
@@ -150,16 +158,18 @@ async function tobyBookmarkletPayload() {
     if (/have you worked|previously worked|former employee|worked at/.test(h)) {
       return { test: (t) => t === 'no' || t.startsWith('no') };
     }
-    if (/gender|sex/.test(h)) {
+    if (/\bgender\b|\bsex\b/.test(h)) {
       return { test: (t) => t === 'male' || t === 'man' || (t.includes('male') && !t.includes('female')) };
-    }
-    if (/hispanic|latino/.test(h)) {
-      return { test: (t) => t === 'no' || t.startsWith('no,') || t.startsWith('no ') };
     }
     if (/race|ethnic/.test(h)) {
       return {
-        prefer: (t) => t.includes('south asian') || t === 'asian' || t.startsWith('asian ('),
-        test: (t) => t.includes('asian') && !t.includes('not'),
+        prefer: (t) => (t.includes('south asian') || t === 'asian' || t.startsWith('asian (')) && !/american indian|black|white|hawaiian|pacific|two or more/.test(t),
+        test: (t) => t.includes('asian') && !/american indian|black|white|hawaiian|pacific|two or more|decline|prefer not/.test(t),
+      };
+    }
+    if (/hispanic|latino/.test(h)) {
+      return {
+        test: (t) => (t === 'no' || t.startsWith('no,') || t.startsWith('no ') || t.includes('not hispanic')) && !/american indian|black|white|hawaiian|pacific|two or more/.test(t),
       };
     }
     if (/veteran/.test(h)) {
@@ -196,7 +206,7 @@ async function tobyBookmarkletPayload() {
       if ((el.id || '').includes('iti-')) return;
       const rect = el.getBoundingClientRect();
       if (rect.width === 0 && rect.height === 0) return;
-      const val = matchText(getHint(el, doc));
+      const val = matchText(getHint(el, doc), doc);
       if (val) {
         setVal(el, val);
         el.dispatchEvent(new Event('blur', { bubbles: true }));
@@ -209,14 +219,16 @@ async function tobyBookmarkletPayload() {
       if (sel.disabled) return;
       const rule = matchChoice(getHint(sel, doc));
       if (!rule) return;
-      for (const opt of Array.from(sel.options || [])) {
+      const opts = Array.from(sel.options || []);
+      const pick = (fn) => opts.find((opt) => {
         const txt = (opt.text || '').trim().toLowerCase();
-        if (txt && rule.test(txt)) {
-          sel.value = opt.value;
-          sel.dispatchEvent(new Event('change', { bubbles: true }));
-          filled += 1;
-          break;
-        }
+        return txt && fn(txt);
+      });
+      const hit = (rule.prefer && pick(rule.prefer)) || pick(rule.test);
+      if (hit) {
+        sel.value = hit.value;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        filled += 1;
       }
     });
 

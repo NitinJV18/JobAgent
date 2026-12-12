@@ -56,7 +56,6 @@ from ats_sources import (  # noqa: E402
 )
 from jobagent import OUTPUT_DIR, build_short_doc_stem, render_single_bundle  # noqa: E402
 from lauren_cloud import (  # noqa: E402
-    DEFAULT_GEMINI_MODEL,
     DEFAULT_TRACKER_SHEET_ID,
     FAST_GEMINI_MODEL,
     _company_cache_key,

@@ -36,6 +36,7 @@ candidate_autofill:
   address_line_2: "Apt 003"
   full_address: "1511 Graduate Ln, Apt 003, Raleigh, NC 27606"
   city: "Raleigh"
+  county: "Wake"
   state: "North Carolina"
   state_abbr: "NC"
   country: "United States"
@@ -60,15 +61,17 @@ candidate_autofill:
 education:
   - school: "North Carolina State University"
     degree: "Master's"
+    degree_aliases:
+      - "Master's Degree"
+      - "Master of Engineering Management"
+      - "MEM"
+      - "Master of Science"
+      - "MS"
+      - "M.S."
     degree_full: "Master of Engineering Management (MEM)"
     field_of_study: "Engineering Management"
     field_of_study_fallbacks:
       - "Engineering"
-      - "Industrial Engineering"
-      - "Systems Engineering"
-      - "Operations Research & Strategy"
-      - "Operations Management"
-      - "Technology Management"
       - "Business Administration"
       - "Business Management"
       - "Management"
@@ -79,6 +82,13 @@ education:
     current_student: true
   - school: "Vellore Institute of Technology (VIT)"
     degree: "Bachelor's"
+    degree_aliases:
+      - "Bachelor's Degree"
+      - "Bachelor of Technology"
+      - "B.Tech"
+      - "Bachelor of Science"
+      - "BS"
+      - "B.S."
     degree_full: "Bachelor of Technology (B.Tech)"
     field_of_study: "Computer Engineering"
     field_of_study_fallbacks:

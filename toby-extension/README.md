@@ -8,6 +8,6 @@ Zero-server, CSP-exempt Chrome Extension that connects directly to **Nitin's Coz
 3. Click **Load unpacked** and select the `toby-extension` folder inside your `JobAgent` repo.
 
 ## What Happens Automatically
-- Click **`👨‍💻 Fill with Toby`** on any role in Toby's sidebar on **https://nitinjv18.github.io/JobAgent/**.
-- Chrome opens the Greenhouse / Ashby / Lever / SmartRecruiters / Workday tab, **fetches your exact tailored 1-page Resume PDF & Cover Letter PDF automatically**, drops them into the file upload boxes, fills every standard text field + React-Select dropdown (including Work Auth, H-1B Sponsorship, Male, Asian, No Disability, Not a Veteran, `+1 9843829995`, and your portfolio landing page), and pauses right before **Submit**!
+- Click **`👨‍💻 Fill with Toby`** on any role in Toby's sidebar on **https://nitinjv18.github.io/JobAgent/** (or click **✨ Tailor This Page** in the popup on any job posting).
+- Chrome opens the Greenhouse / Ashby / Lever / SmartRecruiters / Workday / Oracle Cloud / BambooHR / Workable / iCIMS tab, **fetches your exact tailored 1-page Resume PDF & Cover Letter PDF automatically**, drops them into the file upload boxes, fills every standard field + dropdown locally first ($0) and uses `gemini-3.5-flash-lite` Vision AI only for remaining custom questions, and pauses right before **Submit**!
 - Click **`✅ Mark Applied in Sheet`** right in the floating green banner once you submit!

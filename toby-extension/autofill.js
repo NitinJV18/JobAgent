@@ -49,6 +49,7 @@
     pronouns: 'He/Him',
     citizenship: 'India',
     salaryRange: '$90,000 - $120,000',
+    salaryMin: '90000',
     salaryNum: '100000',
     company: 'North Carolina State University',
   };
@@ -930,7 +931,7 @@
     const container = getComboboxContainer(cb);
     if (!container) return false;
     const existingVal = qsDeep(
-      '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"], .cx-select-pill-section--selected .cx-select-pill-name, .cx-select-pill-name, .cx-select-input__value, .cx-select-selected, .search-select__selected-value, .oj-select-chosen',
+      '.select__single-value, [class*="singleValue"], .select__multi-value, [class*="multiValue"], [class*="_selectedOption_"], [class*="_chip_"], .cx-select-pill-section--selected .cx-select-pill-name, .cx-multi-select-pill__value-text, .cx-select-input__value, .cx-select-selected, .search-select__selected-value, .oj-select-chosen',
       container,
     );
     if (existingVal && (existingVal.innerText || '').trim()) return true;
@@ -1259,6 +1260,7 @@
         )
         .forEach((n) => {
           if (n === el || n.contains(el) || !isVisible(n)) return;
+          if (n.classList?.contains('input-row__validation')) return;
           const t = (n.innerText || '').replace(/\s+/g, ' ').trim();
           if (t && t.length >= 6 && t.length <= 280) parts.push(t);
         });
@@ -1289,6 +1291,165 @@
       if (!vis) return false;
       return /\bcountry\b/i.test(getRichLabel(el));
     });
+  }
+
+  const PILL_GROUP_SELECTOR =
+    '.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], .cx-select-pills-container, cx-select-pills, .cx-select-pills, .input-row .pills, [role="radiogroup"]';
+
+  function isButtonChoiceSelected(b) {
+    if (!b) return false;
+    if (b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true') return true;
+    if (b.getAttribute('data-selected') === 'true' || b.getAttribute('data-active') === 'true') return true;
+    if (
+      b.classList?.contains('cx-select-pill-section--selected') ||
+      b.classList?.contains('apply-flow-input-radio__button--checked') ||
+      Boolean(closestDeep(b, '.cx-select-pill-section--selected, .apply-flow-input-radio--checked'))
+    ) {
+      return true;
+    }
+    const cls = typeof b.className === 'string' ? b.className : '';
+    return /(?:^|[\s_-])(?:active|selected|checked)(?:$|[\s_-])/i.test(cls);
+  }
+
+  function getPillButtonText(b) {
+    if (!b) return '';
+    const nameEl = qsDeep('.cx-select-pill-name', b);
+    const raw = (nameEl?.innerText || nameEl?.textContent || b.innerText || b.textContent || b.getAttribute?.('aria-label') || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return raw;
+  }
+
+  function getPillButtons(grp) {
+    if (!grp) return [];
+    const raw = qsaDeep('button, .cx-select-pill-section, [role="button"]', grp).filter((b) => isVisible(b) && !b.disabled);
+    // Deduplicate nested parent+child (e.g. `.cx-select-pill-section` wrapping a `<button>` -> keep only leaf clickable items!)
+    const leaves = raw.filter((el) => !raw.some((other) => other !== el && el.contains(other)));
+    return leaves.filter((b) => Boolean(getPillButtonText(b)));
+  }
+
+  function getButtonGroupLabel(grp, btns = []) {
+    if (!grp) return '';
+    const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const optSet = new Set(btns.map((b) => getPillButtonText(b).toLowerCase()).filter(Boolean));
+    const isNoiseOrOption = (n, txt) => {
+      if (!txt || txt.length < 3) return true;
+      if (optSet.has(txt.toLowerCase())) return true;
+      if (grp.contains(n)) return true;
+      if (
+        n.classList?.contains('input-row__validation') ||
+        n.classList?.contains('cx-select-pill-name') ||
+        n.classList?.contains('apply-flow-input-radio__label') ||
+        /^this info is required\.?$|^required\.?$/i.test(txt)
+      ) {
+        return true;
+      }
+      return false;
+    };
+
+    const lby = grp.getAttribute?.('aria-labelledby');
+    if (lby) {
+      const joined = clean(
+        lby
+          .split(/\s+/)
+          .map((id) => {
+            const n = getByIdDeep(id, grp);
+            return n ? n.innerText || n.textContent || '' : '';
+          })
+          .join(' '),
+      );
+      if (joined && !optSet.has(joined.toLowerCase())) return joined.slice(0, 320);
+    }
+
+    const ariaLbl = clean(grp.getAttribute?.('aria-label'));
+    if (ariaLbl && !optSet.has(ariaLbl.toLowerCase())) return ariaLbl.slice(0, 320);
+
+    const readWrapLabel = (scope) => {
+      if (!scope) return '';
+      const qNodes = qsaDeep(
+        'label.input-row__label, .input-row__label, span[id^="labelText-"], .cx-select__label, legend, [class*="_label_"], [class*="question-label"], [class*="question-title"], h3, h4, h5, label',
+        scope,
+      );
+      for (const n of qNodes) {
+        const t = clean(n.innerText || n.textContent);
+        if (!isNoiseOrOption(n, t)) return t;
+      }
+      return '';
+    };
+
+    const countGroupsIn = (scope) =>
+      qsaDeep(PILL_GROUP_SELECTOR, scope).filter((g) => isVisible(g) && getPillButtons(g).length >= 2).length;
+
+    const wrap = closestDeep(
+      grp,
+      '.input-row, .apply-flow-input, .apply-flow-question, .ashby-application-form-field-entry, [class*="_fieldEntry_"], .application-question, [data-test*="question"], fieldset, [class*="question"], [class*="field"]',
+    );
+    if (wrap && countGroupsIn(wrap) <= 1) {
+      const found = readWrapLabel(wrap);
+      if (found) return found.slice(0, 320);
+    }
+
+    // Safe ancestor walk: NEVER cross a container that holds multiple sibling pill/radio questions!
+    let anc = getParentDeep(grp);
+    for (let d = 0; anc && d < 6; d++) {
+      if (countGroupsIn(anc) > 1) break;
+      const found = readWrapLabel(anc);
+      if (found) return found.slice(0, 320);
+      anc = getParentDeep(anc);
+    }
+
+    // Check immediate previous sibling right above grp or its control container
+    const bases = [grp, grp.parentElement].filter(Boolean);
+    for (const base of bases) {
+      let prev = base.previousElementSibling;
+      for (let s = 0; prev && s < 2; s++, prev = prev.previousElementSibling) {
+        if (qsDeep('input, select, textarea, button', prev)) break;
+        const t = clean(prev.innerText || prev.textContent);
+        if (!isNoiseOrOption(prev, t)) return t.slice(0, 320);
+      }
+    }
+    return '';
+  }
+
+  async function clickPillButtonReliable(btn, grp = null) {
+    if (!btn || btn.disabled) return false;
+    try {
+      btn.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch {}
+    const fireClick = (target) => {
+      if (!target) return;
+      try {
+        target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+        target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
+      } catch {}
+      try {
+        target.click();
+      } catch {}
+    };
+    fireClick(btn);
+    await sleep(90);
+    if (!isButtonChoiceSelected(btn)) {
+      const pillHost = closestDeep(btn, '.cx-select-pill-section');
+      if (pillHost && pillHost !== btn) {
+        fireClick(pillHost);
+        await sleep(90);
+      } else {
+        const innerName = qsDeep('.cx-select-pill-name', btn);
+        if (innerName && innerName !== btn) {
+          fireClick(innerName);
+          await sleep(90);
+        }
+      }
+    }
+    highlightField(btn, '#10b981');
+    if (grp && grp !== btn) {
+      try {
+        if (grp.style?.boxShadow && grp.style.boxShadow.includes('245, 158, 11')) {
+          grp.style.boxShadow = '0 0 0 2px #10b981';
+        }
+      } catch {}
+    }
+    return true;
   }
 
   function collectUnfilledFields() {
@@ -1419,41 +1580,30 @@
     });
 
     // 5. Ashby / Oracle `cx-select-pills-container` / custom Yes-No & multi-choice pill button groups
-    const isButtonChoiceSelected = (b) => {
-      if (!b) return false;
-      if (b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-checked') === 'true') return true;
-      if (b.getAttribute('data-selected') === 'true' || b.getAttribute('data-active') === 'true') return true;
-      if (b.classList?.contains('cx-select-pill-section--selected') || b.classList?.contains('apply-flow-input-radio__button--checked')) return true;
-      const cls = typeof b.className === 'string' ? b.className : '';
-      return /(?:^|[\s_-])(?:active|selected|checked)(?:$|[\s_-])/i.test(cls);
-    };
-
     const seenBtnGrps = new Set();
-    qsaDeep('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], .cx-select-pills-container, cx-select-pills, .cx-select-pills, [role="radiogroup"]').forEach((grp) => {
-      if (seenBtnGrps.has(grp) || !isVisible(grp) || qsDeep('input[type=radio], [role="radio"], spl-radio', grp)) return;
+    qsaDeep(PILL_GROUP_SELECTOR).forEach((grp) => {
+      if (
+        seenBtnGrps.has(grp) ||
+        !isVisible(grp) ||
+        closestDeep(grp, '#toby-ext-banner, .search-filters, header, nav') ||
+        qsDeep('input[type=radio], [role="radio"], spl-radio', grp)
+      ) {
+        return;
+      }
       seenBtnGrps.add(grp);
-      const btns = qsaDeep('button, .cx-select-pill-section', grp).filter((b) => isVisible(b));
+      const btns = getPillButtons(grp);
       if (btns.length < 2 || btns.length > 8) return;
       if (btns.some(isButtonChoiceSelected)) return;
       const id = `tf_${seq++}`;
       grp.setAttribute('data-toby-id', id);
-      const wrap = closestDeep(grp, '.ashby-application-form-field-entry, [class*="_fieldEntry_"], .application-question, fieldset, [class*="field"]');
-      const lblEl = wrap
-        ? Array.from(wrap.querySelectorAll('label, legend, h3, h4, [class*="_label_"], [class*="question-label"]')).find(
-            (n) => !grp.contains(n) && (n.innerText || '').trim().length > 0,
-          )
-        : null;
-      const label = (lblEl?.innerText || grp.getAttribute('aria-label') || '')
-        .trim()
-        .replace(/\s+/g, ' ')
-        .slice(0, 280);
+      const label = getButtonGroupLabel(grp, btns);
       fields.push({
         id,
         kind: 'button_group',
         section: getSectionHeading(grp),
         label,
         hint: getFieldHint(grp),
-        options: btns.map((b) => (b.innerText || '').trim()).filter(Boolean),
+        options: btns.map((b) => getPillButtonText(b)).filter(Boolean),
         required: isFieldRequired(grp, label),
       });
     });
@@ -1605,7 +1755,14 @@
   function isRadioChecked(r) {
     if (!r) return false;
     if (r.checked) return true;
-    if (r.getAttribute?.('aria-checked') === 'true') return true;
+    if (r.getAttribute?.('aria-checked') === 'true' || r.getAttribute?.('aria-pressed') === 'true') return true;
+    if (
+      r.classList?.contains('cx-select-pill-section--selected') ||
+      r.classList?.contains('apply-flow-input-radio__button--checked') ||
+      Boolean(closestDeep(r, '.cx-select-pill-section--selected, .apply-flow-input-radio--checked'))
+    ) {
+      return true;
+    }
     const splRad = closestDeep(r, 'spl-radio, spl-radio-button, oc-radio');
     if (splRad) {
       if (splRad.checked === true) return true;
@@ -1618,6 +1775,17 @@
   function getRadioOptionText(r) {
     if (!r) return '';
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const orcPillName = qsDeep('.cx-select-pill-name', r);
+    if (orcPillName) {
+      const t = clean(orcPillName.innerText || orcPillName.textContent);
+      if (t) return t;
+    }
+    const orcRadioWrap = closestDeep(r, '.apply-flow-input-radio');
+    if (orcRadioWrap) {
+      const orcLbl = qsDeep('.apply-flow-input-radio__label', orcRadioWrap);
+      const t = clean(orcLbl?.innerText || orcLbl?.textContent);
+      if (t) return t;
+    }
     const splRad = closestDeep(r, 'spl-radio, spl-radio-button, oc-radio');
     if (splRad) {
       const lblAttr = clean(splRad.getAttribute?.('label'));
@@ -1674,7 +1842,15 @@
     );
     const isOptionLabelNode = (n, txt) => {
       if (!n) return true;
-      if (closestDeep(n, 'spl-radio, spl-radio-button, oc-radio')) return true;
+      if (closestDeep(n, 'spl-radio, spl-radio-button, oc-radio, .apply-flow-input-radio, .cx-select-pill-section')) return true;
+      if (
+        n.classList?.contains('input-row__validation') ||
+        n.classList?.contains('cx-select-pill-name') ||
+        n.classList?.contains('apply-flow-input-radio__label') ||
+        /^this info is required\.?$|^required\.?$/i.test(txt || '')
+      ) {
+        return true;
+      }
       if (qsDeep('input[type="radio"], [role="radio"]', n)) return true;
       // SmartRecruiters Stencil horizontal form-field places option <label> as a SIBLING of <input type="radio"> inside <spl-internal-form-field>!
       const formFld = closestDeep(n, 'spl-internal-form-field');
@@ -1702,7 +1878,7 @@
         if (joined && !optSet.has(joined.toLowerCase())) return joined;
       }
       const candidates = qsaDeep(
-        'legend, .c-spl-form-field-label-required-group, label.c-spl-form-field-label, spl-typography-label, [data-test*="question-label"], [class*="question-label"], [class*="question-title"], h3, h4, h5, p, label',
+        'label.input-row__label, .input-row__label, span[id^="labelText-"], .cx-select__label, legend, .c-spl-form-field-label-required-group, label.c-spl-form-field-label, spl-typography-label, [data-test*="question-label"], [class*="question-label"], [class*="question-title"], h3, h4, h5, p, label',
         el,
       );
       for (const n of candidates) {
@@ -1726,7 +1902,10 @@
     if (!lbl && wrap) {
       let anc = getParentDeep(wrap);
       for (let d = 0; anc && d < 6 && !lbl; d++) {
-        const groupCount = qsaDeep('spl-radio-group, [role="radiogroup"]', anc).length;
+        const groupCount = qsaDeep(
+          'spl-radio-group, .input-row--radiogroup, .cx-select-pills-container, cx-select-pills, .cx-select-pills, [role="radiogroup"]',
+          anc,
+        ).length;
         if (groupCount > 1) break;
         lbl = readContainerLabel(anc);
         anc = getParentDeep(anc);
@@ -1780,7 +1959,7 @@
       if (rad.disabled || claimed.has(rad)) return;
       const wrap = closestDeep(
         rad,
-        'spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"]',
+        '.input-row, .input-row--radiogroup, .apply-flow-input, spl-radio-group, oc-screening-question, [data-test*="question"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"]',
       );
       const key = rad.name ? `name::${rad.name}` : wrap || null;
       if (!key) return;
@@ -3800,13 +3979,13 @@
               count += 1;
             }
           } else {
-            const btns = qsaDeep('button', el).filter((b) => isVisible(b));
-            const matchBtn =
-              _matchOptionElement(btns, cands) ||
-              btns.find((b) => (b.innerText || '').trim().toLowerCase() === targetLower);
-            if (matchBtn) {
-              matchBtn.click();
-              highlightField(matchBtn, '#10b981');
+            const btns = getPillButtons(el);
+            const btnWraps = btns.map((b) => ({ btn: b, innerText: getPillButtonText(b) }));
+            const matchWrap =
+              _matchOptionElement(btnWraps, cands) ||
+              btnWraps.find((w) => w.innerText.toLowerCase() === targetLower);
+            if (matchWrap?.btn) {
+              await clickPillButtonReliable(matchWrap.btn, el);
               count += 1;
             }
           }
@@ -3895,6 +4074,7 @@
         else if (/pronoun/.test(h)) val = P.pronouns;
         else if (/citizenship|country\s+of\s+citizenship/.test(h)) val = P.citizenship;
         else if (/start\s*date|available\s+to\s+start|earliest\s+start/.test(h)) val = el.type === 'date' ? P.startDateIso : P.startDate;
+        else if (/minimum\s+(?:salary|compensation|pay|base)/.test(h)) val = P.salaryMin;
         else if (includeSalary && /salary|compensation|desired\s+pay/.test(h)) val = el.type === 'number' ? P.salaryNum : P.salaryRange;
         if (val) {
           if (closestDeep(el, 'spl-input')) {
@@ -3907,6 +4087,25 @@
           count += 1;
         }
       });
+
+    // Salary / Minimum Salary <textarea> fields (e.g. Oracle Cloud "Please share your minimum salary expectations for this position.")
+    qsaDeep('textarea').forEach((ta) => {
+      if (ta.disabled || ta.readOnly || !isVisible(ta) || (ta.value || '').trim()) return;
+      const h = `${getRichLabel(ta)} ${getFieldHint(ta)}`.toLowerCase();
+      let val = null;
+      if (/minimum\s+(?:salary|compensation|pay|base)/.test(h)) val = P.salaryMin;
+      else if (includeSalary && /salary|compensation|desired\s+pay/.test(h)) val = P.salaryNum;
+      if (val) {
+        if (closestDeep(ta, 'spl-textarea')) {
+          setSrVal(ta, val);
+        } else {
+          setVal(ta, val);
+          ta.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
+        }
+        highlightField(ta, '#10b981');
+        count += 1;
+      }
+    });
 
     const _offlineScreeningCandidates = (h) => {
       // Check EEO / Disability / Veteran / Demographics FIRST so verbose Form CC-305 helper paragraphs
@@ -3933,23 +4132,47 @@
       if (/\bgender\b|\bsex\b/.test(h) && !/transgender|orientation/.test(h)) {
         return ['Male', 'Man'];
       }
-      if (/how\s+did\s+you\s+(?:learn|hear|find)|referral\s+source/.test(h)) {
-        return ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
+      // Work Authorization & Sponsorship (checked BEFORE company-history rules so "employer sponsorship" NEVER misroutes!)
+      if (/authorized\s+to\s+work.*without\s+(?:the\s+need\s+for\s+|requiring\s+)?(?:employer\s+|visa\s+)?sponsorship/.test(h)) {
+        return ['No'];
       }
-      if (/previously\s+worked.*contractor|worked.*as\s+a\s+contractor/.test(h)) {
-        return ['Never been a contractor or an employee', 'Never', 'No'];
-      }
-      if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at|non-?compete|non-?solicit/.test(h)) {
-        return ['No', 'Never been a contractor or an employee'];
-      }
-      if (/highest\s+level\s+of\s+education\s+completed/.test(h)) {
-        return ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's"];
+      if (
+        /\bsponsorship\b|require\s+(?:employer\s+|visa\s+|work\s+|immigration\s+)?sponsorship|\bwork\s+visa\b|\bh-?1b\b/.test(h) &&
+        !/without\s+(?:the\s+need\s+for\s+|requiring\s+)?(?:employer\s+|visa\s+)?sponsorship/.test(h)
+      ) {
+        return ['Yes'];
       }
       if (/authorized\s+to\s+work|legally\s+authorized|eligible\s+to\s+work|stem\s*opt/.test(h)) {
         return ['Yes'];
       }
-      if (/visa\s+sponsorship|require\s+sponsorship|sponsorship\s+now\s+or/.test(h)) {
-        return ['Yes'];
+      // Deterministic state-list residency check (Nitin lives in NC / North Carolina!)
+      if (
+        /(?:do\s+you\s+(?:currently\s+)?)?(?:live|reside|located)\s+in\s+(?:any\s+of\s+)?(?:the\s+)?following\s+states?\b/.test(h) ||
+        (/(?:live|reside|located)\s+in\b/.test(h) && /:\s*[a-z]{2}(?:\s*,\s*[a-z]{2}){2,}/.test(h))
+      ) {
+        const afterStates = h.includes(':') ? h.slice(h.indexOf(':') + 1) : h.match(/following\s+states?\b(.*)$/)?.[1] || '';
+        const hasNC = /\bnc\b|\bnorth\s+carolina\b/.test(afterStates);
+        return [hasNC ? 'Yes' : 'No'];
+      }
+      if (/how\s+did\s+you\s+(?:learn|hear|find)|referral\s+source/.test(h)) {
+        return ['Careers Page', 'Company Website', 'LinkedIn', 'Job Board (Other)', 'Job Board', 'Other'];
+      }
+      if (
+        /previously\s+worked.*contractor|worked.*as\s+a\s+contractor|currently\s+working\s+(?:for|at|with).*(?:contractor|consultant|agency|temp)|as\s+a\s+contractor,?\s+consultant|agency\s+temporary/.test(
+          h,
+        )
+      ) {
+        return ['Never been a contractor or an employee', 'No', 'Never'];
+      }
+      if (
+        /currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|previously\s+employed|ever\s+been\s+employed|ever\s+worked\s+(?:for|at|with)|currently\s+working\s+(?:for|at|with)|relatives\s+(?:at|employed|working)|non-?compete|non-?solicit/.test(
+          h,
+        )
+      ) {
+        return ['No', 'Never been a contractor or an employee'];
+      }
+      if (/highest\s+level\s+of\s+education\s+completed/.test(h)) {
+        return ["Bachelor's Degree", 'Bachelors Degree', "Bachelor's"];
       }
       if (/willing\s+to\s+relocate|relocation|willing\s+to\s+travel|working\s+in-?person|in-?office|open\s+to\s+working|hybrid|onsite|on-?site|driver'?s?\s+license|background\s+check|drug\s+screen|at\s+least\s+18/.test(h)) {
         return ['Yes'];
@@ -3969,15 +4192,52 @@
       return null;
     };
 
+    // High-confidence self-repair guard: corrects ironclad profile contradictions even if a pill/radio/select was previously mis-selected!
+    const _needsHardScreeningRepair = (lbl, curTxt, cands) => {
+      const cur = String(curTxt || '').trim().toLowerCase();
+      if (!cur || !cands?.length) return false;
+      if (/disab|cc-?305/.test(lbl) && _isAffirmativeDisabilityOption(cur)) return true;
+      if (/veteran/.test(lbl) && _isAffirmativeVeteranOption(cur)) return true;
+      if (
+        /\bsponsorship\b|\bwork\s+visa\b|\bh-?1b\b/.test(lbl) &&
+        !/without\s+(?:the\s+need\s+for\s+|requiring\s+)?(?:employer\s+|visa\s+)?sponsorship/.test(lbl) &&
+        /^no\b/.test(cur)
+      ) {
+        return true;
+      }
+      if (
+        /authorized\s+to\s+work|legally\s+authorized/.test(lbl) &&
+        !/without\s+(?:the\s+need\s+for\s+|requiring\s+)?(?:employer\s+|visa\s+)?sponsorship/.test(lbl) &&
+        /^no\b/.test(cur)
+      ) {
+        return true;
+      }
+      if (
+        (/(?:live|reside|located)\s+in\s+(?:any\s+of\s+)?(?:the\s+)?following\s+states?\b/.test(lbl) ||
+          (/(?:live|reside|located)\s+in\b/.test(lbl) && /:\s*[a-z]{2}(?:\s*,\s*[a-z]{2}){2,}/.test(lbl))) &&
+        ((cands[0] === 'No' && /^yes\b/.test(cur)) || (cands[0] === 'Yes' && /^no\b/.test(cur)))
+      ) {
+        return true;
+      }
+      if (
+        /ever\s+been\s+employed|ever\s+worked\s+(?:for|at|with)|currently\s+employed|current\s+employee|former\s+employee|previously\s+worked|previously\s+employed|currently\s+working\s+(?:for|at|with)|contractor|agency\s+temporary|non-?compete|non-?solicit/.test(
+          lbl,
+        ) &&
+        /^yes\b/.test(cur)
+      ) {
+        return true;
+      }
+      return false;
+    };
+
     // Native <select> screening + EEO dropdowns
     qsaDeep('select').forEach((sel) => {
       if (sel.disabled || !isVisible(sel)) return;
       const curTxt = (sel.options[sel.selectedIndex]?.text || '').trim().toLowerCase();
       const lbl = `${getRichLabel(sel)} ${getFieldHint(sel)}`.toLowerCase();
-      const needsVetRepair = /veteran/.test(lbl) && _isAffirmativeVeteranOption(curTxt);
-      const needsDisabRepair = /disab/.test(lbl) && _isAffirmativeDisabilityOption(curTxt);
-      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt) && !needsVetRepair && !needsDisabRepair) return;
       const cands = _offlineScreeningCandidates(lbl);
+      const needsRepair = _needsHardScreeningRepair(lbl, curTxt, cands);
+      if (sel.value && curTxt && !/^select|^choose|^--|^please/.test(curTxt) && !needsRepair) return;
       if (!cands) return;
       const chosen = _matchOptionElement(Array.from(sel.options || []), cands);
       if (chosen) {
@@ -3988,47 +4248,44 @@
       }
     });
 
-    // Ashby / custom Yes-No & multi-choice pill button groups ($0 local pass!)
-    const isBtnActive = (b) =>
-      b.getAttribute('aria-pressed') === 'true' ||
-      b.getAttribute('aria-checked') === 'true' ||
-      b.getAttribute('data-selected') === 'true' ||
-      b.getAttribute('data-active') === 'true' ||
-      /(?:^|[\s_-])(?:active|selected|checked)(?:$|[\s_-])/i.test(typeof b.className === 'string' ? b.className : '');
+    // Ashby / Oracle `cx-select-pills-container` / custom Yes-No & multi-choice pill button groups ($0 local pass + safe self-repair!)
     const seenBg = new Set();
-    for (const grp of document.querySelectorAll('.ashby-application-form-yesno, [class*="_yesno_"], [class*="_yesNo_"], [role="radiogroup"]')) {
-      if (seenBg.has(grp) || !isVisible(grp) || grp.querySelector('input[type=radio]')) continue;
+    for (const grp of qsaDeep(PILL_GROUP_SELECTOR)) {
+      if (
+        seenBg.has(grp) ||
+        !isVisible(grp) ||
+        closestDeep(grp, '#toby-ext-banner, .search-filters, header, nav') ||
+        qsDeep('input[type=radio], [role="radio"], spl-radio', grp)
+      ) {
+        continue;
+      }
       seenBg.add(grp);
-      const btns = Array.from(grp.querySelectorAll('button')).filter((b) => isVisible(b) && !b.disabled);
-      if (btns.length < 2 || btns.length > 8 || btns.some(isBtnActive)) continue;
-      const wrap = grp.closest('.ashby-application-form-field-entry, [class*="_fieldEntry_"], .application-question, fieldset, [class*="field"]');
-      const lblEl = wrap
-        ? Array.from(wrap.querySelectorAll('label, legend, h3, h4, [class*="_label_"], [class*="question-label"]')).find(
-            (n) => !grp.contains(n) && (n.innerText || '').trim().length > 0,
-          )
-        : null;
-      const lbl = `${lblEl?.innerText || grp.getAttribute('aria-label') || ''} ${getFieldHint(grp)}`.toLowerCase();
+      const btns = getPillButtons(grp);
+      if (btns.length < 2 || btns.length > 8) continue;
+      const activeBtn = btns.find(isButtonChoiceSelected) || null;
+      const lbl = `${getButtonGroupLabel(grp, btns)} ${getFieldHint(grp)}`.toLowerCase();
       const cands = _offlineScreeningCandidates(lbl);
       if (!cands) continue;
-      const chosenBtn = _matchOptionElement(btns, cands);
-      if (chosenBtn) {
-        chosenBtn.click();
-        highlightField(chosenBtn, '#10b981');
+      if (activeBtn && !_needsHardScreeningRepair(lbl, getPillButtonText(activeBtn), cands)) continue;
+      const btnWraps = btns.map((b) => ({ btn: b, innerText: getPillButtonText(b) }));
+      const chosenWrap = _matchOptionElement(btnWraps, cands);
+      if (chosenWrap?.btn && chosenWrap.btn !== activeBtn) {
+        await clickPillButtonReliable(chosenWrap.btn, grp);
         count += 1;
         await sleep(90);
       }
     }
 
-    // Native & Shadow-DOM radio screening & EEO groups ($0 local pass for Lever/Ashby/Workday/SmartRecruiters!)
+    // Native, Oracle & Shadow-DOM radio screening & EEO groups ($0 local pass + safe self-repair!)
     for (const rg of collectRadioGroups()) {
-      if (rg.checkedItem) continue;
-      if (!rg.items.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio')))) continue;
+      if (!rg.items.some((r) => isVisible(r) || isVisible(closestDeep(r, 'label, spl-radio, .apply-flow-input-radio, .cx-select-pill-section')))) continue;
       const lbl = `${rg.label} ${getFieldHint(rg.wrap || rg.items[0])}`.toLowerCase();
       const cands = _offlineScreeningCandidates(lbl);
       if (!cands) continue;
+      if (rg.checkedItem && !_needsHardScreeningRepair(lbl, getRadioOptionText(rg.checkedItem), cands)) continue;
       const optWraps = rg.items.map((r) => ({ rad: r, innerText: getRadioOptionText(r) }));
       const matchedOpt = _matchOptionElement(optWraps, cands);
-      if (matchedOpt?.rad && (await clickRadioReliable(matchedOpt.rad))) {
+      if (matchedOpt?.rad && matchedOpt.rad !== rg.checkedItem && (await clickRadioReliable(matchedOpt.rad))) {
         count += 1;
         await sleep(80);
       }
@@ -4154,8 +4411,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.1 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.1 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.2 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.2 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">

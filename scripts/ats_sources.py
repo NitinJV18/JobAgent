@@ -43,7 +43,7 @@ GREENHOUSE_BOARDS = [
     "shipbob", "flockfreight", "procore", "symbotic", "wayfair", "chewy",
     # North Carolina / Research Triangle / Charlotte employers
     "pendo", "bandwidth", "epicgames", "sas", "redventures", "lendingtree",
-    "relativity", "druva",
+    "relativity", "druva", "rti", "celonis", "qualtrics",
     # High-Priority Christian & Faith-Tech Organizations (verified live)
     "subsplash", "planningcenter", "pushpay", "logos",
 ]
@@ -56,18 +56,36 @@ ASHBY_BOARDS = [
 ]
 
 LEVER_BOARDS = [
-    # High-Priority Christian & Faith-Tech Organizations (verified live: Life.Church + YouVersion!)
-    "life",
+    # High-Priority Christian & Faith-Tech Organizations (verified live: Life.Church + YouVersion, World Relief!)
+    "life", "wr",
     "spotify", "netflix", "zoox", "nuro", "weride", "ro",
     "healthedge", "whoop", "peloton", "highspot", "outreach",
     "coupa", "smartsheet", "box", "docusign", "spreetail",
 ]
 
-# Verified Workday CXS portals (Fortune 500 + High-Priority Christian Organizations)
+# Verified Workday CXS portals (High-Priority Christian Orgs + Raleigh/Durham/RTP/Charlotte NC Employers + Fortune 500)
 WORKDAY_BOARDS = [
+    # High-Priority Christian & Faith-Based Organizations (verified live)
     ("Compassion International", "https://compassion.wd5.myworkdayjobs.com/wday/cxs/compassion/CompassionCareers/jobs", "https://compassion.wd5.myworkdayjobs.com/en-US/CompassionCareers"),
     ("World Vision", "https://worldvision.wd1.myworkdayjobs.com/wday/cxs/worldvision/WorldVisionInternational/jobs", "https://worldvision.wd1.myworkdayjobs.com/en-US/WorldVisionInternational"),
     ("Thrivent", "https://thrivent.wd5.myworkdayjobs.com/wday/cxs/thrivent/External/jobs", "https://thrivent.wd5.myworkdayjobs.com/en-US/External"),
+    ("Ministry Brands", "https://ministrybrands.wd1.myworkdayjobs.com/wday/cxs/ministrybrands/Ministry_Brands/jobs", "https://ministrybrands.wd1.myworkdayjobs.com/en-US/Ministry_Brands"),
+    ("Habitat for Humanity", "https://habitat.wd12.myworkdayjobs.com/wday/cxs/habitat/External/jobs", "https://habitat.wd12.myworkdayjobs.com/en-US/External"),
+    # Raleigh / Durham / Research Triangle Park (RTP) & Charlotte, NC Employers (verified live)
+    ("Red Hat", "https://redhat.wd5.myworkdayjobs.com/wday/cxs/redhat/jobs/jobs", "https://redhat.wd5.myworkdayjobs.com/en-US/jobs"),
+    ("Cisco", "https://cisco.wd5.myworkdayjobs.com/wday/cxs/cisco/Cisco_Careers/jobs", "https://cisco.wd5.myworkdayjobs.com/en-US/Cisco_Careers"),
+    ("Fidelity Investments", "https://fmr.wd1.myworkdayjobs.com/wday/cxs/fmr/FidelityCareers/jobs", "https://fmr.wd1.myworkdayjobs.com/en-US/FidelityCareers"),
+    ("IQVIA", "https://iqvia.wd1.myworkdayjobs.com/wday/cxs/iqvia/IQVIA/jobs", "https://iqvia.wd1.myworkdayjobs.com/en-US/IQVIA"),
+    ("Blue Cross NC", "https://bcbsnc.wd5.myworkdayjobs.com/wday/cxs/bcbsnc/BCBSNC/jobs", "https://bcbsnc.wd5.myworkdayjobs.com/en-US/BCBSNC"),
+    ("LabCorp", "https://labcorp.wd1.myworkdayjobs.com/wday/cxs/labcorp/External/jobs", "https://labcorp.wd1.myworkdayjobs.com/en-US/External"),
+    ("Caterpillar", "https://cat.wd5.myworkdayjobs.com/wday/cxs/cat/CaterpillarCareers/jobs", "https://cat.wd5.myworkdayjobs.com/en-US/CaterpillarCareers"),
+    ("ABB", "https://abb.wd3.myworkdayjobs.com/wday/cxs/abb/External_Career_Page/jobs", "https://abb.wd3.myworkdayjobs.com/en-US/External_Career_Page"),
+    ("Duke Energy", "https://dukeenergy.wd1.myworkdayjobs.com/wday/cxs/dukeenergy/search/jobs", "https://dukeenergy.wd1.myworkdayjobs.com/en-US/search"),
+    ("Truist", "https://truist.wd1.myworkdayjobs.com/wday/cxs/truist/Careers/jobs", "https://truist.wd1.myworkdayjobs.com/en-US/Careers"),
+    ("Bank of America", "https://ghr.wd1.myworkdayjobs.com/wday/cxs/ghr/Lateral-US/jobs", "https://ghr.wd1.myworkdayjobs.com/en-US/Lateral-US"),
+    ("Lowe's", "https://lowes.wd5.myworkdayjobs.com/wday/cxs/lowes/LWS_External_CS/jobs", "https://lowes.wd5.myworkdayjobs.com/en-US/LWS_External_CS"),
+    ("Vanguard", "https://vanguard.wd5.myworkdayjobs.com/wday/cxs/vanguard/vanguard_external/jobs", "https://vanguard.wd5.myworkdayjobs.com/en-US/vanguard_external"),
+    # Nationwide Tech & Fortune 500
     ("NVIDIA", "https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs", "https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite"),
     ("Target", "https://target.wd5.myworkdayjobs.com/wday/cxs/target/targetcareers/jobs", "https://target.wd5.myworkdayjobs.com/en-US/targetcareers"),
     ("Intel", "https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs", "https://intel.wd1.myworkdayjobs.com/en-US/External"),
@@ -78,6 +96,7 @@ WORKDAY_BOARDS = [
 # Verified BambooHR public career portals (High-Priority Christian Organizations)
 BAMBOOHR_BOARDS = [
     ("Come and See Foundation", "comeandsee"),
+    ("International Justice Mission (IJM)", "ijm"),
 ]
 
 # Verified SmartRecruiters Fortune 500 portals (exact millisecond releasedDate)
@@ -118,7 +137,11 @@ COMPANY_DISPLAY_NAMES = {
     "sas": "SAS",
     "pendo": "Pendo",
     "bandwidth": "Bandwidth",
+    "rti": "RTI International",
+    "celonis": "Celonis",
+    "qualtrics": "Qualtrics",
     "life": "Life.Church / YouVersion",
+    "wr": "World Relief",
     "subsplash": "Subsplash",
     "planningcenter": "Planning Center",
     "pushpay": "Pushpay",
@@ -144,7 +167,7 @@ CHRISTIAN_ORG_REGEX = re.compile(
 
 # Verified direct faith-based ATS boards (strictly filtered to last 24 hours, ranked #1!)
 FAITH_GREENHOUSE_BOARDS = {"subsplash", "planningcenter", "pushpay", "logos"}
-FAITH_LEVER_BOARDS = {"life"}
+FAITH_LEVER_BOARDS = {"life", "wr"}
 
 # Broader relevant product/ops/data/strategy titles accepted specifically at verified Christian organizations
 FAITH_ROLE_REGEX = re.compile(

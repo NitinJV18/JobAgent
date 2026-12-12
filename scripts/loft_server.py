@@ -208,6 +208,47 @@ def _extract_action_date(item: dict[str, Any]) -> dt.date | None:
     return None
 
 
+def _detect_ats_platform_meta(raw_url: str) -> tuple[str, str]:
+    u = str(raw_url or "").lower()
+    if not u:
+        return ("other", "🌐 Other")
+    if "greenhouse.io" in u or "gh_jid=" in u:
+        return ("greenhouse", "🌿 Greenhouse")
+    if "myworkdayjobs.com" in u or "myworkday.com" in u or re.search(r"wd\d+\.myworkday", u):
+        return ("workday", "⚙️ Workday")
+    if "ashbyhq.com" in u:
+        return ("ashby", "⚡ Ashby")
+    if "lever.co" in u:
+        return ("lever", "🔧 Lever")
+    if "smartrecruiters.com" in u:
+        return ("smartrecruiters", "📋 SmartRecruiters")
+    if "linkedin.com" in u:
+        return ("linkedin", "💼 LinkedIn")
+    if "joinhandshake.com" in u:
+        return ("handshake", "🤝 Handshake")
+    if "bamboohr.com" in u:
+        return ("bamboohr", "🏢 BambooHR")
+    return ("other", "🌐 Other")
+
+
+def _ats_score_band_meta(ats_pct: Any) -> tuple[str, str]:
+    if ats_pct is None or ats_pct == "":
+        return ("under_85", "⚠️ <85% / Unscored")
+    try:
+        v = float(str(ats_pct).replace("%", "").strip())
+        if 0 < v <= 1:
+            v *= 100.0
+    except Exception:
+        return ("under_85", "⚠️ <85% / Unscored")
+    if v >= 95:
+        return ("95_plus", "🔥 95–100% ATS")
+    if v >= 90:
+        return ("90_94", "✅ 90–94% ATS")
+    if v >= 85:
+        return ("85_89", "📊 85–89% ATS")
+    return ("under_85", "⚠️ <85% / Unscored")
+
+
 def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
     today = dt.date.today()
     counts = {
@@ -236,6 +277,13 @@ def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
         "mid": _blank_bucket("💼 Mid-Level"),
         "senior": _blank_bucket("⚡ Senior Edge"),
     }
+    by_platform: dict[str, dict[str, Any]] = {}
+    by_ats_band: dict[str, dict[str, Any]] = {
+        "95_plus": _blank_bucket("🔥 95–100% ATS"),
+        "90_94": _blank_bucket("✅ 90–94% ATS"),
+        "85_89": _blank_bucket("📊 85–89% ATS"),
+        "under_85": _blank_bucket("⚠️ <85% / Unscored"),
+    }
     ghosted_jobs: list[dict[str, Any]] = []
     celebration_events: list[dict[str, Any]] = []
     rejected_rows: list[dict[str, Any]] = []
@@ -251,9 +299,15 @@ def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
         cat_key = "faith" if j.get("is_christian_org") else ("nc" if j.get("nc_local") else "other")
         title = j.get("title") or ""
         sen_key = "grad" if is_grad_or_early_career(title) else ("senior" if is_senior_edge_title(title) else "mid")
+        plat_key, plat_lbl = _detect_ats_platform_meta(j.get("url") or "")
+        if plat_key not in by_platform:
+            by_platform[plat_key] = _blank_bucket(plat_lbl)
+        band_key, _ = _ats_score_band_meta(j.get("ats_match_pct"))
 
         by_cat[cat_key]["total"] += 1
         by_sen[sen_key]["total"] += 1
+        by_platform[plat_key]["total"] += 1
+        by_ats_band[band_key]["total"] += 1
 
         # Track weekly velocity
         try:
@@ -277,6 +331,8 @@ def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
         counts["applied_total"] += 1
         by_cat[cat_key]["applied"] += 1
         by_sen[sen_key]["applied"] += 1
+        by_platform[plat_key]["applied"] += 1
+        by_ats_band[band_key]["applied"] += 1
         if act_dt and days_since <= 7 and st_low != "rejected":
             applied_7d += 1
 
@@ -284,6 +340,8 @@ def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
             counts["rejected"] += 1
             by_cat[cat_key]["rejected"] += 1
             by_sen[sen_key]["rejected"] += 1
+            by_platform[plat_key]["rejected"] += 1
+            by_ats_band[band_key]["rejected"] += 1
             if act_dt and days_since <= 7:
                 rejected_7d += 1
             rejected_rows.append({
@@ -296,6 +354,8 @@ def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
             counts[st_low] += 1
             by_cat[cat_key]["interviews"] += 1
             by_sen[sen_key]["interviews"] += 1
+            by_platform[plat_key]["interviews"] += 1
+            by_ats_band[band_key]["interviews"] += 1
             celebration_events.append({
                 "row": j["row"],
                 "company": j["company"],
@@ -310,6 +370,8 @@ def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
             counts["applied_active"] += 1
             by_cat[cat_key]["active"] += 1
             by_sen[sen_key]["active"] += 1
+            by_platform[plat_key]["active"] += 1
+            by_ats_band[band_key]["active"] += 1
             if act_dt:
                 oldest_active_days = max(oldest_active_days, days_since)
                 if days_since >= 14:
@@ -326,11 +388,48 @@ def _compute_funnel_analytics(all_jobs: list[dict[str, Any]]) -> dict[str, Any]:
                 elif days_since >= 10:
                     approaching_ghosted += 1
 
+    def _finalize_rates(bucket_map: dict[str, dict[str, Any]]) -> None:
+        for b in bucket_map.values():
+            app = int(b.get("applied") or 0)
+            ints = int(b.get("interviews") or 0)
+            rejs = int(b.get("rejected") or 0)
+            b["interview_rate_pct"] = round((ints / app) * 100) if app > 0 else 0
+            b["response_rate_pct"] = round(((ints + rejs) / app) * 100) if app > 0 else 0
+
+    _finalize_rates(by_cat)
+    _finalize_rates(by_sen)
+    _finalize_rates(by_platform)
+    _finalize_rates(by_ats_band)
+
+    sorted_platforms = dict(
+        sorted(
+            ((k, v) for k, v in by_platform.items() if v["total"] > 0),
+            key=lambda kv: (kv[1]["applied"], kv[1]["total"]),
+            reverse=True,
+        )
+    )
+    filtered_ats_bands = {k: v for k, v in by_ats_band.items() if v["total"] > 0}
+
+    total_interviews = counts["assessment"] + counts["interview"] + counts["offer"]
+    app_tot = counts["applied_total"]
+    best_plat = ""
+    plat_with_int = [v for v in sorted_platforms.values() if v["interviews"] > 0]
+    if plat_with_int:
+        best_plat = max(plat_with_int, key=lambda v: (v["interview_rate_pct"], v["interviews"]))["label"]
+
     ghosted_jobs.sort(key=lambda x: x["days_waiting"], reverse=True)
     return {
         "counts": counts,
         "by_category": by_cat,
         "by_seniority": by_sen,
+        "by_platform": sorted_platforms,
+        "by_ats_band": filtered_ats_bands,
+        "conversion_summary": {
+            "applied_total": app_tot,
+            "response_rate_pct": round(((total_interviews + counts["rejected"]) / app_tot) * 100) if app_tot > 0 else 0,
+            "interview_rate_pct": round((total_interviews / app_tot) * 100) if app_tot > 0 else 0,
+            "best_platform_label": best_plat,
+        },
         "ghosted_jobs": ghosted_jobs[:25],
         "ghosted_count": len(ghosted_jobs),
         "approaching_ghosted_count": approaching_ghosted,

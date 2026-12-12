@@ -602,6 +602,13 @@ function buildFallbackAnalytics() {
   const blank = (label) => ({ label, total: 0, applied: 0, active: 0, interviews: 0, rejected: 0 });
   const by_category = { faith: blank('✝️ Faith'), nc: blank('📍 NC Local'), other: blank('🌐 Other') };
   const by_seniority = { grad: blank('🎓 Grad / Assoc'), mid: blank('💼 Mid-Level'), senior: blank('⚡ Senior Edge') };
+  const by_platform = {};
+  const by_ats_band = {
+    '95_plus': blank('🔥 95–100% ATS'),
+    '90_94': blank('✅ 90–94% ATS'),
+    '85_89': blank('📊 85–89% ATS'),
+    under_85: blank('⚠️ <85% / Unscored'),
+  };
   const ghosted_jobs = [];
   let oldest_active_days = 0;
   const nowMs = Date.now();
@@ -615,25 +622,41 @@ function buildFallbackAnalytics() {
       : /\b(senior|sr\.|staff|principal|director|lead)\b/.test(tl)
         ? 'senior'
         : 'mid';
+    const plat = detectAtsPlatform(j.url);
+    if (!by_platform[plat.key]) by_platform[plat.key] = blank(`${plat.icon} ${plat.label}`);
+    const rawAts = Number(String(j.ats_match_pct ?? '').replace('%', '').trim());
+    const atsVal = !Number.isNaN(rawAts) && rawAts > 0 ? (rawAts <= 1 ? rawAts * 100 : rawAts) : 0;
+    const band = atsVal >= 95 ? '95_plus' : atsVal >= 90 ? '90_94' : atsVal >= 85 ? '85_89' : 'under_85';
+
     by_category[cat].total++;
     by_seniority[sen].total++;
+    by_platform[plat.key].total++;
+    by_ats_band[band].total++;
     if (j.bucket === 'applied') {
       by_category[cat].applied++;
       by_seniority[sen].applied++;
+      by_platform[plat.key].applied++;
+      by_ats_band[band].applied++;
       if (st === 'rejected') {
         counts.rejected++;
         by_category[cat].rejected++;
         by_seniority[sen].rejected++;
+        by_platform[plat.key].rejected++;
+        by_ats_band[band].rejected++;
       } else if (st === 'interview' || st === 'assessment' || st === 'offer') {
         counts[st]++;
         by_category[cat].interviews++;
         by_seniority[sen].interviews++;
+        by_platform[plat.key].interviews++;
+        by_ats_band[band].interviews++;
       } else if (st === 'withdrawn') {
         counts.withdrawn++;
       } else {
         counts.applied_active++;
         by_category[cat].active++;
         by_seniority[sen].active++;
+        by_platform[plat.key].active++;
+        by_ats_band[band].active++;
         const dm = `${j.last_email || ''} ${j.date_found || ''}`.match(/(20\d{2}-\d{2}-\d{2})/);
         if (dm) {
           const days = Math.max(0, Math.floor((nowMs - Date.parse(dm[1])) / 86400000));
@@ -653,10 +676,18 @@ function buildFallbackAnalytics() {
     }
   });
   ghosted_jobs.sort((a, b) => b.days_waiting - a.days_waiting);
+  const sortedPlatforms = Object.fromEntries(
+    Object.entries(by_platform)
+      .filter(([, v]) => v.total > 0)
+      .sort((a, b) => b[1].applied - a[1].applied || b[1].total - a[1].total),
+  );
+  const filteredBands = Object.fromEntries(Object.entries(by_ats_band).filter(([, v]) => v.total > 0));
   return {
     counts,
     by_category,
     by_seniority,
+    by_platform: sortedPlatforms,
+    by_ats_band: filteredBands,
     ghosted_jobs,
     ghosted_count: ghosted_jobs.length,
     oldest_active_days,
@@ -676,20 +707,33 @@ function renderFunnelModal() {
   const interviewsTotal = (c.assessment || 0) + (c.interview || 0) + (c.offer || 0);
   const vel = data.week_velocity || {};
   const ghosted = data.ghosted_jobs || [];
+  const conv = data.conversion_summary || {};
+  const fallbackConv = !data.by_platform || !data.by_ats_band ? buildFallbackAnalytics() : null;
+  const byPlatform = data.by_platform || fallbackConv?.by_platform || {};
+  const byAtsBand = data.by_ats_band || fallbackConv?.by_ats_band || {};
 
-  const renderGroupBars = (obj) =>
-    Object.values(obj || {})
+  const renderGroupBars = (obj) => {
+    const vals = Object.values(obj || {});
+    if (!vals.length) {
+      return '<div style="font-size:11.5px;color:var(--muted);padding:4px 0;">No data yet.</div>';
+    }
+    return vals
       .map((b) => {
         const app = b.applied || 0;
         const pctAct = app > 0 ? Math.round((b.active / app) * 100) : 0;
         const pctInt = app > 0 ? Math.round((b.interviews / app) * 100) : 0;
         const pctRej = app > 0 ? Math.max(0, 100 - pctAct - pctInt) : 0;
-        const rejRate = app > 0 ? `${Math.round((b.rejected / app) * 100)}% rej` : '0 applied';
+        const rateTag =
+          app > 0
+            ? b.interviews > 0
+              ? `${pctInt}% int`
+              : `${Math.round((b.rejected / app) * 100)}% rej`
+            : '0 applied';
         return `
           <div class="funnel-bar-row">
             <div class="funnel-bar-label">
-              <span>${esc(b.label)} <span style="opacity:0.65;font-weight:700;">(${b.total} total)</span></span>
-              <span>${app} applied • ${b.interviews} int • ${b.rejected} rej (${rejRate})</span>
+              <span>${esc(b.label)} <span style="opacity:0.65;font-weight:700;">(${b.total})</span></span>
+              <span>${app} app • ${b.interviews} int • ${b.rejected} rej (${rateTag})</span>
             </div>
             <div class="funnel-bar-track">
               <div class="fseg-interview" style="width:${pctInt}%"></div>
@@ -700,6 +744,7 @@ function renderFunnelModal() {
         `;
       })
       .join('');
+  };
 
   const ghostHtml =
     ghosted.length > 0
@@ -754,6 +799,23 @@ function renderFunnelModal() {
         <div class="funnel-section">
           <div class="funnel-section-title"><span>🎓 By Seniority</span><span style="font-size:10px;opacity:0.65;">Grad vs Mid vs Senior</span></div>
           ${renderGroupBars(data.by_seniority)}
+        </div>
+      </div>
+
+      <div class="funnel-split-grid">
+        <div class="funnel-section">
+          <div class="funnel-section-title">
+            <span>🌐 By ATS Platform</span>
+            <span style="font-size:10px;opacity:0.65;">${conv.best_platform_label ? `⭐ Best: ${esc(conv.best_platform_label)}` : 'Where replies come from'}</span>
+          </div>
+          ${renderGroupBars(byPlatform)}
+        </div>
+        <div class="funnel-section">
+          <div class="funnel-section-title">
+            <span>📈 By Resume ATS Score</span>
+            <span style="font-size:10px;opacity:0.65;">${conv.applied_total ? `${conv.response_rate_pct ?? 0}% reply • ${conv.interview_rate_pct ?? 0}% int` : 'Tailoring impact'}</span>
+          </div>
+          ${renderGroupBars(byAtsBand)}
         </div>
       </div>
 

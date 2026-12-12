@@ -850,13 +850,20 @@
 
   function getComboboxContainer(cb) {
     return (
+      closestDeep(cb, 'spl-autocomplete, spl-select') ||
       closestDeep(
         cb,
-        'spl-autocomplete, spl-select, spl-dropdown, .select__container, .select-shell, .select__control, .select, [class*="select__container"], [class*="_combobox_"], [class*="_locationInput_"], [class*="_select_"], .ashby-application-form-field-entry',
+        'spl-dropdown, .select__container, .select-shell, .select__control, .select, [class*="select__container"], [class*="_combobox_"], [class*="_locationInput_"], [class*="_select_"], .ashby-application-form-field-entry',
       ) ||
       getParentDeep(cb) ||
       null
     );
+  }
+
+  function isSplStaticCombobox(cb) {
+    if (!cb) return false;
+    if (closestDeep(cb, 'spl-autocomplete[data-test="location-autocomplete"]')) return false;
+    return Boolean(closestDeep(cb, 'spl-autocomplete, spl-select'));
   }
 
   function isComboboxVisible(cb) {
@@ -875,11 +882,16 @@
     );
     if (existingVal && (existingVal.innerText || '').trim()) return true;
     if (qsDeep('button[aria-label^="Remove "]', container)) return true;
-    // SmartRecruiters `spl-autocomplete` & Ashby comboboxes commit selection directly into `input.value`!
-    if (closestDeep(cb, 'spl-autocomplete') || isAshbySite()) {
-      const v = (cb.value || '').trim();
-      const hasClearBtn = Boolean(qsDeep('button[aria-label^="Clear "], button[aria-label*="Clear" i]', container));
-      if (v && (hasClearBtn || cb.getAttribute('aria-expanded') === 'false')) return true;
+    // SmartRecruiters `spl-autocomplete` / `spl-select` & Ashby comboboxes commit selection directly into `input.value` + show a Clear (×) button!
+    if (closestDeep(cb, 'spl-autocomplete, spl-select') || isSmartRecruitersSite() || isAshbySite()) {
+      const v = (cb.value || (typeof container.value === 'string' ? container.value : '') || '').trim();
+      const hasClearBtn = Boolean(
+        qsDeep(
+          'button[aria-label^="Clear "], button[aria-label*="Clear" i], button[data-sr-id*="clear" i], .c-spl-clear-button, .c-spl-input-clear',
+          container,
+        ),
+      );
+      if (v && (hasClearBtn || cb.getAttribute('aria-expanded') !== 'true')) return true;
     }
     return false;
   }
@@ -990,21 +1002,33 @@
       cb.focus();
       return;
     }
+    if (isSplStaticCombobox(cb)) {
+      cb.click();
+      cb.focus();
+      await sleep(110);
+      if (!getComboboxListbox(cb)) {
+        cb.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+        cb.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
+        cb.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true, composed: true }));
+        await sleep(110);
+      }
+      return;
+    }
     const toggleBtn = getComboboxToggleBtn(cb);
     // Target `.select__control` specifically (NOT `.select__container` which wraps `<label>`!)
-    const ctrl = cb.closest('.select__control') || getComboboxContainer(cb);
+    const ctrl = closestDeep(cb, '.select__control') || getComboboxContainer(cb);
     if (toggleBtn) {
       // Single click avoids double-toggling Greenhouse custom Toggle flyout buttons (mousedown + click)!
       toggleBtn.click();
       await sleep(75);
       if (!getComboboxListbox(cb) && cb.getAttribute('aria-expanded') !== 'true') {
-        toggleBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-        toggleBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        toggleBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+        toggleBtn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
         await sleep(75);
       }
     } else if (ctrl) {
-      ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      ctrl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+      ctrl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true, cancelable: true }));
+      ctrl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, cancelable: true }));
       ctrl.click();
       await sleep(75);
     }
@@ -1258,7 +1282,20 @@
       'button[aria-haspopup="listbox"], button.c-spl-select-field, button[data-automation-id="degree"], button[data-automation-id*="dropdown"]',
     ).forEach((btn) => {
       if (btn.disabled || !isVisible(btn) || closestDeep(btn, '#toby-ext-banner')) return;
-      const txt = (btn.innerText || '').replace(/\s+/g, ' ').trim();
+      const splSelHost = closestDeep(btn, 'spl-select');
+      const hasSplClear = Boolean(
+        splSelHost &&
+          qsDeep('button[aria-label*="clear" i], .c-spl-clear-button, .c-spl-select-clear', splSelHost),
+      );
+      const txt = (
+        btn.innerText ||
+        btn.textContent ||
+        (typeof splSelHost?.value === 'string' ? splSelHost.value : '') ||
+        ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (hasSplClear && txt) return;
       if (txt && !/^select(?:\.{3}|\s+one|\s+an?\s+option)?$|^choose(?:\s+one)?$|^--+$|^please\s+select/i.test(txt)) return;
       const label = getRichLabel(btn);
       if (!label || /captcha|search jobs|filter|sign in|menu|language|country\s+code/i.test(label)) return;
@@ -1358,17 +1395,18 @@
    * "South Asian") instead of guessing! Skips async/giant lists (Country, School, Location).
    */
   async function peekComboboxOptions(cb) {
+    const splStatic = isSplStaticCombobox(cb);
     const toggleBtn = getComboboxToggleBtn(cb);
-    if (!toggleBtn) return [];
+    if (!toggleBtn && !splStatic) return [];
     const lbl = getRichLabel(cb).toLowerCase();
     if (/country|school|university|candidate-location|location\s*\(city\)/.test(lbl)) return [];
     try {
       await openComboboxMenu(cb);
       let opts = [];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < (splStatic ? 5 : 4); i++) {
         opts = readComboboxOptionsFor(cb);
         if (opts.length > 0) break;
-        await sleep(65);
+        await sleep(80);
       }
       const texts = opts.map((o) => getOptionText(o)).filter(Boolean).slice(0, 50);
       await closeComboboxMenu(cb);
@@ -1469,7 +1507,7 @@
     if (!r) return false;
     if (r.checked) return true;
     if (r.getAttribute?.('aria-checked') === 'true') return true;
-    const splRad = closestDeep(r, 'spl-radio');
+    const splRad = closestDeep(r, 'spl-radio, spl-radio-button, oc-radio');
     if (splRad) {
       if (splRad.checked === true) return true;
       const chAttr = splRad.getAttribute?.('checked');
@@ -1481,12 +1519,13 @@
   function getRadioOptionText(r) {
     if (!r) return '';
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-    const splRad = closestDeep(r, 'spl-radio');
+    const splRad = closestDeep(r, 'spl-radio, spl-radio-button, oc-radio');
     if (splRad) {
       const lblAttr = clean(splRad.getAttribute?.('label'));
       if (lblAttr) return lblAttr;
-      const slotLbl = qsDeep('span[data-test="radio-label"], .c-spl-form-field-label-required-group, label.c-spl-form-field-label, label', splRad);
-      const slotTxt = clean(slotLbl?.innerText || slotLbl?.textContent);
+      const slotTxt = qsaDeep('span[data-test="radio-label"], .c-spl-form-field-label-required-group, label.c-spl-form-field-label, label', splRad)
+        .map((n) => clean(n.innerText || n.textContent))
+        .find(Boolean);
       if (slotTxt) return slotTxt;
       const hostTxt = clean(splRad.innerText || splRad.textContent);
       if (hostTxt) return hostTxt;
@@ -1529,10 +1568,27 @@
 
   function getRadioGroupLabel(wrap, items) {
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const optSet = new Set(
+      (items || [])
+        .map((r) => getRadioOptionText(r).toLowerCase())
+        .filter(Boolean),
+    );
+    const isOptionLabelNode = (n, txt) => {
+      if (!n) return true;
+      if (closestDeep(n, 'spl-radio, spl-radio-button, oc-radio')) return true;
+      if (qsDeep('input[type="radio"], [role="radio"]', n)) return true;
+      // SmartRecruiters Stencil horizontal form-field places option <label> as a SIBLING of <input type="radio"> inside <spl-internal-form-field>!
+      const formFld = closestDeep(n, 'spl-internal-form-field');
+      if (formFld && qsDeep('input[type="radio"], [role="radio"]', formFld) && qsaDeep('input[type="radio"], [role="radio"]', formFld).length === 1) {
+        return true;
+      }
+      if (txt && optSet.has(txt.toLowerCase())) return true;
+      return false;
+    };
     const readContainerLabel = (el) => {
       if (!el) return '';
       const attrLbl = clean(el.getAttribute?.('label') || el.getAttribute?.('aria-label'));
-      if (attrLbl) return attrLbl;
+      if (attrLbl && !optSet.has(attrLbl.toLowerCase())) return attrLbl;
       const lby = el.getAttribute?.('aria-labelledby');
       if (lby) {
         const joined = clean(
@@ -1544,37 +1600,42 @@
             })
             .join(' '),
         );
-        if (joined) return joined;
+        if (joined && !optSet.has(joined.toLowerCase())) return joined;
       }
       const candidates = qsaDeep(
-        'legend, .c-spl-form-field-label-required-group, label.c-spl-form-field-label, spl-typography-label, [data-test*="question-label"], [class*="question-label"], [class*="question-title"], h3, h4, h5, label',
+        'legend, .c-spl-form-field-label-required-group, label.c-spl-form-field-label, spl-typography-label, [data-test*="question-label"], [class*="question-label"], [class*="question-title"], h3, h4, h5, p, label',
         el,
       );
       for (const n of candidates) {
-        if (closestDeep(n, 'spl-radio')) continue;
-        if (qsDeep('input[type="radio"], [role="radio"]', n)) continue;
         const t = clean(n.innerText || n.textContent);
-        if (t && t.length >= 2) return t;
+        if (!t || t.length < 3 || isOptionLabelNode(n, t)) continue;
+        return t;
       }
       return '';
     };
 
     let lbl = readContainerLabel(wrap);
+    // Check immediate previous sibling above `<spl-radio-group>` (SmartRecruiters often renders question prompt right before the radio group!)
+    if (!lbl && wrap) {
+      let prev = wrap.previousElementSibling;
+      for (let s = 0; prev && s < 2 && !lbl; s++, prev = prev.previousElementSibling) {
+        if (qsDeep('input, select, textarea, spl-radio-group', prev)) break;
+        const t = clean(prev.innerText || prev.textContent);
+        if (t && t.length >= 4 && !optSet.has(t.toLowerCase())) lbl = t;
+      }
+    }
     if (!lbl && wrap) {
       let anc = getParentDeep(wrap);
-      for (let d = 0; anc && d < 5 && !lbl; d++) {
-        if (
-          anc.matches?.(
-            'oc-screening-question, oc-question, oc-voluntary-self-identification, oc-eeo, [data-test*="question"], [data-test*="screening"], fieldset, .field, .application-question, .ashby-application-form-field-entry, [class*="question"], [class*="field"]',
-          )
-        ) {
-          lbl = readContainerLabel(anc);
-        }
+      for (let d = 0; anc && d < 6 && !lbl; d++) {
+        const groupCount = qsaDeep('spl-radio-group, [role="radiogroup"]', anc).length;
+        if (groupCount > 1) break;
+        lbl = readContainerLabel(anc);
         anc = getParentDeep(anc);
       }
     }
     if (!lbl && items?.length) {
-      lbl = getRichLabel(items[0]);
+      const rl = getRichLabel(items[0]);
+      if (rl && !optSet.has(rl.toLowerCase())) lbl = rl;
     }
     return clean(lbl).slice(0, 280);
   }
@@ -1596,7 +1657,7 @@
     };
 
     // Pass A: Explicit Web Component / ARIA radio groups (`<spl-radio-group>`, `[role="radiogroup"]`)
-    // Works even when Stencil `<spl-radio>` inner `<input type="radio">` has empty `name=""` or unique per-radio names!
+    // Works even when Stencil `<spl-radio>` / `<spl-radio-button>` inner `<input type="radio">` has empty `name=""` or unique per-radio names!
     qsaDeep('spl-radio-group, [role="radiogroup"]').forEach((grp) => {
       const nativeRads = qsaDeep('input[type="radio"]', grp);
       if (nativeRads.length >= 2) {
@@ -1608,7 +1669,7 @@
         buildGroup(grp, roleRads);
         return;
       }
-      const splRads = qsaDeep('spl-radio', grp);
+      const splRads = qsaDeep('spl-radio, spl-radio-button, oc-radio', grp);
       if (splRads.length >= 2) {
         buildGroup(grp, splRads);
       }
@@ -1634,7 +1695,7 @@
 
   async function clickRadioReliable(r) {
     if (!r || r.disabled) return false;
-    const splHost = closestDeep(r, 'spl-radio');
+    const splHost = closestDeep(r, 'spl-radio, spl-radio-button, oc-radio');
     const lbl = closestDeep(r, 'label, .c-spl-radio, .c-spl-radio-wrapper');
     const visual = splHost || lbl || r;
     try {
@@ -3330,8 +3391,9 @@
     }
 
     const toggleBtn = getComboboxToggleBtn(cb);
-    const isAsyncOnly = Boolean(optsCfg.isAsync) || isLocationCb || !toggleBtn;
-    const tryOpenFirst = optsCfg.openFirst !== false && !isAsyncOnly;
+    const splStatic = isSplStaticCombobox(cb);
+    const isAsyncOnly = !splStatic && (Boolean(optsCfg.isAsync) || isLocationCb || !toggleBtn);
+    const tryOpenFirst = splStatic || (optsCfg.openFirst !== false && !isAsyncOnly);
 
     try {
       cb.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -3441,12 +3503,13 @@
           } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
             // NEVER plain-type + blur on a React-Select combobox (e.g. Greenhouse Location (City)*)! Always select from its dropdown!
             const cands = [val, ...(Array.isArray(act.fallbacks) ? act.fallbacks : [])];
-            const isAsyncCb = /candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el);
+            const splStatic = isSplStaticCombobox(el);
+            const isAsyncCb = !splStatic && (/candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el));
             if (
               await selectComboboxOption(el, cands, {
                 search: act.search ? [act.search] : [],
                 isAsync: isAsyncCb,
-                openFirst: !isAsyncCb,
+                openFirst: splStatic || !isAsyncCb,
               })
             ) {
               count += 1;
@@ -3479,11 +3542,12 @@
           ) {
             if (await selectWorkdayPromptOption(el, cands)) count += 1;
           } else if ((el.getAttribute('role') || '').toLowerCase() === 'combobox') {
-            const isAsyncCb = /candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el);
+            const splStatic = isSplStaticCombobox(el);
+            const isAsyncCb = !splStatic && (/candidate-location|school--/i.test(el.id || '') || !getComboboxToggleBtn(el));
             const ok = await selectComboboxOption(el, cands, {
               search: act.search ? [act.search] : [],
               isAsync: isAsyncCb,
-              openFirst: !isAsyncCb,
+              openFirst: splStatic || !isAsyncCb,
             });
             if (ok) count += 1;
           }
@@ -3493,7 +3557,8 @@
           const isRadioNode =
             el.type === 'radio' ||
             (el.getAttribute?.('role') || '').toLowerCase() === 'radio' ||
-            el.tagName === 'SPL-RADIO';
+            el.tagName === 'SPL-RADIO' ||
+            el.tagName === 'SPL-RADIO-BUTTON';
           if (isRadioNode) {
             const optWraps = nodes.map((r) => ({ rad: r, innerText: getRadioOptionText(r) }));
             const matchedOpt = _matchOptionElement(optWraps, cands);
@@ -3640,7 +3705,7 @@
       if (/previously\s+worked.*contractor|worked.*as\s+a\s+contractor/.test(h)) {
         return ['Never been a contractor or an employee', 'Never', 'No'];
       }
-      if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at|non-?compete|non-?solicitation/.test(h)) {
+      if (/currently\s+employed|current\s+employee|current\s+contractor|former\s+employee|previously\s+worked|relatives\s+at|non-?compete|non-?solicit/.test(h)) {
         return ['No', 'Never been a contractor or an employee'];
       }
       if (/highest\s+level\s+of\s+education\s+completed/.test(h)) {
@@ -3855,8 +3920,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.3 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.13.4 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -4031,7 +4096,7 @@
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
         <div>
-          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.3 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
+          <div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.13.4 • ${comp}${job?.row ? ` (Row ${job.row})` : ''}</div>
           <div>${headline}</div>
         </div>
         <button id="toby-close-btn" title="Close" style="border:1px solid rgba(255,255,255,0.3);border-radius:7px;padding:2px 7px;background:transparent;color:#fff;font-weight:700;font-size:11px;cursor:pointer;flex-shrink:0;">✕</button>

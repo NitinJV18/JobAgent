@@ -355,13 +355,12 @@ def build_resume_html(
                 <div class="entry">
                   <div class="row">
                     <div class="left">{title_html}{sub}{link_html}</div>
-                    <div class="right">{esc(proj.get('dates') or '')}</div>
                   </div>
                   <ul>{bullets}</ul>
                 </div>
                 """
             )
-        sections_html.append(f'<section><h2>Selected Projects &amp; Portfolio Case Studies</h2>{"".join(rows)}</section>')
+        sections_html.append(f'<section><h2>Projects</h2>{"".join(rows)}</section>')
 
     if res.get("certifications"):
         certs = "<br>".join(render_bold_markup(c) for c in res["certifications"])

@@ -437,15 +437,31 @@
   }
 
   function hasWorkdayUploadedFileNear(el) {
+    // CRITICAL: Climb to the OUTER resume/attachments section — NEVER stop at `[data-automation-id="file-upload-drop-zone"]`,
+    // because Workday renders carried-over Resume pills (from Step 0 "Autofill with Resume") as SIBLINGS above the dropzone!
     const scope =
-      el?.closest('[data-automation-id="resumeSection"], [data-automation-id*="file-upload"], [data-automation-id*="attachment"], section, form') ||
-      document;
+      el?.closest(
+        '[data-automation-id="resumeSection"], [data-automation-id="attachmentsSection"], [data-automation-id*="resume" i], [data-automation-id*="attachments" i], fieldset, section, form',
+      ) || document;
     const uploadedItems = Array.from(
       scope.querySelectorAll(
-        '[data-automation-id="file-upload-item"], [data-automation-id="file-upload-successful"], [data-automation-id="file-upload-item-name"]',
+        '[data-automation-id="file-upload-item"], [data-automation-id="file-upload-successful"], [data-automation-id="file-upload-item-name"], [data-automation-id="delete-file"], [data-automation-id*="fileUploadItem" i], [data-automation-id*="uploadedFile" i]',
       ),
-    ).filter((n) => isVisible(n) && (n.innerText || '').trim().length > 0);
-    return uploadedItems.length > 0;
+    ).filter((n) => isVisible(n));
+    if (uploadedItems.length > 0) return true;
+    // Fallback for Workday My Experience carried-over resume card (shows `.pdf` filename + Delete/Trash button inside resumeSection!)
+    const resumeScope =
+      el?.closest('[data-automation-id="resumeSection"], [data-automation-id="attachmentsSection"], [data-automation-id*="resume" i]') ||
+      document.querySelector('[data-automation-id="resumeSection"], [data-automation-id="attachmentsSection"]');
+    if (resumeScope) {
+      const delFileBtn = Array.from(resumeScope.querySelectorAll('button')).find(
+        (b) => isVisible(b) && /delete|remove/i.test(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('data-automation-id') || ''} ${b.innerText || ''}`),
+      );
+      if (delFileBtn) return true;
+      const scopeTxt = (resumeScope.innerText || '').trim();
+      if (/\.(?:pdf|docx?)\b|successfully\s+uploaded/i.test(scopeTxt)) return true;
+    }
+    return false;
   }
 
   async function attachFileToInput(inputEl, file) {
@@ -462,20 +478,23 @@
       inputEl.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       inputEl.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
 
-      // On Workday, verify React accepted the file; if not, also trigger Drag-and-Drop on the dropzone!
+      // On Workday, poll up to ~1.25s for React to accept the `change` upload BEFORE ever falling back to Drag-and-Drop
+      // (prevents Workday from receiving BOTH `change` AND `drop` -> duplicate resume copies!).
       if (isWorkdaySite()) {
-        await sleep(650);
-        if (hasWorkdayUploadedFileNear(inputEl)) {
-          highlightField(
-            inputEl.closest('[data-automation-id="file-upload-drop-zone"]') || inputEl.parentElement || inputEl,
-            '#10b981',
-          );
-          return true;
+        for (let w = 0; w < 5; w++) {
+          await sleep(250);
+          if (hasWorkdayUploadedFileNear(inputEl)) {
+            highlightField(
+              inputEl.closest('[data-automation-id="file-upload-drop-zone"]') || inputEl.parentElement || inputEl,
+              '#10b981',
+            );
+            return true;
+          }
         }
         const dropZone =
           inputEl.closest('[data-automation-id="file-upload-drop-zone"]') ||
           document.querySelector('[data-automation-id="file-upload-drop-zone"]');
-        if (dropZone) {
+        if (dropZone && !hasWorkdayUploadedFileNear(dropZone)) {
           const dtDrop = new DataTransfer();
           dtDrop.items.add(file);
           ['dragenter', 'dragover', 'drop'].forEach((evName) => {
@@ -488,7 +507,7 @@
               dropZone.dispatchEvent(fallbackEv);
             }
           });
-          await sleep(700);
+          await sleep(750);
           if (hasWorkdayUploadedFileNear(dropZone)) {
             highlightField(dropZone, '#10b981');
             return true;
@@ -739,6 +758,15 @@
         }
       }
       return { attachedRes, attachedCl: false };
+    }
+
+    // Workday My Experience / Resume guard: if a resume is ALREADY uploaded (e.g. carried over from Step 0 "Autofill with Resume"!),
+    // skip ALL file inputs & dropzones immediately so Toby NEVER uploads duplicate copies!
+    if (wdMode && !forceRetry && hasWorkdayUploadedFileNear(rawInputs[0] || document.querySelector('[data-automation-id="file-upload-drop-zone"]'))) {
+      rawInputs.forEach((fi) => {
+        fi.dataset.tobyPdfAttached = '1';
+      });
+      return { attachedRes: true, attachedCl: false };
     }
 
     for (let idx = 0; idx < rawInputs.length; idx++) {
@@ -2198,9 +2226,33 @@
     // 2. Strict Yes/No word-boundary guard (never match "Non-binary" for "No"!)
     if (targetLower === 'no' && !/\bno\b/.test(t)) return false;
     if (targetLower === 'yes' && !/\byes\b/.test(t)) return false;
-    // 3. Strict Degree guard
+    // 3. Strict Degree guard + short degree-code word-boundary guard (`MS`, `M.S.`, `MEM`, `BS`, `B.S.`, `B.Tech`)
     if (targetLower.includes('master') && t.includes('bachelor')) return false;
     if (targetLower.includes('bachelor') && t.includes('master')) return false;
+    if (/^(?:ms|m\.s\.|mem|m\.e\.m\.|bs|b\.s\.|ba|b\.a\.|ma|m\.a\.|mba|b\.?tech|b\.?e\.|m\.?e\.)$/.test(targetLower)) {
+      const normOpt = t.replace(/\./g, '').trim();
+      const normTgt = targetLower.replace(/\./g, '');
+      const codeRx = new RegExp(`(?:^|[\\s(\\/,-])${normTgt}(?:$|[\\s)\\/,-])`, 'i');
+      if (!codeRx.test(normOpt)) return false;
+      if (/^m/.test(normTgt) && /\bbachelor|\bbs\b|\bb\.s\./i.test(t)) return false;
+      if (/^b/.test(normTgt) && /\bmaster|\bms\b|\bm\.s\./i.test(t)) return false;
+    }
+    // 3b. Strict Field-of-Study guard:
+    // - NEVER match "Engineering Mechanics" (or Mechanical/Civil/Chemical/Electrical/Physics) when searching bare "Engineering"!
+    //   Only match exact "Engineering" or "General Engineering"!
+    if (targetLower === 'engineering') {
+      if (!/^(?:general\s+)?engineering(?:\s*[-–(]\s*general\s*\)?|,?\s*general)?$/i.test(t)) return false;
+    }
+    if (targetLower === 'engineering management' && /mechanics/i.test(t)) return false;
+    // - When falling back to bare "Management", reject unrelated niche managements (Wildlife, Hotel, Sports, etc.)
+    if (targetLower === 'management') {
+      if (!/^(?:general\s+|business\s+|engineering\s+|technology\s+|operations\s+|project\s+|product\s+)?management(?:\s*[-–(,].*)?$/i.test(t)) {
+        return false;
+      }
+      if (/\b(?:wildlife|hotel|hospitality|sports|forest|property|waste|emergency|fire|health|restaurant|fashion|music|event|golf|turf|aviation|marine|range)\b/i.test(t)) {
+        return false;
+      }
+    }
     // 4. Strict Veteran negation guard (NEVER pick an affirmative veteran option for Nitin!)
     if (targetLower.includes('veteran') && _isNegatedText(targetLower)) {
       if (_isAffirmativeVeteranOption(t)) return false;
@@ -2450,12 +2502,101 @@
   }
 
   /**
+   * Auto-Delete Bogus Project Work Experience Cards on Workday Screen 2 (`My Experience`):
+   * Workday's resume parser sometimes parses Portfolio Projects / Case Studies as `Work Experience 5` and `Work Experience 6`.
+   * Removes any Work Experience card whose Title/Company matches Nitin's known projects (or any non-blank WE 5+ card that is NOT one
+   * of Nitin's 4 real employers: NC State Carmichael, Amdocs, ECBEE, Dreams Clues), deleting bottom-up so indices never shift!
+   */
+  async function removeWorkdayProjectExperienceBlocks() {
+    if (!isWorkdaySite()) return 0;
+    const REAL_EMP_RX = /\b(?:nc\s*state|north\s*carolina\s*state|carmichael|amdocs|ecbee|dreams?\s*clues)\b/i;
+    const KNOWN_PROJECT_RX =
+      /\b(?:fitseal|snorkel|inside\s+alex|admissions\s+simulator|strategy\s+studio|college\s+application\s+assistant|math\s+performance|educator\s+triage|chatgpt\s+business|missing\s+middle|caterpillar|throughput-as-a-service|\btaas\b|nvidia\s+rubin|control\s+over\s+scale|clinical\s+nlp|medical\s+note|de-?identification|neurological\s+biometrics|\beeg\b|cognitive\s+state|cybertruck|nexaflow|cascade\s+interceptor|james\s+webb|\bjwst\b|presentsir|alumni\s+networking|case\s+stud(?:y|ies)|portfolio|selected\s+projects|academic\s+project|personal\s+project|capstone)\b/i;
+
+    const expRoot =
+      document.querySelector('[data-automation-id="workExperienceSection"]') || document;
+    let cards = Array.from(expRoot.querySelectorAll('[data-automation-id^="workExperience-"]')).filter((c) =>
+      /^workExperience-\d+$/i.test(c.getAttribute('data-automation-id') || ''),
+    );
+    if (!cards.length) {
+      // Fallback: find Work Experience headings ("Work Experience 1..8") and walk to their panel container
+      const heads = Array.from(expRoot.querySelectorAll('h3, h4, h5, legend')).filter((h) =>
+        /^work\s+experience\s+\d+$/i.test((h.innerText || '').trim()),
+      );
+      cards = heads
+        .map((h) => h.closest('[role="group"], fieldset, section, div'))
+        .filter(Boolean);
+    }
+    if (!cards.length) return 0;
+
+    const toDelete = [];
+    cards.forEach((card, idx) => {
+      const aid = card.getAttribute('data-automation-id') || '';
+      const numMatch =
+        aid.match(/workExperience-(\d+)/i) ||
+        (card.querySelector('h3, h4, h5, legend')?.innerText || '').match(/work\s+experience\s+(\d+)/i);
+      const cardNum = numMatch ? Number(numMatch[1]) : idx + 1;
+
+      const titleVal = (
+        card.querySelector('input[data-automation-id="jobTitle"], input[id*="jobTitle" i], input[name*="jobTitle" i]')?.value || ''
+      ).trim();
+      const companyVal = (
+        card.querySelector('input[data-automation-id="company"], input[id*="company" i], input[name*="company" i]')?.value || ''
+      ).trim();
+      const descVal = (card.querySelector('textarea')?.value || '').trim();
+      const combined = `${titleVal} ${companyVal} ${descVal.slice(0, 260)}`.trim();
+      if (!combined) return; // Never delete a blank card the user manually added
+
+      const isKnownProject = KNOWN_PROJECT_RX.test(combined);
+      const isCoreRealJob = /\b(?:carmichael|program\s+manager\s+assistant|amdocs|ecbee|dreams?\s*clues)\b/i.test(`${companyVal} ${titleVal}`);
+      if (isKnownProject && !isCoreRealJob) {
+        toDelete.push({ card, cardNum });
+        return;
+      }
+
+      const isRealEmployer = REAL_EMP_RX.test(`${companyVal} ${titleVal}`);
+      if (isRealEmployer) return;
+
+      const isExtraBogusCard = cardNum >= 5;
+      if (isExtraBogusCard) {
+        toDelete.push({ card, cardNum });
+      }
+    });
+
+    if (!toDelete.length) return 0;
+    // Delete from LAST to FIRST (e.g. Work Experience 6 -> Work Experience 5) so React array re-indexing never shifts earlier cards!
+    toDelete.sort((a, b) => b.cardNum - a.cardNum);
+    let removed = 0;
+    for (const item of toDelete) {
+      const delBtn =
+        item.card.querySelector('button[data-automation-id="panel-set-delete-button"]') ||
+        Array.from(item.card.querySelectorAll('button')).find(
+          (b) =>
+            isVisible(b) &&
+            (/^delete$/i.test((b.innerText || '').trim()) || /delete\s+work\s+experience/i.test(b.getAttribute('aria-label') || '')),
+        );
+      if (delBtn && !delBtn.disabled) {
+        try {
+          delBtn.scrollIntoView({ behavior: 'instant', block: 'center' });
+        } catch {}
+        delBtn.click();
+        removed += 1;
+        await sleep(260);
+      }
+    }
+    return removed;
+  }
+
+  /**
    * Dedicated Workday Step 1 (My Information), Step 2 (Websites/LinkedIn) & Disclosures Local Filler ($0!):
    * Handles Workday `data-automation-id` selectors deterministically so Steps 1, 2, 4, and 5 auto-fill in ~1s with 0 AI calls.
    */
   async function fillWorkdayStandardFields() {
     if (!isWorkdaySite()) return 0;
     let filled = 0;
+
+    // Clean up bogus Work Experience 5 / 6 cards parsed from Resume Projects BEFORE filling remaining fields!
+    filled += await removeWorkdayProjectExperienceBlocks();
 
     const fillWdText = (selector, val) => {
       const el = document.querySelector(selector);
@@ -2594,23 +2735,12 @@
       if (!block) continue;
 
       const degreeCandidates = isNcsu
-        ? ["Master's", "Master's Degree", 'Master of Engineering', 'Master of Science', 'Master', 'Graduate']
-        : ["Bachelor's", "Bachelor's Degree", 'Bachelor of Technology', 'Bachelor of Engineering', 'Bachelor of Science', 'Bachelor', 'Undergraduate'];
+        ? ["Master's", "Master's Degree", 'Master of Engineering Management', 'MEM', 'Master of Engineering', 'Master of Science', 'MS', 'M.S.', 'Master', 'Graduate']
+        : ["Bachelor's", "Bachelor's Degree", 'Bachelor of Technology', 'B.Tech', 'Bachelor of Engineering', 'Bachelor of Science', 'BS', 'B.S.', 'Bachelor', 'Undergraduate'];
 
+      // Stick STRICTLY to Nitin's given Field of Study priority (NEVER Engineering Mechanics or unrelated engineering sub-fields!)
       const fieldCandidates = isNcsu
-        ? [
-            'Engineering Management',
-            'Engineering',
-            'Industrial Engineering',
-            'Systems Engineering',
-            'Operations Research & Strategy',
-            'Operations Management',
-            'Technology Management',
-            'Business Administration',
-            'Business Management',
-            'Business Admin',
-            'Management',
-          ]
+        ? ['Engineering Management', 'Engineering', 'Business Administration', 'Business Management', 'Business Admin', 'Management']
         : ['Computer Engineering', 'Computer Science and Engineering', 'Computer Science'];
 
       // 1. Degree* dropdown (Workday listbox button OR native select)
@@ -2645,8 +2775,18 @@
       });
       for (const fosInp of fosInputs) {
         const pCont = fosInp.closest('[data-automation-id="multiSelectContainer"], [data-automation-id*="prompt"]');
-        if (pCont && pCont.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li')) {
-          continue;
+        const existingPill = pCont?.querySelector('[data-automation-id="selectedItem"], [data-automation-id="selectedItemList"] li');
+        if (existingPill) {
+          // Repair if Workday or an older run mistakenly selected "Engineering Mechanics" for NCSU!
+          if (isNcsu && /engineering\s+mechanics/i.test(existingPill.innerText || '')) {
+            const rmBtn = existingPill.querySelector('button, [data-automation-id*="delete"], [data-automation-id*="remove"]');
+            if (rmBtn) {
+              rmBtn.click();
+              await sleep(220);
+            }
+          } else {
+            continue;
+          }
         }
         if (pCont || fosInp.getAttribute('data-automation-id') === 'searchBox') {
           if (await selectWorkdayPromptOption(fosInp, fieldCandidates)) filled += 1;
@@ -3146,20 +3286,8 @@
     const edu0 = await fillGhEduIdx(0, {
       schools: ['North Carolina State University - Raleigh', 'North Carolina State University', 'NC State University'],
       schoolQueries: ['North Carolina State University', 'NC State'],
-      degrees: ["Master's Degree", "Master's", 'Master of Engineering', 'Master of Science', 'Master'],
-      disciplines: [
-        'Engineering Management',
-        'Engineering',
-        'Industrial Engineering',
-        'Systems Engineering',
-        'Operations Research & Strategy',
-        'Operations Management',
-        'Technology Management',
-        'Business Administration',
-        'Business Management',
-        'Business',
-        'Management',
-      ],
+      degrees: ["Master's Degree", "Master's", 'Master of Engineering Management', 'MEM', 'Master of Engineering', 'Master of Science', 'MS', 'M.S.', 'Master'],
+      disciplines: ['Engineering Management', 'Engineering', 'Business Administration', 'Business Management', 'Business', 'Management'],
       startMonth: 'August',
       startYear: '2025',
       endMonth: 'May',
@@ -3184,7 +3312,7 @@
         const edu1 = await fillGhEduIdx(1, {
           schools: ['Vellore Institute of Technology', 'Vellore Institute of Technology (VIT)', 'VIT University'],
           schoolQueries: ['Vellore Institute of Technology', 'VIT University'],
-          degrees: ["Bachelor's Degree", "Bachelor's", 'Bachelor of Technology', 'Bachelor of Engineering', 'Bachelor of Science', 'Bachelor'],
+          degrees: ["Bachelor's Degree", "Bachelor's", 'Bachelor of Technology', 'B.Tech', 'Bachelor of Engineering', 'Bachelor of Science', 'BS', 'B.S.', 'Bachelor'],
           disciplines: ['Computer Engineering', 'Computer Science and Engineering', 'Computer Science', 'Engineering'],
           startMonth: 'August',
           startYear: '2019',
@@ -4855,8 +4983,8 @@
     const wdStep = detectWorkdayStep();
     const stepSuffix = wdStep ? ` • ${wdStep.label}` : '';
     const jobBadge = job?.company
-      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.3 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
-      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.3 • Local-First + Flash AI${stepSuffix}</div>`;
+      ? `<div style="font-size:11px;color:#a7f3d0;margin-bottom:4px;font-weight:700;">Toby AI v2.14.4 • ${job.company}${job.row ? ` (Row ${job.row})` : ''}${stepSuffix}</div>`
+      : `<div style="font-size:11px;color:#7dd3fc;margin-bottom:4px;font-weight:700;">Toby AI v2.14.4 • Local-First + Flash AI${stepSuffix}</div>`;
 
     bar.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -5534,8 +5662,8 @@
       (async () => {
         showBanner(`⚡ Detected ${step.label} — loading PDFs & auto-filling this step...`, currentJob, false);
         await ensureJobAndPdfsLoaded(false);
-        const { attachedRes } = await attachCachedPdfsToVisibleFileInputs(false);
         if (step.isAutofillResume) {
+          const { attachedRes } = await attachCachedPdfsToVisibleFileInputs(false);
           showBanner(
             attachedRes
               ? `✅ Uploaded ${cachedResumeFile?.name || 'tailored Resume PDF'}! Click Continue once Workday finishes parsing.`
@@ -5546,7 +5674,7 @@
           );
           return;
         }
-        if (attachedRes) await sleep(900);
+        // For Screen 2 (My Experience) and all later steps, let `runAiScreenFill` run PDF check ONCE (never double-upload!)
         await runAiScreenFill(currentJob, false);
       })();
     };
